@@ -1,0 +1,18 @@
+{
+  "name": "monchi-telegram-secretary",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "bun run build && wrangler dev --port 45000 --ip 127.0.0.1 --inspector-port 45002",
+    "dev:ui": "vite --host 127.0.0.1 --port 45003",
+    "build": "vite build",
+    "preview": "node scripts/preview-server.mjs",
+    "workers": "wrangler dev --port 45000 --ip 127.0.0.1 --inspector-port 45002",
+    "test": "node scripts/smoke-test.mjs && node scripts/business-test.mjs"
+  },
+  "devDependencies": {
+    "vite": "^8.3.0",
+    "wrangler": "^4.169.0"
+  }
+}

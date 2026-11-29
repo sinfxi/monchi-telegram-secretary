@@ -1,0 +1,9 @@
+{
+  "entrypoint": "bot.js",
+  "compatibilityDate": "2026-11-11",
+  "modules": [
+    { "name": "bot.js", "type": "esm", "path": "./bot.js" }
+  ],
+  "assetsDirectory": "./dist",
+  "spa": false
+}

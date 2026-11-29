@@ -1,0 +1,1367 @@
+import "./admin.css";
+
+/* ------------------------------------------------------------------ */
+/* helpers                                                             */
+/* ------------------------------------------------------------------ */
+
+const $ = (selector, root = document) => root.querySelector(selector);
+const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
+const faNum = new Intl.NumberFormat("fa-IR");
+const DAY_NAMES = ["یکشنبه", "دوشنبه", "سه‌شنبه", "چهارشنبه", "پنجشنبه", "جمعه", "شنبه"];
+const VIEW_TITLES = {
+  dashboard: ["داشبورد", "نمای کلی ربات منشی"],
+  secretary: ["حالت منشی", "ساعات کاری، سکوت و متن پاسخ‌ها"],
+  rules: ["خودکارسازی", "قواعد پاسخ کلیدی"],
+  inbox: ["گفتگوها", "پیام‌های مخاطبین"],
+  contacts: ["مخاطبین", "افرادی که با ربات صحبت کرده‌اند"],
+  bot: ["ربات و اتصال", "وبهوک، پروفایل و ارسال گروهی"],
+  bots: ["ساخت ربات", "توکن بدهید، ربات آنلاین می‌شود"],
+};
+const AUDIT_LABELS = {
+  "auth.login": "ورود موفق",
+  "auth.failed": "تلاش ناموفق ورود",
+  "settings.update": "تغییر تنظیمات",
+  "rule.create": "ساخت قاعده",
+  "rule.update": "ویرایش قاعده",
+  "rule.delete": "حذف قاعده",
+  "message.reply": "پاسخ دستی",
+  "contact.block": "مسدودسازی مخاطب",
+  "contact.unblock": "رفع مسدودی",
+  broadcast: "ارسال گروهی",
+  "bot.connect": "اتصال ربات",
+  "bot.profile": "به‌روزرسانی پروفایل",
+  "bot.command": "دستور تلگرام",
+  "webhook.error": "خطای وبهوک",
+  "business.connected": "اتصال Business",
+  "business.disabled": "قطع اتصال Business",
+  "business.no_reply": "پیام بدون اجازه پاسخ",
+  "business.update": "به‌روزرسانی پیام Business",
+};
+
+const state = {
+  loggedIn: false,
+  settings: null,
+  overview: null,
+  rules: [],
+  conversations: [],
+  contacts: [],
+  activeContact: null,
+  view: "dashboard",
+  webhookUrl: "",
+  business: null,
+  bots: null,
+  convQuery: "",
+  refreshing: false,
+};
+
+function esc(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (char) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;",
+  })[char]);
+}
+
+function parseJson(value, fallback) {
+  try {
+    const parsed = JSON.parse(value);
+    return parsed ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function formatNumber(value) {
+  return faNum.format(Number(value) || 0);
+}
+
+function timeZone() {
+  return state.settings?.timezone || "Asia/Tehran";
+}
+
+function formatDate(ms) {
+  const value = Number(ms);
+  if (!value) return "—";
+  try {
+    return new Intl.DateTimeFormat("fa-IR", {
+      dateStyle: "short",
+      timeStyle: "short",
+      timeZone: timeZone(),
+    }).format(new Date(value));
+  } catch {
+    return new Date(value).toLocaleString("fa-IR");
+  }
+}
+
+function relativeTime(ms) {
+  const value = Number(ms);
+  if (!value) return "—";
+  const diff = Date.now() - value;
+  if (diff < 60_000) return "همین حالا";
+  if (diff < 3600_000) return `${formatNumber(Math.floor(diff / 60_000))} دقیقه پیش`;
+  if (diff < 86400_000) return `${formatNumber(Math.floor(diff / 3600_000))} ساعت پیش`;
+  if (diff < 7 * 86400_000) return `${formatNumber(Math.floor(diff / 86400_000))} روز پیش`;
+  return formatDate(value);
+}
+
+function weekdayLabel(date) {
+  try {
+    return new Intl.DateTimeFormat("fa-IR", { weekday: "short", timeZone: "UTC" }).format(
+      new Date(`${date}T12:00:00Z`)
+    );
+  } catch {
+    return date;
+  }
+}
+
+function initials(name) {
+  return esc(String(name || "؟").trim().charAt(0) || "؟");
+}
+
+function setSwitch(element, on) {
+  if (!element) return;
+  element.setAttribute("aria-pressed", String(!!on));
+  element.setAttribute("aria-checked", String(!!on));
+}
+
+function normalizeText(value) {
+  return String(value || "")
+    .toLowerCase()
+    .replace(/[يى]/g, "ی")
+    .replace(/ك/g, "ک")
+    .replace(/[\u200c\u200f\u200e]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function ruleMatches(text, rule) {
+  const keywords = parseJson(rule.keywords, []);
+  if (!Array.isArray(keywords)) return false;
+  const haystack = normalizeText(text);
+  return keywords.some((keyword) => {
+    const needle = normalizeText(keyword);
+    if (!needle) return false;
+    if (rule.match_type === "exact") return haystack === needle;
+    if (rule.match_type === "starts") return haystack.startsWith(needle);
+    return haystack.includes(needle);
+  });
+}
+
+function toast(message, type = "success") {
+  const wrap = $("#toast");
+  const node = document.createElement("div");
+  node.className = `toast ${type === "error" ? "error" : ""}`;
+  node.textContent = message;
+  wrap.appendChild(node);
+  setTimeout(() => {
+    node.style.opacity = "0";
+    node.style.transform = "translateY(6px)";
+    setTimeout(() => node.remove(), 220);
+  }, 4200);
+}
+
+async function api(path, { method = "GET", body } = {}) {
+  const response = await fetch(path, {
+    method,
+    credentials: "same-origin",
+    headers: body ? { "content-type": "application/json" } : {},
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  let data = {};
+  try {
+    data = await response.json();
+  } catch {
+    data = {};
+  }
+  if (response.status === 401 && path !== "/api/auth/login") {
+    showLogin();
+    throw new Error("نشست شما منقضی شده است. دوباره وارد شوید.");
+  }
+  if (!response.ok) {
+    const error = new Error(data.message || data.error || "خطای سرور");
+    error.status = response.status;
+    throw error;
+  }
+  return data;
+}
+
+/* ------------------------------------------------------------------ */
+/* auth / boot                                                         */
+/* ------------------------------------------------------------------ */
+
+function showLogin() {
+  state.loggedIn = false;
+  $("#boot").classList.add("hidden");
+  $("#panelView").classList.add("hidden");
+  $("#loginView").classList.remove("hidden");
+  $("#loginError").textContent = "";
+  setTimeout(() => $("#loginPassword")?.focus(), 60);
+}
+
+async function startPanel() {
+  state.loggedIn = true;
+  $("#loginView").classList.add("hidden");
+  $("#boot").classList.add("hidden");
+  $("#panelView").classList.remove("hidden");
+  await Promise.all([loadOverview(), loadSettings(), loadRules()]);
+  switchView("dashboard");
+}
+
+async function init() {
+  fetch("/api/public/config")
+    .then((response) => response.json())
+    .then((config) => {
+      if (config.demoMode) $("#demoHint")?.classList.remove("hidden");
+    })
+    .catch(() => {});
+  try {
+    const session = await api("/api/auth/session");
+    if (!session.authenticated) throw new Error("unauthorized");
+    await startPanel();
+  } catch {
+    showLogin();
+  }
+}
+
+$("#loginForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = $("#loginBtn");
+  const password = $("#loginPassword").value;
+  $("#loginError").textContent = "";
+  button.disabled = true;
+  button.textContent = "در حال بررسی…";
+  try {
+    await api("/api/auth/login", { method: "POST", body: { password } });
+    $("#loginPassword").value = "";
+    await startPanel();
+  } catch (error) {
+    $("#loginError").textContent = error.message;
+  } finally {
+    button.disabled = false;
+    button.textContent = "ورود امن";
+  }
+});
+
+$("#logoutBtn").addEventListener("click", async () => {
+  try {
+    await api("/api/auth/logout", { method: "POST" });
+  } catch {
+    /* ignore */
+  }
+  state.settings = null;
+  state.overview = null;
+  showLogin();
+});
+
+/* ------------------------------------------------------------------ */
+/* navigation                                                          */
+/* ------------------------------------------------------------------ */
+
+function setPageTitle(view) {
+  const [title, subtitle] = VIEW_TITLES[view] || VIEW_TITLES.dashboard;
+  $("#pageTitle").textContent = title;
+  $("#pageSubtitle").textContent = subtitle;
+  document.title = `${title} · منشی`;
+}
+
+async function switchView(view) {
+  state.view = view;
+  $$(".nav-item").forEach((item) => item.classList.toggle("is-active", item.dataset.view === view));
+  $$(".page").forEach((page) => page.classList.toggle("is-active", page.dataset.page === view));
+  document.body.classList.remove("nav-open");
+  setPageTitle(view);
+
+  try {
+    if (view === "dashboard") {
+      await Promise.all([loadOverview(), loadAudit()]);
+    } else if (view === "secretary") {
+      await loadSettings();
+    } else if (view === "rules") {
+      await loadRules();
+    } else if (view === "inbox") {
+      await loadConversations();
+      if (state.activeContact) await loadMessages(state.activeContact.chatId, true);
+    } else if (view === "contacts") {
+      await loadContacts();
+    } else if (view === "bot") {
+      await loadBotPage();
+    } else if (view === "bots") {
+      await loadBots();
+    }
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+$$(".nav-item").forEach((item) =>
+  item.addEventListener("click", () => switchView(item.dataset.view))
+);
+
+$("#sidebarToggle").addEventListener("click", () => document.body.classList.toggle("nav-open"));
+document.addEventListener("click", (event) => {
+  if (document.body.classList.contains("nav-open") && !event.target.closest("#sidebar") && !event.target.closest("#sidebarToggle")) {
+    document.body.classList.remove("nav-open");
+  }
+});
+
+$("#refreshBtn").addEventListener("click", async () => {
+  const icon = $("#refreshBtn svg");
+  icon?.animate?.([{ transform: "rotate(0)" }, { transform: "rotate(360deg)" }], { duration: 500 });
+  try {
+    await Promise.all([loadOverview(), loadAudit()]);
+    await switchView(state.view);
+    toast("به‌روزرسانی شد.");
+  } catch (error) {
+    toast(error.message, "error");
+  }
+});
+
+/* ------------------------------------------------------------------ */
+/* dashboard                                                           */
+/* ------------------------------------------------------------------ */
+
+function updateChips() {
+  const status = state.overview?.status;
+  if (!status) return;
+  const botChip = $("#chipBot");
+  const secretaryChip = $("#chipSecretary");
+  const hoursChip = $("#chipHours");
+
+  botChip.className = `chip ${status.tokenConfigured ? "ok" : "warn"}`;
+  botChip.innerHTML = `<span class="dot"></span> ${
+    status.tokenConfigured ? (status.botUsername ? `@${esc(status.botUsername)}` : "توکن متصل") : "حالت آزمایشی"
+  }`;
+
+  secretaryChip.className = `chip ${status.secretary ? "ok" : "off"}`;
+  secretaryChip.innerHTML = `<span class="dot"></span> ${status.secretary ? "منشی روشن" : "منشی خاموش"}`;
+
+  const away = Number(status.awayUntil) > Date.now();
+  hoursChip.className = `chip ${away ? "warn" : status.withinHours ? "ok" : "off"}`;
+  hoursChip.innerHTML = `<span class="dot"></span> ${
+    away ? "حالت سکوت" : status.withinHours ? "داخل ساعات کاری" : "خارج از ساعت"
+  }`;
+}
+
+function renderDashboard() {
+  const data = state.overview;
+  if (!data) return;
+  const stats = data.stats;
+  $("#statContacts").textContent = formatNumber(stats.contacts);
+  $("#statContactsSub").textContent = `${formatNumber(stats.activeContacts)} فعال`;
+  $("#statMessages").textContent = formatNumber(stats.incoming24h);
+  $("#statMessagesSub").textContent = `کل: ${formatNumber(stats.messages)}`;
+  $("#statAuto").textContent = formatNumber(stats.auto24h);
+  $("#statAutoSub").textContent = `مجموع پاسخ قواعد: ${formatNumber(stats.ruleHits)}`;
+  $("#statRules").textContent = formatNumber(stats.activeRules);
+
+  const total = data.series.reduce((sum, item) => sum + Number(item.count || 0), 0);
+  $("#chartTotal").textContent = `${formatNumber(total)} پیام`;
+  const max = Math.max(1, ...data.series.map((item) => Number(item.count) || 0));
+  $("#chart").innerHTML = data.series
+    .map((item) => {
+      const count = Number(item.count) || 0;
+      const height = count === 0 ? 4 : Math.max(10, Math.round((count / max) * 118));
+      return `<div class="chart-col">
+        <span class="chart-value">${count ? formatNumber(count) : ""}</span>
+        <div class="chart-bar ${count ? "" : "zero"}" style="height:${height}px"></div>
+        <span class="chart-label">${weekdayLabel(item.date)}</span>
+      </div>`;
+    })
+    .join("");
+
+  const status = data.status;
+  $("#demoWarning")?.classList.toggle("hidden", !status.demoMode);
+  const away = Number(status.awayUntil) > Date.now();
+  $("#systemStatus").innerHTML = [
+    ["اتصال تلگرام", status.tokenConfigured ? (status.botUsername ? `@${esc(status.botUsername)}` : "توکن تنظیم شده") : "تنظیم نشده"],
+    ["وبهوک", status.webhookConfigured ? "ثبت شده" : status.webhookSimulated ? "فقط محلی · بدون توکن" : "ثبت نشده"],
+    ["اتصال Business", status.businessConnected ? (status.businessAccount || "برقرار") + (status.businessCanReply ? " · اجازه پاسخ" : " · بدون اجازه پاسخ") : "برقرار نیست"],
+    ["حالت منشی", status.secretary ? "روشن" : "خاموش"],
+    ["حالت سکوت", away ? `تا ${formatDate(Number(status.awayUntil))}` : "غیرفعال"],
+    ["ساعات کاری", status.withinHours ? "باز" : "بسته"],
+    ["منطقه زمانی", esc(status.timezone)],
+  ]
+    .map(([label, value]) => `<div class="status-row"><span>${label}</span><strong>${value}</strong></div>`)
+    .join("");
+
+  updateChips();
+
+  const feed = $("#recentMessages");
+  if (!data.recent.length) {
+    feed.innerHTML = `<div class="empty"><strong>پیامی ثبت نشده</strong><span>به‌محض دریافت اولین پیام، اینجا نمایش داده می‌شود.</span></div>`;
+  } else {
+    feed.innerHTML = data.recent
+      .map((message) => {
+        const chatId = Number(message.chat_id);
+        const name = message.first_name || (message.username ? `@${message.username}` : `کاربر ${chatId}`);
+        const direction = message.direction === "in" ? "دریافتی" : message.direction === "auto" ? "خودکار" : "ارسالی";
+        return `<button class="feed-item" type="button" data-action="open-chat" data-chat="${chatId}" style="background:none;border:0;border-bottom:1px solid var(--line);width:100%;text-align:start;color:inherit">
+          <span class="avatar">${initials(name)}</span>
+          <span class="feed-body">
+            <span class="feed-top"><strong>${esc(name)}</strong><span class="kw">${direction}</span><time>${relativeTime(message.created_at)}</time></span>
+            <span class="feed-text">${esc(message.text || "")}</span>
+          </span>
+        </button>`;
+      })
+      .join("");
+  }
+
+  const ranks = $("#topRules");
+  ranks.innerHTML = data.topRules.length
+    ? data.topRules
+        .map(
+          (rule, index) => `<div class="rank-item">
+            <span class="rank-index">${formatNumber(index + 1)}</span>
+            <strong>${esc(rule.name)}</strong>
+            <span>${formatNumber(rule.hits)} اجرا</span>
+          </div>`
+        )
+        .join("")
+    : `<div class="empty"><strong>قاعده‌ای وجود ندارد</strong><span>از بخش خودکارسازی اولین قاعده را بسازید.</span></div>`;
+}
+
+async function loadOverview() {
+  state.overview = await api("/api/admin/overview");
+  renderDashboard();
+}
+
+async function loadAudit() {
+  const data = await api("/api/admin/audit");
+  const list = $("#auditList");
+  list.innerHTML = data.events.length
+    ? data.events
+        .map(
+          (event) => `<div class="audit-item">
+            <span class="audit-action">${esc(AUDIT_LABELS[event.action] || event.action)}</span>
+            <span class="audit-detail">${esc(event.detail || "")}</span>
+            <time>${relativeTime(event.created_at)}</time>
+          </div>`
+        )
+        .join("")
+    : `<div class="empty"><strong>رویدادی ثبت نشده</strong><span>ورودها و تغییرات پنل اینجا ثبت می‌شود.</span></div>`;
+}
+
+/* ------------------------------------------------------------------ */
+/* secretary settings                                                  */
+/* ------------------------------------------------------------------ */
+
+function renderWorkHours() {
+  const hours = parseJson(state.settings?.work_hours, []);
+  const normalized = DAY_NAMES.map((_, index) => {
+    const entry = Array.isArray(hours) ? hours[index] : null;
+    return {
+      on: entry ? !!entry.on : index !== 4 && index !== 5,
+      from: entry?.from || "09:00",
+      to: entry?.to || "17:00",
+    };
+  });
+  $("#workHours").innerHTML = normalized
+    .map(
+      (entry, index) => `<div class="wh-row" data-day="${index}">
+        <button class="switch" type="button" role="switch" aria-pressed="${entry.on}" aria-checked="${entry.on}" aria-label="${DAY_NAMES[index]}"></button>
+        <span class="wh-day">${DAY_NAMES[index]}</span>
+        <input type="time" value="${esc(entry.from)}" data-from="${index}" ${entry.on ? "" : "disabled"} aria-label="شروع ${DAY_NAMES[index]}" />
+        <span class="wh-sep">تا</span>
+        <input type="time" value="${esc(entry.to)}" data-to="${index}" ${entry.on ? "" : "disabled"} aria-label="پایان ${DAY_NAMES[index]}" />
+      </div>`
+    )
+    .join("");
+}
+
+function renderSettings() {
+  const settings = state.settings;
+  if (!settings) return;
+  setSwitch($("#secretaryToggle"), settings.secretary_enabled === "1");
+  setSwitch($("#notifyToggle"), settings.notify_admin === "1");
+  $("#adminChatId").value = settings.admin_chat_id || "";
+  $("#timezone").value = settings.timezone || "Asia/Tehran";
+  $("#awayMessage").value = settings.away_message || "";
+  $("#ackMessage").value = settings.ack_message || "";
+  $("#greetingMessage").value = settings.greeting_message || "";
+
+  const awayUntil = Number(settings.away_until) || 0;
+  $("#awayState").textContent =
+    awayUntil > Date.now() ? `فعال تا ${formatDate(awayUntil)}` : "غیرفعال";
+  renderWorkHours();
+}
+
+async function loadSettings() {
+  const data = await api("/api/admin/settings");
+  state.settings = data.settings;
+  renderSettings();
+}
+
+$("#secretaryToggle").addEventListener("click", () => {
+  const button = $("#secretaryToggle");
+  setSwitch(button, button.getAttribute("aria-pressed") !== "true");
+});
+
+$("#notifyToggle").addEventListener("click", () => {
+  const button = $("#notifyToggle");
+  setSwitch(button, button.getAttribute("aria-pressed") !== "true");
+});
+
+$("#workHours").addEventListener("click", (event) => {
+  const button = event.target.closest(".switch");
+  if (!button) return;
+  const row = button.closest(".wh-row");
+  const next = button.getAttribute("aria-pressed") !== "true";
+  setSwitch(button, next);
+  $$("input[type='time']", row).forEach((input) => {
+    input.disabled = !next;
+  });
+});
+
+$$("[data-away]").forEach((button) =>
+  button.addEventListener("click", async () => {
+    const value = Number(button.dataset.away);
+    const awayUntil = value === 0 ? 0 : Date.now() + value;
+    try {
+      await api("/api/admin/settings", {
+        method: "PUT",
+        body: { settings: { away_until: String(awayUntil) } },
+      });
+      state.settings.away_until = String(awayUntil);
+      $("#awayState").textContent =
+        awayUntil > Date.now() ? `فعال تا ${formatDate(awayUntil)}` : "غیرفعال";
+      await loadOverview();
+      toast(value === 0 ? "حالت سکوت غیرفعال شد." : "حالت سکوت فعال شد.");
+    } catch (error) {
+      toast(error.message, "error");
+    }
+  })
+);
+
+$("#settingsForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = $("#saveSettingsBtn");
+  const workHours = $$("#workHours .wh-row").map((row) => ({
+    on: row.querySelector(".switch").getAttribute("aria-pressed") === "true",
+    from: row.querySelector("[data-from]").value,
+    to: row.querySelector("[data-to]").value,
+  }));
+
+  const payload = {
+    secretary_enabled: $("#secretaryToggle").getAttribute("aria-pressed") === "true" ? "1" : "0",
+    notify_admin: $("#notifyToggle").getAttribute("aria-pressed") === "true" ? "1" : "0",
+    admin_chat_id: $("#adminChatId").value.trim(),
+    timezone: $("#timezone").value.trim(),
+    away_message: $("#awayMessage").value,
+    ack_message: $("#ackMessage").value,
+    greeting_message: $("#greetingMessage").value,
+    work_hours: workHours,
+    away_until: state.settings?.away_until || "0",
+  };
+
+  button.disabled = true;
+  button.textContent = "در حال ذخیره…";
+  try {
+    const data = await api("/api/admin/settings", { method: "PUT", body: { settings: payload } });
+    state.settings = data.settings;
+    renderSettings();
+    await loadOverview();
+    toast("تنظیمات ذخیره شد.");
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    button.disabled = false;
+    button.textContent = "ذخیره تنظیمات";
+  }
+});
+
+/* ------------------------------------------------------------------ */
+/* rules                                                               */
+/* ------------------------------------------------------------------ */
+
+function renderRules() {
+  const body = $("#rulesBody");
+  const empty = $("#rulesEmpty");
+  $("#rulesEmpty").classList.toggle("hidden", state.rules.length > 0);
+  if (!state.rules.length) {
+    body.innerHTML = "";
+    return;
+  }
+  body.innerHTML = state.rules
+    .map((rule) => {
+      const keywords = parseJson(rule.keywords, []);
+      const typeLabel = { contains: "شامل", exact: "دقیق", starts: "شروع با" }[rule.match_type] || "شامل";
+      return `<tr>
+        <td><div class="cell-title">${esc(rule.name)}</div><div class="cell-sub">${esc(rule.reply)}</div></td>
+        <td>${(Array.isArray(keywords) ? keywords : []).map((keyword) => `<span class="kw">${esc(keyword)}</span>`).join("")}</td>
+        <td>${typeLabel}</td>
+        <td>${formatNumber(rule.hits)}</td>
+        <td><button class="switch" type="button" role="switch" aria-pressed="${Number(rule.enabled) === 1}" aria-checked="${Number(rule.enabled) === 1}" data-action="toggle-rule" data-id="${rule.id}" aria-label="فعال بودن ${esc(rule.name)}"></button></td>
+        <td>
+          <div class="row-actions">
+            <button class="icon-btn" type="button" data-action="edit-rule" data-id="${rule.id}" title="ویرایش" aria-label="ویرایش">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" /></svg>
+            </button>
+            <button class="icon-btn" type="button" data-action="delete-rule" data-id="${rule.id}" title="حذف" aria-label="حذف">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14" /></svg>
+            </button>
+          </div>
+        </td>
+      </tr>`;
+    })
+    .join("");
+  updateRuleTest();
+}
+
+async function loadRules() {
+  const data = await api("/api/admin/rules");
+  state.rules = data.rules;
+  renderRules();
+}
+
+function openRuleModal(rule = null) {
+  $("#ruleId").value = rule ? rule.id : "";
+  $("#ruleModalTitle").textContent = rule ? "ویرایش قاعده" : "قاعده جدید";
+  $("#ruleName").value = rule?.name || "";
+  $("#ruleKeywords").value = rule ? parseJson(rule.keywords, []).join("، ") : "";
+  $("#ruleMatch").value = rule?.match_type || "contains";
+  $("#rulePriority").value = rule?.priority ?? 100;
+  $("#ruleReply").value = rule?.reply || "";
+  $("#ruleEnabled").checked = rule ? Number(rule.enabled) === 1 : true;
+  $("#ruleModal").classList.remove("hidden");
+  setTimeout(() => $("#ruleName").focus(), 60);
+}
+
+function closeRuleModal() {
+  $("#ruleModal").classList.add("hidden");
+}
+
+$("#newRuleBtn").addEventListener("click", () => openRuleModal());
+$$("[data-close-modal]").forEach((element) => element.addEventListener("click", closeRuleModal));
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") closeRuleModal();
+});
+
+$("#ruleForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const id = $("#ruleId").value;
+  const payload = {
+    name: $("#ruleName").value.trim(),
+    keywords: $("#ruleKeywords").value,
+    match_type: $("#ruleMatch").value,
+    priority: Number($("#rulePriority").value) || 100,
+    reply: $("#ruleReply").value.trim(),
+    enabled: $("#ruleEnabled").checked,
+  };
+  const submit = $("#ruleForm button[type='submit']");
+  submit.disabled = true;
+  try {
+    if (id) {
+      await api(`/api/admin/rules/${id}`, { method: "PUT", body: payload });
+    } else {
+      await api("/api/admin/rules", { method: "POST", body: payload });
+    }
+    closeRuleModal();
+    await loadRules();
+    await loadOverview();
+    toast(id ? "قاعده ویرایش شد." : "قاعده ساخته شد.");
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    submit.disabled = false;
+  }
+});
+
+async function toggleRule(id) {
+  const rule = state.rules.find((item) => Number(item.id) === id);
+  if (!rule) return;
+  try {
+    await api(`/api/admin/rules/${id}`, {
+      method: "PUT",
+      body: { enabled: Number(rule.enabled) !== 1 },
+    });
+    await loadRules();
+    await loadOverview();
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+async function deleteRule(id) {
+  const rule = state.rules.find((item) => Number(item.id) === id);
+  if (!rule) return;
+  if (!window.confirm(`قاعده «${rule.name}» حذف شود؟`)) return;
+  try {
+    await api(`/api/admin/rules/${id}`, { method: "DELETE" });
+    await loadRules();
+    await loadOverview();
+    toast("قاعده حذف شد.");
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+function updateRuleTest() {
+  const box = $("#ruleTestResult");
+  const text = $("#ruleTestInput").value.trim();
+  if (!text) {
+    box.innerHTML = `<span class="muted">نتیجه آزمایش اینجا نمایش داده می‌شود.</span>`;
+    return;
+  }
+  const rule = state.rules.find((item) => Number(item.enabled) === 1 && ruleMatches(text, item));
+  if (!rule) {
+    box.innerHTML = `<span class="muted">هیچ قاعده فعالی با این متن مطابقت ندارد؛ در این حالت منشی بر اساس ساعات کاری پاسخ می‌دهد.</span>`;
+    return;
+  }
+  box.innerHTML = `<span class="hit">✓ قاعده «${esc(rule.name)}» اجرا می‌شود</span><p>${esc(rule.reply)}</p>`;
+}
+
+$("#ruleTestInput").addEventListener("input", updateRuleTest);
+
+/* ------------------------------------------------------------------ */
+/* inbox                                                               */
+/* ------------------------------------------------------------------ */
+
+function renderConversations() {
+  const list = $("#conversationList");
+  const items = state.conversations;
+  if (!items.length) {
+    list.innerHTML = `<div class="empty"><strong>گفتگویی نیست</strong><span>${state.convQuery ? "نتیجه‌ای پیدا نشد." : "اولین پیام که برسد، گفتگو ساخته می‌شود."}</span></div>`;
+    return;
+  }
+  list.innerHTML = items
+    .map((conversation) => {
+      const active = state.activeContact?.chatId === conversation.chatId;
+      const prefix = conversation.lastDirection === "in" ? "" : "شما: ";
+      return `<button class="conv-item ${active ? "is-active" : ""}" type="button" data-action="open-chat" data-chat="${conversation.chatId}">
+        <span class="avatar">${initials(conversation.name)}</span>
+        <span class="conv-body">
+          <span class="conv-top">
+            <strong>${esc(conversation.name)}</strong>
+            ${conversation.blocked ? '<span class="contact-pill danger">مسدود</span>' : ""}
+            <time>${relativeTime(conversation.lastAt)}</time>
+          </span>
+          <span class="conv-preview">${esc(prefix + (conversation.lastText || "بدون پیام"))}</span>
+        </span>
+        ${conversation.unread ? `<span class="unread">${formatNumber(conversation.unread)}</span>` : ""}
+      </button>`;
+    })
+    .join("");
+}
+
+async function loadConversations(silent = false) {
+  try {
+    const query = state.convQuery ? `?q=${encodeURIComponent(state.convQuery)}` : "";
+    const data = await api(`/api/admin/conversations${query}`);
+    state.conversations = data.conversations;
+    renderConversations();
+    const badge = $("#navInboxCount");
+    badge.textContent = formatNumber(data.unreadTotal);
+    badge.classList.toggle("hidden", !data.unreadTotal);
+  } catch (error) {
+    if (!silent) toast(error.message, "error");
+  }
+}
+
+function renderThread(messages) {
+  const container = $("#threadMessages");
+  if (!state.activeContact) return;
+  const contact = state.activeContact;
+  const header = $("#threadHeader");
+  header.innerHTML = `
+    <span class="avatar">${initials(contact.name)}</span>
+    <div class="thread-meta">
+      <strong>${esc(contact.name)}</strong>
+      <span>${contact.username ? `@${esc(contact.username)}` : `ID ${contact.chatId}`} · ${formatNumber(contact.msgCount)} پیام دریافتی</span>
+      ${contact.business ? '<span class="chip ok">پاسخ از حساب شما</span>' : ""}
+    </div>
+    <div class="thread-actions">
+      ${contact.blocked ? '<span class="contact-pill danger">مسدود</span>' : ""}
+      <button class="btn btn-soft btn-sm" type="button" data-action="toggle-block" data-chat="${contact.chatId}">
+        ${contact.blocked ? "رفع مسدودی" : "مسدودسازی"}
+      </button>
+      <button class="icon-btn" type="button" data-action="refresh-thread" aria-label="تازه‌سازی">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6" /></svg>
+      </button>
+    </div>`;
+
+  if (!messages.length) {
+    container.innerHTML = `<div class="thread-empty"><strong>پیامی در این گفتگو نیست</strong></div>`;
+    return;
+  }
+
+  container.innerHTML = messages
+    .map((message) => {
+      const direction = message.direction;
+      const cls = direction === "in" ? "in" : direction === "auto" ? "auto" : "out";
+      const tag = direction === "auto" ? '<span class="bubble-tag">پاسخ خودکار</span>' : "";
+      const failed = String(message.status || "").startsWith("failed");
+      return `<div class="bubble ${cls}">
+        ${esc(message.text)}
+        <span class="bubble-meta">
+          ${tag}
+          <span>${formatDate(message.created_at)}</span>
+          ${failed ? '<span class="bubble-status">ارسال نشد</span>' : message.status === "simulated" ? '<span class="bubble-status" style="color:var(--amber)">آزمایشی</span>' : ""}
+        </span>
+      </div>`;
+    })
+    .join("");
+  requestAnimationFrame(() => {
+    const scroller = $("#threadMessages");
+    scroller.scrollTop = scroller.scrollHeight;
+  });
+}
+
+async function loadMessages(chatId, silent = false) {
+  try {
+    const data = await api(`/api/admin/conversations/${chatId}/messages`);
+    state.activeContact = data.contact;
+    $("#threadEmpty").classList.add("hidden");
+    $("#threadWrap").classList.remove("hidden");
+    renderThread(data.messages);
+    if (!silent) await loadConversations(true);
+  } catch (error) {
+    if (!silent) toast(error.message, "error");
+  }
+}
+
+async function openChat(chatId) {
+  if (state.view !== "inbox") await switchView("inbox");
+  await loadMessages(chatId);
+  renderConversations();
+}
+
+$("#conversationSearch").addEventListener("input", (event) => {
+  state.convQuery = event.target.value.trim();
+  clearTimeout(loadConversations.timer);
+  loadConversations.timer = setTimeout(() => loadConversations(), 250);
+});
+
+$("#refreshInbox").addEventListener("click", async () => {
+  await loadConversations();
+  if (state.activeContact) await loadMessages(state.activeContact.chatId, true);
+});
+
+$("#replyForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!state.activeContact) return;
+  const input = $("#replyInput");
+  const text = input.value.trim();
+  if (!text) return;
+  const button = $("#replyForm button[type='submit']");
+  button.disabled = true;
+  try {
+    const result = await api(`/api/admin/conversations/${state.activeContact.chatId}/reply`, {
+      method: "POST",
+      body: { text },
+    });
+    input.value = "";
+    input.style.height = "";
+    await loadMessages(state.activeContact.chatId, true);
+    await loadConversations(true);
+    toast(result.simulated ? "پاسخ در حالت آزمایشی ثبت شد." : "پاسخ ارسال شد.");
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    button.disabled = false;
+  }
+});
+
+$("#replyInput").addEventListener("input", (event) => {
+  const element = event.target;
+  element.style.height = "auto";
+  element.style.height = `${Math.min(120, element.scrollHeight)}px`;
+});
+
+$("#replyInput").addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && !event.shiftKey) {
+    event.preventDefault();
+    $("#replyForm").requestSubmit();
+  }
+});
+
+async function toggleBlock(chatId) {
+  if (!state.activeContact || state.activeContact.chatId !== chatId) return;
+  try {
+    await api(`/api/admin/contacts/${chatId}/block`, {
+      method: "POST",
+      body: { blocked: !state.activeContact.blocked },
+    });
+    await loadMessages(chatId, true);
+    await loadConversations(true);
+    toast(state.activeContact.blocked ? "مخاطب مسدود شد." : "مسدودی برداشته شد.");
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* contacts                                                            */
+/* ------------------------------------------------------------------ */
+
+function renderContacts() {
+  const query = normalizeText($("#contactSearch").value);
+  const items = state.contacts.filter((contact) => {
+    if (!query) return true;
+    return (
+      normalizeText(contact.name).includes(query) ||
+      normalizeText(contact.username || "").includes(query) ||
+      String(contact.chatId).includes(query)
+    );
+  });
+  $("#contactsEmpty").classList.toggle("hidden", items.length > 0);
+  $("#contactsBody").innerHTML = items
+    .map(
+      (contact) => `<tr>
+        <td>
+          <div class="cell-title"><span class="avatar">${initials(contact.name)}</span>${esc(contact.name)}${contact.blocked ? ' <span class="contact-pill danger">مسدود</span>' : ""}</div>
+        </td>
+        <td style="direction:ltr;text-align:right">${contact.chatId}</td>
+        <td>${formatNumber(contact.msgCount)}${contact.unread ? ` <span class="kw">${formatNumber(contact.unread)} جدید</span>` : ""}</td>
+        <td>${relativeTime(contact.lastSeen)}</td>
+        <td>${contact.blocked ? "مسدود" : "فعال"}</td>
+        <td>
+          <div class="row-actions">
+            <button class="icon-btn" type="button" data-action="open-chat" data-chat="${contact.chatId}" title="گفتگو" aria-label="گفتگو">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.5 8.5 0 0 1-12.3 7.6L3 21l1.9-5.7A8.5 8.5 0 1 1 21 11.5Z" /></svg>
+            </button>
+            <button class="icon-btn" type="button" data-action="block-contact" data-chat="${contact.chatId}" data-blocked="${contact.blocked}" title="${contact.blocked ? "رفع مسدودی" : "مسدودسازی"}" aria-label="${contact.blocked ? "رفع مسدودی" : "مسدودسازی"}">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9" /><path d="m5.6 5.6 12.8 12.8" /></svg>
+            </button>
+          </div>
+        </td>
+      </tr>`
+    )
+    .join("");
+}
+
+async function loadContacts() {
+  const data = await api("/api/admin/contacts");
+  state.contacts = data.contacts;
+  renderContacts();
+}
+
+$("#contactSearch").addEventListener("input", renderContacts);
+
+async function blockContact(chatId, blocked) {
+  try {
+    await api(`/api/admin/contacts/${chatId}/block`, { method: "POST", body: { blocked } });
+    await loadContacts();
+    if (state.activeContact?.chatId === chatId) await loadMessages(chatId, true);
+    toast(blocked ? "مخاطب مسدود شد." : "مسدودی برداشته شد.");
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* bot page                                                            */
+/* ------------------------------------------------------------------ */
+
+function renderBotStatus() {
+  const overview = state.overview;
+  const settings = state.settings;
+  if (!overview || !settings) return;
+  const status = overview.status;
+  const badge = $("#connectionBadge");
+  if (status.tokenConfigured) {
+    badge.textContent = status.webhookConfigured ? "متصل" : "نیازمند اتصال";
+    badge.className = `badge ${status.webhookConfigured ? "ok" : "warn"}`;
+  } else {
+    badge.textContent = "حالت آزمایشی";
+    badge.className = "badge warn";
+  }
+
+  $("#botStatus").innerHTML = [
+    ["توکن ربات", status.tokenConfigured ? "ذخیره شده" : "تنظیم نشده"],
+    ["یوزرنیم ربات", status.botUsername ? `@${esc(status.botUsername)}` : "—"],
+    ["وبهوک", status.webhookConfigured ? "ثبت شده" : status.webhookSimulated ? "فقط محلی · بدون توکن" : "ثبت نشده"],
+    ["کلید امن وبهوک", settings.webhookSecretMasked ? esc(settings.webhookSecretMasked) : "—"],
+    ["حالت منشی", status.secretary ? "روشن" : "خاموش"],
+    ["منطقه زمانی", esc(settings.timezone || "")],
+  ]
+    .map(([label, value]) => `<div class="status-row"><span>${label}</span><strong>${value}</strong></div>`)
+    .join("");
+
+  $("#webhookUrl").value = state.webhookUrl || "";
+  $("#webhookUrl").placeholder = status.webhookConfigured
+    ? "برای دریافت آدرس کامل، دکمه اتصال را بزنید."
+    : "پس از اتصال نمایش داده می‌شود";
+
+  $("#botName").value = settings.bot_name || "";
+  $("#botAbout").value = settings.bot_about || "";
+  $("#botDescription").value = settings.bot_description || "";
+  renderCommands(parseJson(settings.bot_commands, []));
+}
+
+function renderCommands(commands) {
+  const list = $("#commandsList");
+  list.innerHTML = "";
+  (Array.isArray(commands) ? commands : []).forEach((command) => addCommandRow(command));
+  if (!list.children.length) addCommandRow({ command: "start", description: "شروع" });
+}
+
+function addCommandRow(command = { command: "", description: "" }) {
+  const row = document.createElement("div");
+  row.className = "command-row";
+  row.innerHTML = `
+    <input type="text" value="${esc(command.command || "")}" placeholder="start" aria-label="دستور" maxlength="32" />
+    <input type="text" value="${esc(command.description || "")}" placeholder="توضیح فارسی" aria-label="توضیح" maxlength="256" />
+    <button class="icon-btn" type="button" data-action="remove-command" aria-label="حذف دستور">✕</button>`;
+  $("#commandsList").appendChild(row);
+}
+
+function renderBusiness() {
+  const data = state.business;
+  const badge = $("#businessBadge");
+  if (!badge) return;
+  const active = (data?.connections || []).find((item) => item.isEnabled);
+
+  if (!data?.tokenConfigured) {
+    badge.textContent = "در انتظار توکن";
+    badge.className = "badge warn";
+  } else if (!active) {
+    badge.textContent = "متصل نیست";
+    badge.className = "badge warn";
+  } else if (!active.canReply) {
+    badge.textContent = "بدون اجازه پاسخ";
+    badge.className = "badge warn";
+  } else {
+    badge.textContent = "متصل";
+    badge.className = "badge ok";
+  }
+
+  const rows = [];
+  if (!data?.tokenConfigured) {
+    rows.push(["وضعیت", "توکن ربات تنظیم نشده"]);
+    rows.push(["مرحله بعد", "TELEGRAM_BOT_TOKEN را در Secrets بگذارید"]);
+  } else if (!active) {
+    rows.push(["وضعیت", "هنوز حسابی وصل نشده"]);
+    rows.push(["مرحله بعد", "Secretary Mode را روشن و ربات را در Chat Automation اضافه کنید"]);
+  } else {
+    rows.push(["حساب تلگرام", active.name || "بدون نام"]);
+    rows.push(["یوزرنیم", active.username ? `@${active.username}` : "—"]);
+    rows.push(["اجازه پاسخ", active.canReply ? "روشن" : "خاموش — پاسخ خودکار ارسال نمی‌شود"]);
+    rows.push(["اتصال از", formatDate(active.connectedAt)]);
+    rows.push(["شناسه اتصال", `${String(active.id).slice(0, 10)}…`]);
+    if (data.errors?.length) rows.push(["آخرین بررسی", data.errors[0].error]);
+  }
+
+  $("#businessStatus").innerHTML = rows
+    .map(([label, value]) => `<div class="status-row"><span>${label}</span><strong>${esc(value)}</strong></div>`)
+    .join("");
+
+  const link = $("#botOpenLink");
+  const username = state.settings?.bot_username;
+  if (username) {
+    link.href = `https://t.me/${encodeURIComponent(username)}`;
+    link.textContent = `باز کردن @${username}`;
+    link.classList.remove("hidden");
+  } else {
+    link.classList.add("hidden");
+  }
+  $("#refreshBusinessBtn").disabled = !data?.tokenConfigured;
+}
+
+async function loadBotPage() {
+  const [overview, settingsData, businessData] = await Promise.all([
+    api("/api/admin/overview"),
+    api("/api/admin/settings"),
+    api("/api/admin/business"),
+  ]);
+  state.overview = overview;
+  state.settings = settingsData.settings;
+  state.business = businessData;
+  renderDashboard();
+  renderBotStatus();
+  renderBusiness();
+}
+
+/* ------------------------------------------------------------------ */
+/* extra bots                                                          */
+/* ------------------------------------------------------------------ */
+
+function renderBots() {
+  const data = state.bots;
+  if (!data) return;
+  const main = data.main || {};
+  const badge = $("#botsBadge");
+  badge.textContent = `${(data.bots || []).length} ربات`;
+  badge.className = `badge ${main.tokenConfigured ? "ok" : "warn"}`;
+
+  const rows = [
+    `<div class="bot-row">
+       <div class="bot-body">
+         <strong>@${esc(main.username || "ربات اصلی")}</strong>
+         <small>${main.tokenConfigured ? "توکن از Secrets" : "بدون توکن"} · ${main.webhookConfigured ? "وبهوک ثبت شده" : "وبهوک ثبت نشده"}</small>
+       </div>
+       <span class="badge ok">اصلی</span>
+     </div>`,
+  ];
+
+  for (const bot of data.bots || []) {
+    const online = bot.status === "online";
+    rows.push(`<div class="bot-row">
+      <div class="bot-body">
+        <strong>${bot.username ? `@${esc(bot.username)}` : esc(bot.label || bot.id)}</strong>
+        <small>${bot.label ? `${esc(bot.label)} · ` : ""}${online ? "وبهوک فعال" : esc(bot.lastError || "وبهوک غیرفعال")}</small>
+      </div>
+      <div class="bot-actions">
+        <span class="badge ${online ? "ok" : "warn"}">${online ? "آنلاین" : bot.status === "disabled" ? "خاموش" : "خطا"}</span>
+        <button class="btn btn-soft btn-sm" type="button" data-bot-action="connect" data-bot-id="${esc(bot.id)}">${online ? "تازه‌سازی" : "آنلاین کن"}</button>
+        <button class="icon-btn" type="button" data-bot-action="remove" data-bot-id="${esc(bot.id)}" aria-label="حذف ربات">✕</button>
+      </div>
+    </div>`);
+  }
+
+  $("#botList").innerHTML = rows.join("");
+}
+
+async function loadBots() {
+  state.bots = await api("/api/admin/bots");
+  renderBots();
+}
+
+$("#addBotForm")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const token = $("#botToken").value.trim();
+  const label = $("#botLabel").value.trim();
+  const button = $("#addBotBtn");
+  button.disabled = true;
+  button.textContent = "در حال ساخت…";
+  try {
+    state.bots = await api("/api/admin/bots", { method: "POST", body: { token, label } });
+    $("#botToken").value = "";
+    $("#botLabel").value = "";
+    renderBots();
+    toast("ربات ساخته شد و وبهوک ثبت شد.");
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    button.disabled = false;
+    button.textContent = "ساخت و آنلاین‌سازی";
+  }
+});
+
+$("#botList")?.addEventListener("click", async (event) => {
+  const button = event.target.closest("[data-bot-action]");
+  if (!button) return;
+  const { botAction, botId } = button.dataset;
+  if (botAction === "remove" && !confirm("این ربات حذف شود؟ وبهوکش هم برداشته می‌شود.")) return;
+  button.disabled = true;
+  try {
+    state.bots = await api(
+      `/api/admin/bots/${encodeURIComponent(botId)}${botAction === "remove" ? "" : "/connect"}`,
+      { method: botAction === "remove" ? "DELETE" : "POST" }
+    );
+    renderBots();
+    toast(botAction === "remove" ? "ربات حذف شد." : "وبهوک تازه شد.");
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    button.disabled = false;
+  }
+});
+
+$("#addCommand").addEventListener("click", () => addCommandRow());
+
+$("#connectBtn").addEventListener("click", async () => {
+  const button = $("#connectBtn");
+  button.disabled = true;
+  button.textContent = "در حال اتصال…";
+  try {
+    const data = await api("/api/admin/bot/connect", { method: "POST" });
+    if (data.webhookUrl) state.webhookUrl = data.webhookUrl;
+    $("#webhookUrl").value = state.webhookUrl;
+    toast(data.message || (data.username ? `ربات @${data.username} متصل شد.` : "وبهوک ثبت شد."));
+    await loadBotPage();
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    button.disabled = false;
+    button.textContent = "اتصال / تازه‌سازی وبهوک";
+  }
+});
+
+$("#refreshBotBtn").addEventListener("click", async () => {
+  try {
+    await loadBotPage();
+    toast("وضعیت بررسی شد.");
+  } catch (error) {
+    toast(error.message, "error");
+  }
+});
+
+$("#refreshBusinessBtn").addEventListener("click", async () => {
+  const button = $("#refreshBusinessBtn");
+  const label = button.textContent;
+  button.disabled = true;
+  button.textContent = "در حال بررسی…";
+  try {
+    const data = await api("/api/admin/business/refresh", { method: "POST" });
+    state.business = data;
+    renderBusiness();
+    await loadOverview();
+    if (data.error === "token_missing") {
+      toast("توکن ربات تنظیم نشده است.", "error");
+    } else if (data.errors?.length) {
+      toast(`تلگرام خطا داد: ${data.errors[0].error}`, "error");
+    } else if ((data.connections || []).some((item) => item.isEnabled)) {
+      toast("اتصال Business بررسی و تازه شد.");
+    } else {
+      toast("هنوز حسابی به ربات وصل نیست.");
+    }
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    button.disabled = false;
+    button.textContent = label;
+  }
+});
+
+$("#copyWebhook").addEventListener("click", async () => {
+  const value = $("#webhookUrl").value;
+  if (!value) {
+    toast("ابتدا ربات را متصل کنید.", "error");
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(value);
+    toast("آدرس وبهوک کپی شد.");
+  } catch {
+    $("#webhookUrl").select();
+    document.execCommand("copy");
+    toast("آدرس وبهوک کپی شد.");
+  }
+});
+
+$("#profileForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = $("#saveProfileBtn");
+  const commands = $$("#commandsList .command-row")
+    .map((row) => {
+      const inputs = $$("input", row);
+      return { command: inputs[0].value.trim(), description: inputs[1].value.trim() };
+    })
+    .filter((item) => item.command && item.description);
+
+  button.disabled = true;
+  button.textContent = "در حال اعمال…";
+  try {
+    const data = await api("/api/admin/bot/profile", {
+      method: "POST",
+      body: {
+        profile: {
+          bot_name: $("#botName").value.trim(),
+          bot_about: $("#botAbout").value.trim(),
+          bot_description: $("#botDescription").value.trim(),
+          bot_commands: commands,
+        },
+      },
+    });
+    await Promise.all([loadSettings(), loadOverview()]);
+    renderBotStatus();
+    toast(
+      data.simulated
+        ? "پروفایل ذخیره شد؛ چون توکن تنظیم نشده، در حالت آزمایشی ماند."
+        : "پروفایل با تلگرام همگام شد."
+    );
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    button.disabled = false;
+    button.textContent = "ذخیره و اعمال";
+  }
+});
+
+$("#broadcastBtn").addEventListener("click", async () => {
+  const text = $("#broadcastText").value.trim();
+  if (!text) {
+    toast("متن پیام را بنویسید.", "error");
+    return;
+  }
+  if (!window.confirm("این پیام برای همه مخاطبین فعال ارسال می‌شود. ادامه می‌دهید؟")) return;
+  const button = $("#broadcastBtn");
+  button.disabled = true;
+  button.textContent = "در حال ارسال…";
+  try {
+    const data = await api("/api/admin/broadcast", {
+      method: "POST",
+      body: { text, confirm: true },
+    });
+    $("#broadcastText").value = "";
+    toast(`ارسال شد: ${formatNumber(data.sent)} موفق، ${formatNumber(data.failed)} ناموفق.`);
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    button.disabled = false;
+    button.textContent = "ارسال به همه";
+  }
+});
+
+/* ------------------------------------------------------------------ */
+/* delegated actions + polling                                         */
+/* ------------------------------------------------------------------ */
+
+document.addEventListener("click", async (event) => {
+  const target = event.target.closest("[data-action]");
+  if (!target) return;
+  const action = target.dataset.action;
+  const chatId = Number(target.dataset.chat);
+
+  try {
+    if (action === "open-chat") await openChat(chatId);
+    else if (action === "edit-rule") openRuleModal(state.rules.find((rule) => Number(rule.id) === Number(target.dataset.id)));
+    else if (action === "delete-rule") await deleteRule(Number(target.dataset.id));
+    else if (action === "toggle-rule") await toggleRule(Number(target.dataset.id));
+    else if (action === "refresh-thread") {
+      if (state.activeContact) await loadMessages(state.activeContact.chatId, true);
+    } else if (action === "toggle-block") await toggleBlock(chatId);
+    else if (action === "block-contact") await blockContact(chatId, target.dataset.blocked !== "true");
+    else if (action === "remove-command") target.closest(".command-row")?.remove();
+  } catch (error) {
+    toast(error.message, "error");
+  }
+});
+
+setInterval(async () => {
+  if (!state.loggedIn || document.hidden || state.view !== "inbox") return;
+  if (state.refreshing) return;
+  state.refreshing = true;
+  try {
+    await loadConversations(true);
+    if (state.activeContact) await loadMessages(state.activeContact.chatId, true);
+  } catch {
+    /* silent */
+  } finally {
+    state.refreshing = false;
+  }
+}, 12_000);
+
+/* quick actions */
+$("#quickSecretary").addEventListener("click", async () => {
+  try {
+    const next = state.overview?.status?.secretary ? "0" : "1";
+    await api("/api/admin/settings", {
+      method: "PUT",
+      body: { settings: { secretary_enabled: next } },
+    });
+    await loadOverview();
+    toast(next === "1" ? "منشی روشن شد." : "منشی خاموش شد.");
+  } catch (error) {
+    toast(error.message, "error");
+  }
+});
+
+$("#quickAway").addEventListener("click", async () => {
+  try {
+    await api("/api/admin/settings", {
+      method: "PUT",
+      body: { settings: { away_until: String(Date.now() + 4 * 3600_000) } },
+    });
+    await loadOverview();
+    toast("حالت سکوت ۴ ساعته فعال شد.");
+  } catch (error) {
+    toast(error.message, "error");
+  }
+});
+
+$("#quickConnect").addEventListener("click", () => switchView("bot"));
+
+init();
