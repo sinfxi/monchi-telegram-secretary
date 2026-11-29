@@ -229,12 +229,20 @@ function randomHex(bytes = 24) {
   return Array.from(data, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-/* Extra bots keep their token encrypted at rest; the key is derived from the
-   same secrets the panel already needs, so nothing new has to be configured. */
-async function botTokenKey(env) {
-  const material = `bots|${env.SESSION_SECRET || env.ADMIN_PASSWORD || "dev"}|${
-    env.PANEL_SECRET || "panel"
-  }`;
+/* Extra bots keep their token encrypted at rest. TOKEN_KEY is preferred so
+   rotating the panel password never locks stored bot tokens; the legacy
+   material (panel secrets) stays readable for rows sealed before it existed. */
+function botTokenMaterials(env) {
+  const materials = [];
+  const dedicated = String(env.TOKEN_KEY || "").trim();
+  if (dedicated) materials.push(`bots|token|${dedicated}`);
+  materials.push(
+    `bots|${env.SESSION_SECRET || env.ADMIN_PASSWORD || "dev"}|${env.PANEL_SECRET || "panel"}`
+  );
+  return materials;
+}
+
+async function botTokenKey(material) {
   const digest = await crypto.subtle.digest("SHA-256", encoder.encode(material));
   return crypto.subtle.importKey("raw", digest, "AES-GCM", false, ["encrypt", "decrypt"]);
 }
@@ -243,7 +251,7 @@ async function sealToken(env, token) {
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const cipher = await crypto.subtle.encrypt(
     { name: "AES-GCM", iv },
-    await botTokenKey(env),
+    await botTokenKey(botTokenMaterials(env)[0]),
     encoder.encode(String(token))
   );
   return `${b64url(iv)}.${b64url(new Uint8Array(cipher))}`;
@@ -252,16 +260,19 @@ async function sealToken(env, token) {
 async function openToken(env, sealed) {
   const [ivPart, dataPart] = String(sealed || "").split(".");
   if (!ivPart || !dataPart) return "";
-  try {
-    const plain = await crypto.subtle.decrypt(
-      { name: "AES-GCM", iv: unb64url(ivPart) },
-      await botTokenKey(env),
-      unb64url(dataPart)
-    );
-    return decoder.decode(plain);
-  } catch {
-    return "";
+  for (const material of botTokenMaterials(env)) {
+    try {
+      const plain = await crypto.subtle.decrypt(
+        { name: "AES-GCM", iv: unb64url(ivPart) },
+        await botTokenKey(material),
+        unb64url(dataPart)
+      );
+      return decoder.decode(plain);
+    } catch {
+      /* try the next key */
+    }
   }
+  return "";
 }
 
 async function sessionKey(env) {
