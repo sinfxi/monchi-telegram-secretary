@@ -1,14 +1,21 @@
 import { createServer } from "node:http";
-import { existsSync } from "node:fs";
+import { copyFileSync, existsSync } from "node:fs";
 import worker from "../bot.js";
 import { createEnv, loadVars } from "./local-runtime.mjs";
 
-const PORT = Number(process.env.PORT || 45001);
-const HOST = "127.0.0.1";
+const PORT = Number(process.env.PORT) || 45001;
+const HOST = process.env.HOST || "127.0.0.1";
 
 if (!existsSync("dist/index.html")) {
-  console.error("dist/ ساخته نشده است. اول `bun run build` را اجرا کنید.");
+  console.error("dist/ ساخته نشده است. اول `npm run build` را اجرا کنید.");
   process.exit(1);
+}
+
+// A fresh copy/clone has no .dev.vars (secrets are not committed), so start from
+// the public demo values instead of failing with an empty panel password.
+if (!existsSync(".dev.vars") && existsSync(".env.example")) {
+  copyFileSync(".env.example", ".dev.vars");
+  console.log(".dev.vars از .env.example ساخته شد (رمز دمو: sinafxi).");
 }
 
 const vars = loadVars();

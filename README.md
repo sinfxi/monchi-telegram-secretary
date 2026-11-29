@@ -26,23 +26,37 @@ https://<دامنه>/p/<PANEL_SECRET>
 
 ## اجرا
 
+روی ویندوز، مک و لینوکس فقط به **Node.js نسخه ۲۲.۵ یا جدیدتر** نیاز دارید
+(Bun و Wrangler اختیاری‌اند). اجرای سریع:
+
+- **ویندوز:** روی `start.bat` دوبار کلیک کنید.
+- **مک:** روی `start.command` دوبار کلیک کنید (یا `sh start.sh`).
+- **لینوکس:** `sh start.sh`
+
+این اسکریپت‌ها در اولین اجرا خودشان `npm install` را انجام می‌دهند، برنامه را
+می‌سازند و روی `http://127.0.0.1:45001` بالا می‌آورند. اگر `.dev.vars` وجود نداشته
+باشد از `.env.example` ساخته می‌شود (رمز دموی `sinafxi`).
+
+معادل دستی همان کار:
+
 ```bash
-bun install
-bun run build
-bun run dev
+npm install
+npm run build
+npm start          # http://127.0.0.1:45001/p/sinafxi
 ```
 
-`bun run dev` پلتفرم واقعی Workers (workerd) را با D1 محلی بالا می‌آورد.
+`npm start` خود Worker را روی Node با SQLite داخلی اجرا می‌کند (بدون نیاز به
+وضعیت Cloudflare). پورت را می‌توانید عوض کنید: `PORT=8080 npm start`.
+
+برای اجرا روی پلتفرم واقعی Workers (workerd) با D1 محلی:
+
+```bash
+npm run dev         # http://127.0.0.1:45000/p/sinafxi
+```
+
 اگر پورت پیش‌فرض روی سیستم شما رزرو شده باشد، پورت‌ها را در `package.json` عوض کنید.
 
-برای پیش‌نمایش سریع بدون wrangler (همان Worker روی Node + SQLite داخلی):
-
-```bash
-bun run build
-bun run preview   # http://127.0.0.1:45001
-```
-
-تنها برای توسعه رابط کاربری: `bun run dev:ui`
+تنها برای توسعه رابط کاربری: `npm run dev:ui`
 
 ### رمز دموی عمومی (برای GitHub)
 
@@ -123,7 +137,7 @@ cp .env.example .dev.vars
 
 ## استقرار روی Freebuff Sites
 
-1. پروژه را با `bun run build` بسازید.
+1. پروژه را با `npm run build` بسازید.
 2. یک سایت بسازید، سپس با `sites_add_storage` یک دیتابیس D1 با نام بایندینگ `DB` بسازید.
 3. با مانیفست `deploy.json` دیپلوی کنید.
 4. در Sites → Secrets این‌ها را ثبت کنید:
@@ -141,7 +155,7 @@ cp .env.example .dev.vars
 ## تست
 
 ```bash
-bun run test
+npm run test
 ```
 
 تست دود (smoke) روی یک D1 درون‌حافظه‌ای اجرا می‌شود و این‌ها را بررسی می‌کند:

@@ -3,13 +3,17 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=22.5"
+  },
   "scripts": {
-    "dev": "bun run build && wrangler dev --port 45000 --ip 127.0.0.1 --inspector-port 45002",
+    "start": "npm run build && node --experimental-sqlite scripts/preview-server.mjs",
+    "dev": "npm run build && wrangler dev --port 45000 --ip 127.0.0.1 --inspector-port 45002",
     "dev:ui": "vite --host 127.0.0.1 --port 45003",
     "build": "vite build",
-    "preview": "node scripts/preview-server.mjs",
+    "preview": "node --experimental-sqlite scripts/preview-server.mjs",
     "workers": "wrangler dev --port 45000 --ip 127.0.0.1 --inspector-port 45002",
-    "test": "node scripts/smoke-test.mjs && node scripts/business-test.mjs"
+    "test": "node --experimental-sqlite scripts/smoke-test.mjs && node --experimental-sqlite scripts/business-test.mjs"
   },
   "devDependencies": {
     "vite": "^8.3.0",
