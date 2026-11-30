@@ -620,13 +620,24 @@ function webhookIssueOf(lastError) {
 async function webhookHealth(env, token, hookSecret) {
   const info = await tg(env, "getWebhookInfo", {}, token);
   if (!info.ok) {
+    const error = String(info.description || "بررسی وبهوک با خطا روبه‌رو شد.").slice(0, 300);
+    // getWebhookInfo returns 401 for a revoked token and 404 for a token whose
+    // bot no longer exists. In both cases no webhook can be working, and the
+    // previous panel reported "not configured", which hid the real cause.
+    const tokenInvalid =
+      Number(info.code) === 401 ||
+      Number(info.code) === 404 ||
+      /unauthorized|not found/i.test(error);
     return {
       checked: false,
+      configured: false,
+      tokenInvalid,
       stale: false,
-      issue: "",
+      issue: tokenInvalid ? "invalid_token" : "check_failed",
       urlMatches: false,
       url: "",
-      lastError: String(info.description || "").slice(0, 300),
+      lastError: error,
+      error,
       pending: 0,
     };
   }
@@ -644,11 +655,14 @@ async function webhookHealth(env, token, hookSecret) {
   const stale = Boolean(url) && (!hookSecret || !urlMatches || unauthorized);
   return {
     checked: true,
+    configured: Boolean(url),
+    tokenInvalid: false,
     stale,
     issue: !stale ? "" : unauthorized ? "unauthorized" : !hookSecret ? "missing_secret" : "url_mismatch",
     urlMatches,
     url,
     lastError,
+    error: "",
     pending: Number(info.result?.pending_update_count || 0),
   };
 }
@@ -1779,39 +1793,36 @@ async function adminOverview(env) {
         : extraBotNames.get(issue.botId) || issue.botId;
   }
   const tokenConfigured = Boolean(String(env.TELEGRAM_BOT_TOKEN || "").trim());
-  let webhookInfo = null;
-  if (tokenConfigured) {
-    const info = await tg(env, "getWebhookInfo", {});
-    if (info.ok) webhookInfo = info.result;
-  }
-  const webhookConfigured = webhookInfo ? Boolean(webhookInfo.url) : false;
+  const hook = tokenConfigured
+    ? await webhookHealth(env, env.TELEGRAM_BOT_TOKEN, settings.webhook_secret)
+    : {
+        checked: false,
+        configured: false,
+        tokenInvalid: false,
+        stale: false,
+        issue: "missing_token",
+        urlMatches: false,
+        url: "",
+        lastError: "",
+        error: "",
+        pending: 0,
+      };
+  const webhookConfigured = hook.configured;
   const webhookSimulated = !tokenConfigured && Boolean(settings.webhook_secret);
   // Telegram never reports whether a webhook was registered with secret_token, so
-  // stale registrations are caught indirectly: the registered URL no longer carries
-  // the current secret, or Telegram keeps getting 401 because our handler rejects
-  // updates without the X-Telegram-Bot-Api-Secret-Token header.
-  let webhookUrlMatches = false;
-  if (webhookConfigured && settings.webhook_secret) {
-    try {
-      webhookUrlMatches =
-        new URL(webhookInfo.url).pathname === `/api/tg/${settings.webhook_secret}`;
-    } catch {
-      webhookUrlMatches = false;
-    }
-  }
-  const webhookLastError = String(webhookInfo?.last_error_message || "").slice(0, 300);
-  const webhookUnauthorized = /(^|\D)401(\D|$)|unauthorized/i.test(webhookLastError);
-  const webhookStale =
-    tokenConfigured &&
-    webhookConfigured &&
-    (!settings.webhook_secret || !webhookUrlMatches || webhookUnauthorized);
-  const webhookIssue = !webhookStale
-    ? ""
-    : webhookUnauthorized
-      ? "unauthorized"
-      : settings.webhook_secret
-        ? "url_mismatch"
-        : "missing_secret";
+  // stale registrations are caught by webhookHealth(). A rejected token is a
+  // separate failure: no webhook can receive updates until the token is replaced.
+  const webhookUrlMatches = hook.urlMatches;
+  const webhookLastError = hook.lastError;
+  const webhookStale = tokenConfigured && hook.stale;
+  const webhookIssue = !tokenConfigured
+    ? "missing_token"
+    : hook.tokenInvalid
+      ? "invalid_token"
+      : hook.error
+        ? "check_failed"
+        : hook.issue;
+  const tokenInvalid = hook.tokenInvalid;
 
   return {
     stats: {
@@ -1831,21 +1842,26 @@ async function adminOverview(env) {
       botUsername: settings.bot_username || "",
       demoMode: (env.ADMIN_PASSWORD || "").trim() === "sinafxi",
       webhookConfigured,
+      webhookChecked: hook.checked,
+      webhookError: hook.error,
       webhookSimulated,
-      webhookPending: Number(webhookInfo?.pending_update_count || 0),
+      webhookPending: hook.pending,
       webhookLastError,
       webhookUrlMatches,
       webhookStale,
       webhookIssue,
+      tokenInvalid,
       botIssues: botHealth
-        .filter((bot) => bot.webhookStale || bot.status === "error")
+        .filter((bot) => bot.webhookStale || bot.tokenInvalid || bot.status === "error")
         .map((bot) => ({
           id: bot.id,
           label: bot.label,
           username: bot.username,
           status: bot.status,
           webhookStale: bot.webhookStale,
+          tokenInvalid: Boolean(bot.tokenInvalid),
           webhookIssue: bot.webhookIssue,
+          webhookError: bot.webhookError,
           webhookLastError: bot.webhookLastError,
           webhookPending: bot.webhookPending,
           lastError: bot.lastError,
@@ -2720,10 +2736,13 @@ async function collectBotHealth(env) {
       ? await webhookHealth(env, token, row.hook_secret)
       : {
           checked: false,
+          configured: false,
+          tokenInvalid: false,
           stale: false,
-          issue: "",
+          issue: "token_unreadable",
           urlMatches: false,
           lastError: "توکن این ربات قابل خواندن نیست.",
+          error: "",
           pending: 0,
         };
     bots.push({
@@ -2735,8 +2754,11 @@ async function collectBotHealth(env) {
       createdAt: row.created_at,
       updatedAt: row.updated_at,
       tokenReadable: Boolean(token),
+      webhookChecked: health.checked,
       webhookStale: health.stale,
       webhookIssue: health.issue,
+      tokenInvalid: Boolean(health.tokenInvalid),
+      webhookError: health.error || "",
       webhookUrlMatches: health.urlMatches,
       webhookLastError: health.lastError,
       webhookPending: health.pending,
@@ -2747,11 +2769,35 @@ async function collectBotHealth(env) {
 
 async function botList(env) {
   const settings = await getSettings(env);
+  const tokenConfigured = Boolean(String(env.TELEGRAM_BOT_TOKEN || "").trim());
+  const hook = tokenConfigured
+    ? await webhookHealth(env, env.TELEGRAM_BOT_TOKEN, settings.webhook_secret)
+    : {
+        checked: false,
+        configured: false,
+        tokenInvalid: false,
+        stale: false,
+        issue: "missing_token",
+        error: "",
+        lastError: "",
+        urlMatches: false,
+        pending: 0,
+      };
   return {
     main: {
       username: settings.bot_username || "",
-      tokenConfigured: Boolean(String(env.TELEGRAM_BOT_TOKEN || "").trim()),
-      webhookConfigured: Boolean(settings.webhook_secret),
+      tokenConfigured,
+      // A stored webhook secret only means this panel once tried to connect. It
+      // is not proof that Telegram accepted the token or keeps a webhook, so the
+      // panel reports the live getWebhookInfo result instead.
+      webhookConfigured: hook.checked && hook.configured,
+      webhookChecked: hook.checked,
+      webhookStale: hook.stale,
+      webhookIssue: hook.issue,
+      tokenInvalid: Boolean(hook.tokenInvalid),
+      webhookError: hook.error || "",
+      webhookLastError: hook.lastError || "",
+      webhookPending: hook.pending,
     },
     bots: await collectBotHealth(env),
   };

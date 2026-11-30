@@ -437,23 +437,36 @@ function renderDashboard() {
   $("#demoWarning")?.classList.toggle("hidden", !status.demoMode);
   const away = Number(status.awayUntil) > Date.now();
   $("#systemStatus").innerHTML = [
-    ["اتصال تلگرام", status.tokenConfigured ? (status.botUsername ? `@${esc(status.botUsername)}` : "توکن تنظیم شده") : "تنظیم نشده"],
+    [
+      "اتصال تلگرام",
+      status.tokenInvalid
+        ? "توکن نامعتبر · Unauthorized"
+        : status.tokenConfigured
+          ? (status.botUsername ? `@${esc(status.botUsername)}` : "توکن تنظیم شده")
+          : "تنظیم نشده",
+    ],
     [
       "وبهوک",
-      status.webhookStale
-        ? "ثبت شده · نیازمند به‌روزرسانی"
-        : status.webhookConfigured
-          ? "ثبت شده"
-          : status.webhookSimulated
-            ? "فقط محلی · بدون توکن"
-            : "ثبت نشده",
+      status.tokenInvalid
+        ? "بررسی نشد · توکن نامعتبر"
+        : status.webhookStale
+          ? "ثبت شده · نیازمند به‌روزرسانی"
+          : status.webhookConfigured
+            ? "ثبت شده"
+            : status.webhookError
+              ? "خطا در بررسی با تلگرام"
+              : status.webhookSimulated
+                ? "فقط محلی · بدون توکن"
+                : "ثبت نشده",
     ],
     [
       "اتصال Business",
-      !status.tokenConfigured
-        ? "در انتظار توکن"
-        : status.businessCheckError
-          ? "خطا در بررسی"
+      status.tokenInvalid
+        ? "در انتظار توکن معتبر"
+        : !status.tokenConfigured
+          ? "در انتظار توکن"
+          : status.businessCheckError
+            ? "خطا در بررسی"
         : status.businessConnected
           ? (status.businessAccount || "برقرار") + (status.businessCanReply ? " · اجازه پاسخ" : " · بدون اجازه پاسخ")
           : "برقرار نیست",
@@ -469,17 +482,39 @@ function renderDashboard() {
   const alertBox = $("#dashboardAlert");
   if (alertBox) {
     const blocks = [];
-    if (status.webhookStale) {
+    if (status.tokenInvalid) {
+      blocks.push(`<div class="notice-block">
+        <strong>توکن ربات معتبر نیست · Unauthorized</strong>
+        <span>تلگرام درخواست‌های این ربات را رد می‌کند؛ تا توکن عوض نشود هیچ پیامی دریافت یا پاسخ داده نمی‌شود و ثبت وبهوک هم شکست می‌خورد.</span>
+        ${status.webhookError ? `<span class="notice-meta">پاسخ تلگرام: <code dir="ltr">${esc(status.webhookError)}</code></span>` : ""}
+        <span class="notice-meta">در BotFather → @${esc(status.botUsername || "ربات")} → API Token توکن را Revoke و توکن جدید را در Secrets با نام <code dir="ltr">TELEGRAM_BOT_TOKEN</code> ذخیره کنید، سپس اتصال را دوباره بزنید.</span>
+      </div>`);
+    } else if (status.webhookStale) {
       blocks.push(`<div class="notice-block">
         <strong>وبهوک تلگرام نیازمند به‌روزرسانی است</strong>
         <span>${webhookIssueReason(status)}</span>
         <span class="notice-meta">${formatNumber(Number(status.webhookPending) || 0)} به‌روزرسانی در انتظار پردازش</span>
         <div class="notice-actions"><button class="notice-btn" type="button" data-action="dashboard-webhook">ثبت دوبارهٔ وبهوک</button></div>
       </div>`);
+    } else if (status.webhookError) {
+      blocks.push(`<div class="notice-block">
+        <strong>بررسی وبهوک با تلگرام ناموفق بود</strong>
+        <span>وضعیت وبهوک قابل تأیید نیست؛ ممکن است مشکل شبکه یا پاسخ نامعتبر تلگرام باشد.</span>
+        <span class="notice-meta">پاسخ تلگرام: <code dir="ltr">${esc(status.webhookError)}</code></span>
+        <div class="notice-actions"><button class="notice-btn" type="button" data-action="dashboard-webhook">بررسی و ثبت دوبارهٔ وبهوک</button></div>
+      </div>`);
     }
     for (const bot of status.botIssues || []) {
-      if (!bot.webhookStale) continue;
       const name = bot.username ? `@${bot.username}` : bot.label || bot.id;
+      if (bot.tokenInvalid) {
+        blocks.push(`<div class="notice-block">
+          <strong>توکن ${esc(name)} معتبر نیست · Unauthorized</strong>
+          <span>تلگرام توکن این ربات را رد می‌کند؛ تا توکن عوض نشود وبهوکی ثبت نمی‌شود و پیام‌ها دریافت نمی‌شوند.</span>
+          ${bot.webhookError ? `<span class="notice-meta">پاسخ تلگرام: <code dir="ltr">${esc(bot.webhookError)}</code></span>` : ""}
+        </div>`);
+        continue;
+      }
+      if (!bot.webhookStale) continue;
       blocks.push(`<div class="notice-block">
         <strong>وبهوک ${esc(name)} نیازمند به‌روزرسانی است</strong>
         <span>${webhookIssueReason(bot)}</span>
@@ -487,7 +522,9 @@ function renderDashboard() {
         <div class="notice-actions"><button class="notice-btn" type="button" data-action="bot-webhook-refresh" data-id="${esc(bot.id)}">ثبت دوبارهٔ وبهوک این ربات</button></div>
       </div>`);
     }
-    const businessIssues = (status.businessIssues || []).filter((item) => item.error);
+    const businessIssues = status.tokenInvalid
+      ? []
+      : (status.businessIssues || []).filter((item) => item.error);
     for (const item of businessIssues) {
       blocks.push(`<div class="notice-block">
         <strong>بررسی خودکار اتصال Business ناموفق بود${item.botName ? ` · ${esc(item.botName)}` : ""}</strong>
@@ -496,7 +533,7 @@ function renderDashboard() {
         <div class="notice-actions"><button class="notice-btn" type="button" data-action="dashboard-business">بررسی دوبارهٔ اتصال Business</button></div>
       </div>`);
     }
-    if (!businessIssues.length && status.businessCheckError) {
+    if (!businessIssues.length && !status.tokenInvalid && status.businessCheckError) {
       blocks.push(`<div class="notice-block">
         <strong>بررسی خودکار اتصال Business ناموفق بود</strong>
         <span>تلگرام برای این اتصال خطا برگرداند: <code dir="ltr">${esc(status.businessCheckError)}</code></span>
@@ -1183,6 +1220,15 @@ async function renewBotWebhook(id) {
 }
 
 function webhookIssueReason(status) {
+  if (status.webhookIssue === "invalid_token") {
+    return "تلگرام توکن این ربات را رد می‌کند (Unauthorized)؛ تا توکن عوض نشود هیچ وبهوکی ثبت نمی‌شود.";
+  }
+  if (status.webhookIssue === "check_failed") {
+    return "بررسی وبهوک با تلگرام انجام نشد؛ خطای شبکه یا پاسخ نامعتبر تلگرام را ببینید.";
+  }
+  if (status.webhookIssue === "token_unreadable") {
+    return "توکن رمزنگاری‌شدهٔ این ربات قابل خواندن نیست؛ ربات را حذف و با توکن جدید دوباره اضافه کنید.";
+  }
   if (status.webhookIssue === "unauthorized") {
     return "تلگرام برای وبهوک ثبت‌شده خطای ۴۰۱ می‌گیرد؛ یعنی به‌روزرسانی‌ها بدون هدر امن می‌رسند.";
   }
@@ -1201,27 +1247,50 @@ function renderBotStatus() {
   if (status.tokenConfigured) {
     // A registered webhook that Telegram rejects (401) or that still carries an
     // old secret is not "connected", even though getWebhookInfo reports a URL.
-    badge.textContent = status.webhookStale
-      ? "نیازمند به‌روزرسانی"
-      : status.webhookConfigured
-        ? "متصل"
-        : "نیازمند اتصال";
-    badge.className = `badge ${status.webhookConfigured && !status.webhookStale ? "ok" : "warn"}`;
+    badge.textContent = status.tokenInvalid
+      ? "توکن نامعتبر"
+      : status.webhookStale
+        ? "نیازمند به‌روزرسانی"
+        : status.webhookConfigured
+          ? "متصل"
+          : "نیازمند اتصال";
+    badge.className = `badge ${status.webhookConfigured && !status.webhookStale && !status.tokenInvalid ? "ok" : "warn"}`;
   } else {
     badge.textContent = "حالت آزمایشی";
     badge.className = "badge warn";
   }
 
   const webhookRows = [
-    ["توکن ربات", status.tokenConfigured ? "ذخیره شده" : "تنظیم نشده"],
+    [
+      "توکن ربات",
+      status.tokenInvalid
+        ? "ذخیره شده · نامعتبر (Unauthorized)"
+        : status.tokenConfigured
+          ? "ذخیره شده"
+          : "تنظیم نشده",
+    ],
     ["یوزرنیم ربات", status.botUsername ? `@${esc(status.botUsername)}` : "—"],
-    ["وبهوک", status.webhookConfigured ? "ثبت شده" : status.webhookSimulated ? "فقط محلی · بدون توکن" : "ثبت نشده"],
+    [
+      "وبهوک",
+      status.tokenInvalid
+        ? "بررسی نشد · توکن نامعتبر"
+        : status.webhookConfigured
+          ? "ثبت شده"
+          : status.webhookError
+            ? "خطا در بررسی با تلگرام"
+            : status.webhookSimulated
+              ? "فقط محلی · بدون توکن"
+              : "ثبت نشده",
+    ],
     ["کلید امن وبهوک", settings.webhookSecretMasked ? esc(settings.webhookSecretMasked) : "—"],
     ["حالت منشی", status.secretary ? "روشن" : "خاموش"],
     ["منطقه زمانی", esc(settings.timezone || "")],
   ];
+  if (status.webhookError) {
+    webhookRows.push(["خطای بررسی تلگرام", `<code dir="ltr">${esc(status.webhookError)}</code>`]);
+  }
   if (status.webhookLastError) {
-    webhookRows.push(["آخرین خطای تلگرام", esc(status.webhookLastError)]);
+    webhookRows.push(["آخرین خطای تلگرام", `<code dir="ltr">${esc(status.webhookLastError)}</code>`]);
   }
   if (Number(status.webhookPending) > 0) {
     webhookRows.push(["در انتظار پردازش", `${formatNumber(status.webhookPending)} به‌روزرسانی`]);
@@ -1233,7 +1302,15 @@ function renderBotStatus() {
 
   const webhookAlert = $("#webhookAlert");
   if (webhookAlert) {
-    if (status.webhookStale) {
+    if (status.tokenInvalid) {
+      webhookAlert.innerHTML =
+        `<strong>توکن ربات معتبر نیست · Unauthorized</strong>` +
+        `<span>تلگرام این توکن را رد می‌کند؛ بنابراین هیچ وبهوکی ثبت نمی‌شود و پیام‌ها به ربات نمی‌رسند. توکن را در BotFather دوباره بسازید و در Secrets به نام <code dir="ltr">TELEGRAM_BOT_TOKEN</code> جایگزین کنید.</span>` +
+        (status.webhookError
+          ? `<span class="notice-meta">پاسخ تلگرام: <code dir="ltr">${esc(status.webhookError)}</code></span>`
+          : "");
+      webhookAlert.classList.remove("hidden");
+    } else if (status.webhookStale) {
       webhookAlert.innerHTML =
         `<strong>وبهوک قدیمی · نیازمند به‌روزرسانی</strong>` +
         `<span>${webhookIssueReason(status)} با دکمهٔ زیر وبهوک را با <code dir="ltr">secret_token</code> دوباره ثبت کنید؛ تا آن موقع پیام‌های تلگرام با خطای ۴۰۱ رد می‌شوند.</span>` +
@@ -1242,6 +1319,13 @@ function renderBotStatus() {
           : "") +
         `<span class="notice-meta">${formatNumber(Number(status.webhookPending) || 0)} به‌روزرسانی در انتظار پردازش</span>` +
         `<div class="notice-actions"><button class="notice-btn" type="button" data-action="renew-webhook">ثبت دوبارهٔ وبهوک</button></div>`;
+      webhookAlert.classList.remove("hidden");
+    } else if (status.webhookError) {
+      webhookAlert.innerHTML =
+        `<strong>بررسی وبهوک با تلگرام ناموفق بود</strong>` +
+        `<span>وضعیت وبهوک قابل تأیید نیست؛ ممکن است مشکل شبکه باشد. یک‌بار دیگر تلاش کنید.</span>` +
+        `<span class="notice-meta">پاسخ تلگرام: <code dir="ltr">${esc(status.webhookError)}</code></span>` +
+        `<div class="notice-actions"><button class="notice-btn" type="button" data-action="renew-webhook">بررسی دوباره</button></div>`;
       webhookAlert.classList.remove("hidden");
     } else {
       webhookAlert.classList.add("hidden");
@@ -1385,7 +1469,7 @@ function renderExtraBots() {
   const badge = $("#extraBotsBadge");
   if (!list || !alert) return;
   const bots = state.bots?.bots || [];
-  const broken = bots.filter((bot) => bot.webhookStale || bot.status === "error");
+  const broken = bots.filter((bot) => bot.tokenInvalid || bot.webhookStale || bot.status === "error");
   badge.textContent = bots.length ? `${formatNumber(bots.length)} ربات` : "بدون ربات اضافه";
   badge.className = `badge ${broken.length ? "warn" : bots.length ? "ok" : ""}`;
   empty?.classList.toggle("hidden", bots.length > 0);
@@ -1394,20 +1478,31 @@ function renderExtraBots() {
   const blocks = [];
   for (const bot of bots) {
     const name = bot.username ? `@${bot.username}` : bot.label || bot.id;
-    const webhook = bot.webhookStale
-      ? "ثبت شده · نیازمند به‌روزرسانی"
-      : bot.status === "online"
-        ? "ثبت شده"
-        : bot.status === "disabled"
-          ? "خاموش"
-          : "ثبت نشده";
+    const webhook = bot.tokenInvalid
+      ? "توکن نامعتبر · Unauthorized"
+      : bot.webhookStale
+        ? "ثبت شده · نیازمند به‌روزرسانی"
+        : bot.webhookError
+          ? "خطا در بررسی با تلگرام"
+          : bot.status === "online"
+            ? "ثبت شده"
+            : bot.status === "disabled"
+              ? "خاموش"
+              : "ثبت نشده";
     rows.push([`ربات ${esc(name)}`, webhook]);
     if (bot.webhookPending > 0) {
       rows.push([`در انتظار پردازش · ${esc(name)}`, `${formatNumber(bot.webhookPending)} به‌روزرسانی`]);
     }
-    const error = bot.webhookLastError || bot.lastError;
-    if (error) rows.push([`آخرین خطا · ${esc(name)}`, esc(error)]);
-    if (bot.webhookStale) {
+    const error = bot.webhookError || bot.webhookLastError || bot.lastError;
+    if (error) rows.push([`آخرین خطا · ${esc(name)}`, `<code dir="ltr">${esc(error)}</code>`]);
+    if (bot.tokenInvalid) {
+      blocks.push(`<div class="notice-block">
+        <strong>توکن ${esc(name)} معتبر نیست · Unauthorized</strong>
+        <span>تلگرام توکن ذخیره‌شده برای این ربات را رد می‌کند؛ وبهوک ثبت نمی‌شود و پیام‌ها دریافت نمی‌شوند. توکن جدید را از BotFather بگیرید، این ربات را حذف کنید و دوباره اضافه کنید.</span>
+        ${bot.webhookError ? `<span class="notice-meta">پاسخ تلگرام: <code dir="ltr">${esc(bot.webhookError)}</code></span>` : ""}
+        <div class="notice-actions"><button class="notice-btn" type="button" data-bot-action="remove" data-bot-id="${esc(bot.id)}">حذف ربات برای افزودن توکن جدید</button></div>
+      </div>`);
+    } else if (bot.webhookStale) {
       blocks.push(`<div class="notice-block">
         <strong>وبهوک ${esc(name)} نیازمند به‌روزرسانی است</strong>
         <span>${webhookIssueReason(bot)}</span>
@@ -1440,15 +1535,27 @@ function renderBots() {
   const main = data.main || {};
   const badge = $("#botsBadge");
   badge.textContent = `${(data.bots || []).length} ربات`;
-  badge.className = `badge ${main.tokenConfigured ? "ok" : "warn"}`;
+  badge.className = `badge ${main.tokenConfigured && !main.tokenInvalid ? "ok" : "warn"}`;
 
+  const mainState = main.tokenInvalid
+    ? "توکن نامعتبر · Unauthorized"
+    : main.tokenConfigured
+      ? "توکن از Secrets"
+      : "بدون توکن";
+  const mainWebhook = main.tokenInvalid
+    ? "وبهوک بررسی نشد"
+    : main.webhookError
+      ? "خطا در بررسی وبهوک"
+      : main.webhookConfigured
+        ? "وبهوک ثبت شده"
+        : "وبهوک ثبت نشده";
   const rows = [
     `<div class="bot-row">
        <div class="bot-body">
          <strong>@${esc(main.username || "ربات اصلی")}</strong>
-         <small>${main.tokenConfigured ? "توکن از Secrets" : "بدون توکن"} · ${main.webhookConfigured ? "وبهوک ثبت شده" : "وبهوک ثبت نشده"}</small>
+         <small>${mainState} · ${mainWebhook}${main.webhookError ? ` · ${esc(main.webhookError)}` : ""}</small>
        </div>
-       <span class="badge ok">اصلی</span>
+       <span class="badge ${main.tokenInvalid ? "warn" : "ok"}">اصلی</span>
      </div>`,
   ];
 

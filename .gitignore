@@ -14,3 +14,4 @@ public/*.zip
 
 # local Cloudflare panel credentials
 .cloudflare-panel.txt
+.telegram-token
