@@ -2225,6 +2225,22 @@ async function processPendingBroadcasts(env) {
   }
 }
 
+const BROADCAST_SWEEP_MS = 20_000;
+
+/* Cloudflare Workers get a cron trigger, but Freebuff Sites has none, so the
+   panel doubles as the clock: the first panel request after a due time sweeps
+   the queue. The timestamp keeps ordinary polling from scanning every time,
+   and the per-row claim in processPendingBroadcasts still prevents doubles. */
+async function processDueBroadcastsLazily(env) {
+  const row = await env.DB.prepare(
+    "SELECT value FROM settings WHERE key = 'broadcast_checked_at'"
+  ).first();
+  const now = Date.now();
+  if (now - Number(row?.value || 0) < BROADCAST_SWEEP_MS) return;
+  await saveSettings(env, { broadcast_checked_at: String(now) });
+  await processPendingBroadcasts(env);
+}
+
 async function adminTemplates(env) {
   const { results } = await env.DB.prepare(
     "SELECT id, title, body, uses, created_at FROM templates ORDER BY uses DESC, id ASC LIMIT 100"
@@ -2817,7 +2833,7 @@ async function handleWebhook(request, env, secret) {
   return json({ ok: true });
 }
 
-async function handleApi(request, env, url) {
+async function handleApi(request, env, url, ctx) {
   await ensureSchema(env);
   const method = request.method.toUpperCase();
   const path = url.pathname;
@@ -2880,6 +2896,11 @@ async function handleApi(request, env, url) {
         );
       }
     }
+    // Keep due sends moving on hosts without a cron trigger (Sites preview).
+    // Backgrounded where the runtime supports it so a panel GET stays fast.
+    const sweep = processDueBroadcastsLazily(env).catch(() => {});
+    if (ctx?.waitUntil) ctx.waitUntil(sweep);
+    else await sweep;
     return handleAdminApi(request, env, url, session);
   }
 
@@ -2940,13 +2961,13 @@ export default {
     }
   },
 
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const path = url.pathname;
 
     try {
       if (path.startsWith("/api/")) {
-        return await handleApi(request, env, url);
+        return await handleApi(request, env, url, ctx);
       }
 
       const panelSecret = (env.PANEL_SECRET || "").trim();
