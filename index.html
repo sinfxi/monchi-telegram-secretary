@@ -26,7 +26,7 @@
       <div class="container nav">
         <a class="brand" href="#top" aria-label="fxi — منشی">
           <span class="brand-mark brand-word" dir="ltr">fxi</span>
-          <span class="brand-text"><strong>منشی</strong><small>ساختهٔ <span dir="ltr">fxi</span> · دستیار پاسخگویی تلگرام</small></span>
+          <span class="brand-text"><strong data-site-brand>منشی</strong><small>ساختهٔ <span dir="ltr">fxi</span> · دستیار پاسخگویی تلگرام</small></span>
         </a>
 
         <nav class="nav-links" id="navLinks" aria-label="منوی اصلی">
@@ -53,14 +53,14 @@
       <section class="hero">
         <div class="container hero-grid">
           <div class="hero-copy">
-            <span class="eyebrow">برای کسب‌وکارهای کوچک و آدم‌های پرمشغله</span>
-            <h1>وقتی خودت نیستی،<br /><span class="hl">منشی</span> جواب می‌دهد.</h1>
-            <p class="lead">
+            <span class="eyebrow" id="siteEyebrow" data-site-default="برای کسب‌وکارهای کوچک و آدم‌های پرمشغله">برای کسب‌وکارهای کوچک و آدم‌های پرمشغله</span>
+            <h1 id="siteHeroTitle" data-site-default="وقتی خودت نیستی، منشی جواب می‌دهد.">وقتی خودت نیستی،<br /><span class="hl">منشی</span> جواب می‌دهد.</h1>
+            <p class="lead" id="siteHeroLead" data-site-default="پیام‌های تلگرامت را می‌گیرد و از طریق Telegram Business با هویت خودت جواب می‌دهد؛ نه از یک ربات جدا. تو فقط وقتی رسیدی، سراغ گفتگوهای مهم می‌روی.">
               پیام‌های تلگرامت را می‌گیرد و از طریق Telegram Business با هویت خودت
               جواب می‌دهد؛ نه از یک ربات جدا. تو فقط وقتی رسیدی، سراغ گفتگوهای مهم می‌روی.
             </p>
             <div class="hero-cta">
-              <a class="btn btn-primary btn-lg js-bot-link" href="#start">شروع در تلگرام</a>
+              <a class="btn btn-primary btn-lg js-bot-link site-cta-label" href="#start" data-site-default="شروع در تلگرام">شروع در تلگرام</a>
               <a class="btn btn-quiet btn-lg" href="#panel">پنل مدیریت چطور است؟</a>
             </div>
             <ul class="hero-meta">
@@ -320,11 +320,49 @@
             <h2>بگذار اولین پاسخ را منشی بدهد</h2>
             <p>تو سر کارت باش؛ پیام‌ها معطل نمی‌مانند.</p>
             <div class="hero-cta">
-              <a class="btn btn-primary btn-lg js-bot-link" href="#start">شروع در تلگرام</a>
+              <a class="btn btn-primary btn-lg js-bot-link site-cta-label" href="#start" data-site-default="شروع در تلگرام">شروع در تلگرام</a>
               <a class="btn btn-quiet btn-lg" href="#why">بیشتر بدان</a>
             </div>
             <p class="cta-note" id="botNoteBottom">لینک ربات پس از اتصال توکن در پنل فعال می‌شود.</p>
           </div>
+        </div>
+      </section>
+
+      <!-- contact -->
+      <section class="section" id="contact">
+        <div class="container contact-grid">
+          <div class="contact-copy reveal">
+            <span class="kicker">تماس</span>
+            <h2>سؤالی داری؟ بنویس</h2>
+            <p>
+              اگر قبل از شروع سؤالی داری یا می‌خواهی برای کسب‌وکارت تنظیمش کنیم، همین‌جا پیام بگذار.
+              پیام مستقیم به صندوق مدیر سایت می‌رود.
+            </p>
+            <ul class="plain-list">
+              <li id="siteContactEmailItem" class="hidden">ایمیل: <a id="siteContactEmailLink" dir="ltr"></a></li>
+              <li id="siteContactPhoneItem" class="hidden">تلفن: <a id="siteContactPhoneLink" dir="ltr"></a></li>
+              <li>پاسخ معمولاً در همان روز کاری</li>
+            </ul>
+          </div>
+
+          <form class="contact-form glass-card" id="siteContactForm" novalidate>
+            <label class="login-field">
+              <span>نام</span>
+              <input id="leadName" type="text" maxlength="80" autocomplete="name" required placeholder="نام شما" />
+            </label>
+            <label class="login-field">
+              <span>ایمیل یا آیدی تلگرام</span>
+              <input id="leadContact" type="text" maxlength="120" dir="ltr" required placeholder="you@example.com یا @username" />
+            </label>
+            <label class="login-field">
+              <span>پیام</span>
+              <textarea id="leadMessage" rows="4" maxlength="1000" placeholder="چه چیزی می‌خواهی بدانی؟"></textarea>
+            </label>
+            <input class="hp-field" id="leadWebsite" type="text" tabindex="-1" autocomplete="off" aria-hidden="true" />
+            <p class="login-msg" id="leadFormMsg" role="status" aria-live="polite"></p>
+            <button class="btn btn-primary btn-block" id="leadSubmitBtn" type="submit">ارسال پیام</button>
+            <p class="login-box-note">اطلاعات فقط برای پاسخ به همین پیام استفاده می‌شود.</p>
+          </form>
         </div>
       </section>
 
@@ -426,6 +464,7 @@
             <li><a href="#start">راه‌اندازی</a></li>
             <li><a href="#login">ورود به پنل</a></li>
             <li><a href="#faq">سؤال‌ها</a></li>
+            <li><a href="#contact">تماس</a></li>
           </ul>
         </div>
         <div class="footer-col">

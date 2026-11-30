@@ -54,6 +54,7 @@ try {
     const response = await fetch("/api/public/config", { headers: { accept: "application/json" } });
     if (!response.ok) throw new Error("unavailable");
     const config = await response.json();
+    applySiteConfig(config.site);
     const username = String(config.botUsername || "").replace(/^@/, "").trim();
     const ready = Boolean(config.tokenConfigured);
     const setLive = (key, state, text) => {
@@ -220,3 +221,177 @@ $$("[data-copy]").forEach((button) => {
     }, 1600);
   });
 });
+
+/* ---------- owner-managed site content ---------- */
+function normalizeText(value) {
+  return String(value || "").replace(/\s+/g, " ").trim();
+}
+
+function applySiteConfig(site) {
+  if (!site) return;
+  if (/^#[0-9a-f]{6}$/i.test(String(site.accent || ""))) {
+    document.documentElement.style.setProperty("--sage", site.accent);
+  }
+  $$("[data-site-brand]").forEach((node) => {
+    if (site.brand) node.textContent = site.brand;
+  });
+
+  const setCustom = (selector, value) => {
+    const node = $(selector);
+    if (!node || !value) return;
+    if (normalizeText(node.dataset.siteDefault) === normalizeText(value)) return;
+    node.textContent = value;
+  };
+  setCustom("#siteEyebrow", site.heroEyebrow);
+  setCustom("#siteHeroTitle", site.heroTitle);
+  setCustom("#siteHeroLead", site.heroLead);
+  $$(".site-cta-label").forEach((node) => {
+    if (!site.ctaLabel) return;
+    if (normalizeText(node.dataset.siteDefault) === normalizeText(site.ctaLabel)) return;
+    node.textContent = site.ctaLabel;
+  });
+
+  if (site.title) {
+    document.title = site.title;
+    $('meta[property="og:title"]')?.setAttribute("content", site.title);
+  }
+  if (site.description) {
+    $('meta[name="description"]')?.setAttribute("content", site.description);
+    $('meta[property="og:description"]')?.setAttribute("content", site.description);
+  }
+
+  renderAnnouncement(site.announcement);
+  renderContactLinks(site.contact);
+  bindLeadForm();
+  if (site.analytics !== false) trackVisit();
+}
+
+function renderAnnouncement(announcement) {
+  let banner = $("#siteNotice");
+  if (!announcement) {
+    banner?.remove();
+    return;
+  }
+  if (!banner) {
+    banner = document.createElement("div");
+    banner.className = "site-notice";
+    banner.id = "siteNotice";
+    banner.setAttribute("role", "status");
+    banner.innerHTML = `<div class="container"><span></span><a class="site-notice-link"></a></div>`;
+    document.body.prepend(banner);
+  }
+  let link = banner.querySelector(".site-notice-link");
+  if (!link) {
+    link = document.createElement("a");
+    link.className = "site-notice-link";
+    banner.querySelector(".container")?.append(link);
+  }
+  let text = banner.querySelector("span");
+  if (!text) {
+    text = document.createElement("span");
+    banner.querySelector(".container")?.prepend(text);
+  }
+  if (text) text.textContent = announcement.text;
+  if (link) {
+    const href = String(announcement.link || "").trim();
+    link.textContent = "بیشتر بدانید ←";
+    link.hidden = !href;
+    if (href) {
+      link.href = href;
+      if (/^https?:\/\//i.test(href)) {
+        link.target = "_blank";
+        link.rel = "noopener";
+      } else {
+        link.removeAttribute("target");
+      }
+    }
+  }
+}
+
+function renderContactLinks(contact) {
+  if (!contact) return;
+  const email = String(contact.email || "").trim();
+  const phone = String(contact.phone || "").trim();
+  const emailItem = $("#siteContactEmailItem");
+  const emailLink = $("#siteContactEmailLink");
+  if (emailItem && emailLink) {
+    emailItem.classList.toggle("hidden", !email);
+    if (email) {
+      emailLink.href = `mailto:${email}`;
+      emailLink.textContent = email;
+    }
+  }
+  const phoneItem = $("#siteContactPhoneItem");
+  const phoneLink = $("#siteContactPhoneLink");
+  if (phoneItem && phoneLink) {
+    phoneItem.classList.toggle("hidden", !phone);
+    if (phone) {
+      phoneLink.href = `tel:${phone.replace(/\s+/g, "")}`;
+      phoneLink.textContent = phone;
+    }
+  }
+}
+
+let leadFormBound = false;
+function bindLeadForm() {
+  const form = $("#siteContactForm");
+  if (!form || leadFormBound) return;
+  leadFormBound = true;
+  const message = $("#leadFormMsg");
+  const button = $("#leadSubmitBtn");
+  const say = (state, text) => {
+    if (!message) return;
+    message.dataset.state = state;
+    message.textContent = text;
+  };
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const payload = {
+      name: $("#leadName").value.trim(),
+      contact: $("#leadContact").value.trim(),
+      message: $("#leadMessage").value.trim(),
+      website: $("#leadWebsite").value,
+      source: window.location.pathname,
+    };
+    if (payload.name.length < 2) return say("error", "نام را کامل بنویسید.");
+    if (payload.contact.length < 3) return say("error", "ایمیل یا آیدی تلگرام را وارد کنید.");
+    button.disabled = true;
+    say("", "در حال ارسال…");
+    try {
+      const response = await fetch("/api/site/lead", {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        say("error", data.message || "ارسال نشد؛ دوباره تلاش کنید.");
+        return;
+      }
+      form.reset();
+      say("ok", "پیام رسید؛ به‌زودی پاسخ می‌دهیم.");
+    } catch {
+      say("error", "ارتباط با سرور برقرار نشد.");
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+
+function trackVisit() {
+  try {
+    const payload = JSON.stringify({ path: window.location.pathname, referrer: document.referrer || "" });
+    if (navigator.sendBeacon) {
+      navigator.sendBeacon("/api/site/hit", new Blob([payload], { type: "application/json" }));
+      return;
+    }
+    fetch("/api/site/hit", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: payload,
+      keepalive: true,
+    }).catch(() => {});
+  } catch {
+    /* analytics is optional */
+  }
+}

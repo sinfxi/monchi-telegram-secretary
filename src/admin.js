@@ -18,6 +18,7 @@ const VIEW_TITLES = {
   users: ["کاربران", "حساب‌ها، نقش‌ها و دسترسی پنل"],
   bot: ["ربات و اتصال", "وبهوک، پروفایل و ارسال گروهی"],
   bots: ["ساخت ربات", "توکن بدهید، ربات آنلاین می‌شود"],
+  site: ["مدیریت سایت", "محتوا، سئو، آمار و سرنخ‌ها"],
 };
 const AUDIT_LABELS = {
   "auth.login": "ورود موفق",
@@ -51,6 +52,11 @@ const AUDIT_LABELS = {
   "user.update": "ویرایش کاربر پنل",
   "user.delete": "حذف کاربر پنل",
   "auth.logout": "خروج از پنل",
+  "site.update": "تغییر تنظیمات سایت",
+  "site.lead": "سرنخ تازه از سایت",
+  "site.lead_update": "به‌روزرسانی سرنخ",
+  "site.lead_delete": "حذف سرنخ",
+  "site.leads_export": "خروجی سرنخ‌ها",
 };
 const ROLE_LABELS = { admin: "مدیر", operator: "اپراتور", viewer: "فقط‌خواندنی" };
 
@@ -78,6 +84,11 @@ const state = {
   eventAction: "",
   eventBefore: 0,
   events: [],
+  site: null,
+  leads: [],
+  leadCounts: null,
+  leadQuery: "",
+  leadStatus: "",
 };
 
 function esc(value) {
@@ -232,7 +243,10 @@ function applyRole() {
   const admin = state.role === "admin";
   $("#roleBanner")?.classList.toggle("hidden", !viewer);
   $("#navUsers")?.classList.toggle("hidden", !admin);
+  $("#navSite")?.classList.toggle("hidden", !admin);
   $$("[data-page='users']").forEach((page) => page.classList.toggle("hidden", !admin));
+  $$("[data-page='site']").forEach((page) => page.classList.toggle("hidden", !admin));
+  if (!admin && state.view === "site") switchView("dashboard");
 }
 
 async function startPanel() {
@@ -335,6 +349,8 @@ async function switchView(view) {
       await loadBotPage();
     } else if (view === "bots") {
       await loadBots();
+    } else if (view === "site") {
+      await loadSitePage();
     }
   } catch (error) {
     toast(error.message, "error");
@@ -2030,3 +2046,326 @@ $("#quickAway").addEventListener("click", async () => {
 $("#quickConnect").addEventListener("click", () => switchView("bot"));
 
 init();
+
+/* ------------------------------------------------------------------ */
+/* site owner panel                                                    */
+/* ------------------------------------------------------------------ */
+
+const LEAD_STATUS_LABELS = {
+  new: "تازه",
+  contacted: "تماس گرفته شد",
+  qualified: "واجد شرایط",
+  won: "تبدیل شد",
+  closed: "بسته",
+};
+const SITE_TOGGLE_IDS = {
+  site_announcement_enabled: "#siteAnnouncementToggle",
+  site_maintenance: "#siteMaintenanceToggle",
+  site_analytics: "#siteAnalyticsToggle",
+};
+let leadSearchTimer = null;
+
+function isSiteAdmin() {
+  return state.role === "admin";
+}
+
+function siteFieldValue(id) {
+  return $(id)?.value?.trim() ?? "";
+}
+
+function renderSiteSettings() {
+  const site = state.site?.site;
+  if (!site) return;
+  const values = {
+    "#siteTitle": site.site_title,
+    "#siteBrand": site.site_brand,
+    "#siteDescription": site.site_description,
+    "#siteHeroTitle": site.site_hero_title,
+    "#siteHeroLead": site.site_hero_lead,
+    "#siteHeroEyebrow": site.site_hero_eyebrow,
+    "#siteCtaLabel": site.site_cta_label,
+    "#siteContactEmail": site.site_contact_email,
+    "#siteContactPhone": site.site_contact_phone,
+    "#siteKeywords": site.site_keywords,
+    "#siteAccent": site.site_accent || "#3f6b52",
+    "#siteOgImage": site.site_og_image,
+    "#siteAnnouncement": site.site_announcement,
+    "#siteAnnouncementLink": site.site_announcement_link,
+    "#siteMaintenanceText": site.site_maintenance_text,
+  };
+  for (const [selector, value] of Object.entries(values)) {
+    const field = $(selector);
+    if (field) field.value = value || "";
+  }
+  for (const [key, selector] of Object.entries(SITE_TOGGLE_IDS)) {
+    $(selector)?.setAttribute("aria-pressed", site[key] === "1" ? "true" : "false");
+  }
+}
+
+function renderSiteStats() {
+  const data = state.site;
+  if (!data) return;
+  $("#siteVisitsToday").textContent = formatNumber(data.stats.visitsToday);
+  $("#siteVisitsTotal").textContent = `کل: ${formatNumber(data.stats.visitsTotal)}`;
+  $("#siteVisitsWeek").textContent = formatNumber(data.stats.visitsWeek);
+  $("#siteLeadsNew").textContent = formatNumber(data.stats.leadsNew);
+  $("#siteLeadsWeek").textContent = `۷ روز: ${formatNumber(data.stats.leadsWeek)}`;
+  $("#siteConversion").textContent = `${formatNumber(data.stats.conversion)}٪`;
+
+  const total = data.daily.reduce((sum, item) => sum + item.hits, 0);
+  $("#siteChartTotal").textContent = `${formatNumber(total)} بازدید`;
+  const max = Math.max(1, ...data.daily.map((item) => item.hits));
+  const label = new Intl.DateTimeFormat("fa-IR", { day: "numeric", month: "short" });
+  $("#siteChart").innerHTML = data.daily
+    .map((item) => {
+      const height = item.hits === 0 ? 4 : Math.max(10, Math.round((item.hits / max) * 118));
+      return `<div class="chart-col" title="${esc(item.day)}">
+        <span class="chart-value">${item.hits ? formatNumber(item.hits) : ""}</span>
+        <div class="chart-bar ${item.hits ? "" : "zero"}" style="height:${height}px"></div>
+        <span class="chart-label">${esc(label.format(new Date(`${item.day}T00:00:00Z`)))}</span>
+      </div>`;
+    })
+    .join("");
+
+  $("#siteTopPaths").innerHTML = data.topPaths.length
+    ? data.topPaths
+        .map(
+          (row) =>
+            `<div class="rank-row"><span dir="ltr">${esc(row.path)}</span><strong>${formatNumber(
+              row.hits
+            )}</strong></div>`
+        )
+        .join("")
+    : `<div class="rank-row"><span>هنوز بازدیدی ثبت نشده</span></div>`;
+  $("#siteReferrers").innerHTML = data.referrers.length
+    ? data.referrers
+        .map(
+          (row) =>
+            `<div class="rank-row"><span dir="ltr">${esc(
+              row.referrer || "مستقیم"
+            )}</span><strong>${formatNumber(row.hits)}</strong></div>`
+        )
+        .join("")
+    : `<div class="rank-row"><span>هنوز منبعی ثبت نشده</span></div>`;
+}
+
+function leadStatusOptions(current) {
+  return Object.entries(LEAD_STATUS_LABELS)
+    .map(
+      ([value, text]) =>
+        `<option value="${value}"${value === current ? " selected" : ""}>${text}</option>`
+    )
+    .join("");
+}
+
+function renderLeads() {
+  const counts = state.leadCounts || {};
+  $("#leadCounts").innerHTML = [
+    ["all", "همه"],
+    ["new", "تازه"],
+    ["contacted", "تماس گرفته شد"],
+    ["qualified", "واجد شرایط"],
+    ["won", "تبدیل شد"],
+    ["closed", "بسته"],
+  ]
+    .map(
+      ([key, label]) =>
+        `<span class="lead-count${state.leadStatus === key ? " is-active" : ""}">${label}: <strong>${formatNumber(
+          counts[key] || 0
+        )}</strong></span>`
+    )
+    .join("");
+  $("#leadsEmpty").classList.toggle("hidden", state.leads.length > 0);
+  $("#leadsBody").innerHTML = state.leads
+    .map(
+      (lead) => `<tr>
+        <td>
+          <strong>${esc(lead.name)}</strong>
+          <span class="lead-contact" dir="ltr">${esc(lead.contact)}</span>
+        </td>
+        <td class="lead-message">${esc(lead.message || "—")}</td>
+        <td><select class="select select-sm lead-status" data-lead-id="${lead.id}">${leadStatusOptions(
+          lead.status
+        )}</select></td>
+        <td class="lead-note">${esc(lead.note || "—")}</td>
+        <td><time>${relativeTime(lead.created_at)}</time></td>
+        <td>
+          <div class="row-actions">
+            <button class="icon-btn" type="button" data-lead-edit="${lead.id}" title="یادداشت" aria-label="یادداشت">✎</button>
+            <button class="icon-btn" type="button" data-lead-delete="${lead.id}" title="حذف" aria-label="حذف">🗑</button>
+          </div>
+        </td>
+      </tr>`
+    )
+    .join("");
+}
+
+async function loadLeadsData() {
+  const params = new URLSearchParams();
+  if (state.leadStatus) params.set("status", state.leadStatus);
+  if (state.leadQuery) params.set("q", state.leadQuery);
+  const data = await api(`/api/admin/leads?${params.toString()}`);
+  state.leads = data.leads || [];
+  state.leadCounts = data.counts || {};
+}
+
+async function loadSitePage() {
+  if (!isSiteAdmin()) return;
+  state.site = await api("/api/admin/site");
+  await loadLeadsData();
+  renderSiteSettings();
+  renderSiteStats();
+  renderLeads();
+}
+
+async function saveSite(event) {
+  event.preventDefault();
+  const button = $("#siteSaveBtn");
+  button.disabled = true;
+  $("#siteFormResult").textContent = "ذخیره…";
+  try {
+    const payload = {
+      site_title: siteFieldValue("#siteTitle"),
+      site_brand: siteFieldValue("#siteBrand"),
+      site_description: siteFieldValue("#siteDescription"),
+      site_hero_title: siteFieldValue("#siteHeroTitle"),
+      site_hero_lead: siteFieldValue("#siteHeroLead"),
+      site_hero_eyebrow: siteFieldValue("#siteHeroEyebrow"),
+      site_cta_label: siteFieldValue("#siteCtaLabel"),
+      site_contact_email: siteFieldValue("#siteContactEmail"),
+      site_contact_phone: siteFieldValue("#siteContactPhone"),
+      site_keywords: siteFieldValue("#siteKeywords"),
+      site_accent: $("#siteAccent").value,
+      site_og_image: siteFieldValue("#siteOgImage"),
+      site_announcement: siteFieldValue("#siteAnnouncement"),
+      site_announcement_link: siteFieldValue("#siteAnnouncementLink"),
+      site_maintenance_text: siteFieldValue("#siteMaintenanceText"),
+    };
+    for (const [key, selector] of Object.entries(SITE_TOGGLE_IDS)) {
+      payload[key] = $(selector).getAttribute("aria-pressed") === "true" ? "1" : "0";
+    }
+    state.site = await api("/api/admin/site", { method: "PUT", body: payload });
+    renderSiteStats();
+    $("#siteFormResult").textContent = "ذخیره شد ✓";
+    toast("تنظیمات سایت ذخیره شد.");
+    setTimeout(() => {
+      const node = $("#siteFormResult");
+      if (node && node.textContent === "ذخیره شد ✓") node.textContent = "";
+    }, 4000);
+  } catch (error) {
+    $("#siteFormResult").textContent = error.message;
+    toast(error.message, "error");
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function openLeadModal(id) {
+  const lead = state.leads.find((item) => Number(item.id) === Number(id));
+  if (!lead) return;
+  $("#leadId").value = lead.id;
+  $("#leadSummary").innerHTML = `<strong>${esc(lead.name)}</strong><span dir="ltr">${esc(
+    lead.contact
+  )}</span><p>${esc(lead.message || "بدون متن")}</p>`;
+  $("#leadModalStatus").value = LEAD_STATUS_LABELS[lead.status] ? lead.status : "new";
+  $("#leadNote").value = lead.note || "";
+  $("#leadModal").classList.remove("hidden");
+  $("#leadNote").focus();
+}
+
+function closeLeadModal() {
+  $("#leadModal").classList.add("hidden");
+}
+
+async function submitLeadModal(event) {
+  event.preventDefault();
+  const id = $("#leadId").value;
+  if (!id) return;
+  try {
+    const data = await api(`/api/admin/leads/${id}`, {
+      method: "POST",
+      body: { status: $("#leadModalStatus").value, note: $("#leadNote").value },
+    });
+    state.leads = data.leads || [];
+    state.leadCounts = data.counts || {};
+    renderLeads();
+    closeLeadModal();
+    toast("سرنخ به‌روزرسانی شد.");
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+async function updateLeadStatus(id, status) {
+  try {
+    const data = await api(`/api/admin/leads/${id}`, { method: "POST", body: { status } });
+    state.leads = data.leads || [];
+    state.leadCounts = data.counts || {};
+    renderLeads();
+    toast("وضعیت سرنخ تغییر کرد.");
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+async function deleteLead(id) {
+  if (!window.confirm("این سرنخ برای همیشه حذف شود؟")) return;
+  try {
+    const data = await api(`/api/admin/leads/${id}`, { method: "DELETE" });
+    state.leads = data.leads || [];
+    state.leadCounts = data.counts || {};
+    renderLeads();
+    toast("سرنخ حذف شد.");
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+function refreshLeads() {
+  loadLeadsData()
+    .then(renderLeads)
+    .catch((error) => toast(error.message, "error"));
+}
+
+function bindSitePanel() {
+  $("#siteForm")?.addEventListener("submit", saveSite);
+  $("#siteAnnouncementToggle")?.addEventListener("click", (event) => {
+    const button = event.currentTarget;
+    button.setAttribute("aria-pressed", button.getAttribute("aria-pressed") === "true" ? "false" : "true");
+  });
+  $("#siteMaintenanceToggle")?.addEventListener("click", (event) => {
+    const button = event.currentTarget;
+    button.setAttribute("aria-pressed", button.getAttribute("aria-pressed") === "true" ? "false" : "true");
+  });
+  $("#siteAnalyticsToggle")?.addEventListener("click", (event) => {
+    const button = event.currentTarget;
+    button.setAttribute("aria-pressed", button.getAttribute("aria-pressed") === "true" ? "false" : "true");
+  });
+
+  $("#leadSearch")?.addEventListener("input", (event) => {
+    state.leadQuery = event.target.value.trim();
+    clearTimeout(leadSearchTimer);
+    leadSearchTimer = setTimeout(refreshLeads, 300);
+  });
+  $("#leadStatusFilter")?.addEventListener("change", (event) => {
+    state.leadStatus = event.target.value;
+    refreshLeads();
+  });
+  $("#leadsBody")?.addEventListener("change", (event) => {
+    const select = event.target.closest(".lead-status");
+    if (select) updateLeadStatus(select.dataset.leadId, select.value);
+  });
+  $("#leadsBody")?.addEventListener("click", (event) => {
+    const edit = event.target.closest("[data-lead-edit]");
+    if (edit) return openLeadModal(edit.dataset.leadEdit);
+    const remove = event.target.closest("[data-lead-delete]");
+    if (remove) deleteLead(remove.dataset.leadDelete);
+  });
+  $("#leadForm")?.addEventListener("submit", submitLeadModal);
+  $$("[data-close-lead]").forEach((node) => node.addEventListener("click", closeLeadModal));
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") closeLeadModal();
+  });
+}
+
+bindSitePanel();

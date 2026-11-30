@@ -65,6 +65,10 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="2" /><rect x="14" y="3" width="7" height="7" rx="2" /><rect x="3" y="14" width="7" height="7" rx="2" /><rect x="14" y="14" width="7" height="7" rx="2" /></svg>
             <span>داشبورد</span>
           </button>
+          <button class="nav-item" data-view="site" type="button" id="navSite">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18" /></svg>
+            <span>مدیریت سایت</span>
+          </button>
           <button class="nav-item" data-view="secretary" type="button">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 2" /></svg>
             <span>حالت منشی</span>
@@ -583,6 +587,127 @@
               <a class="btn btn-soft" href="/monchi-telegram-secretary.zip" download>دانلود زیپ پروژه</a>
             </article>
           </section>
+          <!-- site admin -->
+          <section class="page" data-page="site">
+            <div class="stat-grid">
+              <article class="stat-card">
+                <span class="stat-icon mint"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z" /><circle cx="12" cy="12" r="3" /></svg></span>
+                <div><span class="stat-label">بازدید امروز</span><strong id="siteVisitsToday">۰</strong><small id="siteVisitsTotal">کل: ۰</small></div>
+              </article>
+              <article class="stat-card">
+                <span class="stat-icon sky"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l5-6 4 3 5-7 4 4" /><path d="M3 21h18" /></svg></span>
+                <div><span class="stat-label">بازدید ۷ روز</span><strong id="siteVisitsWeek">۰</strong><small>یکتای روزانه نیست</small></div>
+              </article>
+              <article class="stat-card">
+                <span class="stat-icon amber"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16v12H7l-3 4V4Z" /><path d="M8 9h8M8 12h5" /></svg></span>
+                <div><span class="stat-label">سرنخ تازه</span><strong id="siteLeadsNew">۰</strong><small id="siteLeadsWeek">۷ روز: ۰</small></div>
+              </article>
+              <article class="stat-card">
+                <span class="stat-icon violet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19V5M4 19h16" /><path d="m7 15 4-5 3 3 5-7" /></svg></span>
+                <div><span class="stat-label">نرخ تبدیل</span><strong id="siteConversion">۰٪</strong><small>سرنخ هفته ÷ بازدید هفته</small></div>
+              </article>
+            </div>
+
+            <div class="grid-2">
+              <article class="card">
+                <div class="card-head">
+                  <div><h2>محتوای سایت</h2><p>متن‌های لندینگ، تماس و سئو</p></div>
+                  <a class="btn btn-ghost" id="siteOpenLink" href="/" target="_blank" rel="noopener">مشاهده سایت</a>
+                </div>
+                <form id="siteForm" class="stack-sm" autocomplete="off">
+                  <div class="form-grid">
+                    <label class="field"><span>عنوان صفحه (سئو)</span><input id="siteTitle" type="text" maxlength="70" /></label>
+                    <label class="field"><span>نام برند</span><input id="siteBrand" type="text" maxlength="30" /></label>
+                  </div>
+                  <label class="field"><span>توضیح متا (سئو)</span><textarea id="siteDescription" rows="2" maxlength="180"></textarea></label>
+                  <label class="field"><span>تیتر اصلی هیرو</span><input id="siteHeroTitle" type="text" maxlength="120" /></label>
+                  <label class="field"><span>متن معرفی هیرو</span><textarea id="siteHeroLead" rows="3" maxlength="400"></textarea></label>
+                  <div class="form-grid">
+                    <label class="field"><span>برچسب بالای هیرو</span><input id="siteHeroEyebrow" type="text" maxlength="90" /></label>
+                    <label class="field"><span>متن دکمهٔ اصلی</span><input id="siteCtaLabel" type="text" maxlength="30" /></label>
+                  </div>
+                  <div class="form-grid">
+                    <label class="field"><span>ایمیل تماس</span><input id="siteContactEmail" type="email" maxlength="120" placeholder="you@example.com" dir="ltr" /></label>
+                    <label class="field"><span>تلفن تماس</span><input id="siteContactPhone" type="text" maxlength="40" placeholder="۰۹۱۲…" dir="ltr" /></label>
+                  </div>
+                  <div class="form-grid">
+                    <label class="field"><span>کلمات کلیدی</span><input id="siteKeywords" type="text" maxlength="200" /></label>
+                    <label class="field"><span>رنگ اصلی</span><input id="siteAccent" type="color" class="color-input" /></label>
+                  </div>
+                  <label class="field"><span>تصویر اشتراک‌گذاری (OG)</span><input id="siteOgImage" type="url" maxlength="300" dir="ltr" placeholder="https://…" /></label>
+
+                  <div class="setting-row">
+                    <div><strong>بنر اطلاعیه</strong><span>نوار کوتاه بالای سایت برای خبر یا پیشنهاد.</span></div>
+                    <button class="switch" id="siteAnnouncementToggle" type="button" role="switch" aria-pressed="false" aria-label="بنر اطلاعیه"></button>
+                  </div>
+                  <label class="field"><span>متن اطلاعیه</span><input id="siteAnnouncement" type="text" maxlength="160" placeholder="مثلاً: نسخهٔ جدید با پاسخ هوشمند منتشر شد." /></label>
+                  <label class="field"><span>لینک اطلاعیه (اختیاری)</span><input id="siteAnnouncementLink" type="text" maxlength="300" dir="ltr" placeholder="/ یا https://…" /></label>
+
+                  <div class="setting-row">
+                    <div><strong>حالت تعمیر</strong><span>سایت موقتاً با صفحهٔ «در حال به‌روزرسانی» و کد ۵۰۳ بسته می‌شود؛ پنل باز می‌ماند.</span></div>
+                    <button class="switch" id="siteMaintenanceToggle" type="button" role="switch" aria-pressed="false" aria-label="حالت تعمیر"></button>
+                  </div>
+                  <label class="field"><span>متن حالت تعمیر</span><input id="siteMaintenanceText" type="text" maxlength="300" /></label>
+
+                  <div class="setting-row">
+                    <div><strong>آمار بازدید</strong><span>شمارش بازدید صفحه بدون کوکی و بدون داده شخصی.</span></div>
+                    <button class="switch" id="siteAnalyticsToggle" type="button" role="switch" aria-pressed="true" aria-label="آمار بازدید"></button>
+                  </div>
+
+                  <footer class="form-actions">
+                    <button class="btn btn-primary" type="submit" id="siteSaveBtn">ذخیرهٔ تغییرات</button>
+                    <span class="form-hint" id="siteFormResult" role="status"></span>
+                  </footer>
+                </form>
+              </article>
+
+              <article class="card">
+                <div class="card-head">
+                  <div><h2>بازدید سایت</h2><p>۱۴ روز گذشته</p></div>
+                  <span class="badge" id="siteChartTotal">۰ بازدید</span>
+                </div>
+                <div class="chart site-chart" id="siteChart"></div>
+                <div class="site-split">
+                  <div>
+                    <h3 class="mini-title">پربازدیدترین مسیرها</h3>
+                    <div class="rank-list" id="siteTopPaths"></div>
+                  </div>
+                  <div>
+                    <h3 class="mini-title">منبع ورود</h3>
+                    <div class="rank-list" id="siteReferrers"></div>
+                  </div>
+                </div>
+                <p class="muted-note">آمار از بازدیدهای همین دامنه و بدون کوکی جمع می‌شود؛ مسدودکننده‌های تبلیغات ممکن است بخشی را نیاورند.</p>
+              </article>
+            </div>
+
+            <article class="card">
+              <div class="card-head">
+                <div><h2>سرنخ‌های سایت</h2><p>پیام‌های فرم تماس با وضعیت و یادداشت</p></div>
+                <div class="head-tools">
+                  <input class="search-input" id="leadSearch" type="search" placeholder="جستجو در نام، تماس یا متن…" />
+                  <select class="select" id="leadStatusFilter">
+                    <option value="">همهٔ وضعیت‌ها</option>
+                    <option value="new">تازه</option>
+                    <option value="contacted">تماس گرفته شد</option>
+                    <option value="qualified">واجد شرایط</option>
+                    <option value="won">تبدیل شد</option>
+                    <option value="closed">بسته</option>
+                  </select>
+                  <a class="btn btn-soft" href="/api/admin/leads/export" download>خروجی CSV</a>
+                </div>
+              </div>
+              <div class="lead-counts" id="leadCounts"></div>
+              <div class="table-wrap">
+                <table class="table">
+                  <thead><tr><th>مخاطب</th><th>پیام</th><th>وضعیت</th><th>یادداشت</th><th>زمان</th><th></th></tr></thead>
+                  <tbody id="leadsBody"></tbody>
+                </table>
+              </div>
+              <div class="empty hidden" id="leadsEmpty"><strong>سرنخی ثبت نشده</strong><span>پیام‌های فرم تماس سایت همین‌جا می‌آیند.</span></div>
+            </article>
+          </section>
+
         </main>
       </div>
     </div>
@@ -624,6 +749,35 @@
         <footer class="modal-foot">
           <button class="btn btn-ghost" type="button" data-close-modal>انصراف</button>
           <button class="btn btn-primary" type="submit">ذخیره قاعده</button>
+        </footer>
+      </form>
+    </div>
+
+    <!-- lead modal -->
+    <div class="modal hidden" id="leadModal" role="dialog" aria-modal="true" aria-labelledby="leadModalTitle">
+      <div class="modal-backdrop" data-close-lead></div>
+      <form class="modal-card" id="leadForm">
+        <header class="modal-head">
+          <div><span class="kicker">سرنخ سایت</span><h2 id="leadModalTitle">یادداشت سرنخ</h2></div>
+          <button class="icon-btn" type="button" data-close-lead aria-label="بستن">✕</button>
+        </header>
+        <input type="hidden" id="leadId" />
+        <div class="lead-summary" id="leadSummary"></div>
+        <div class="stack-sm">
+          <label class="field"><span>وضعیت</span>
+            <select id="leadModalStatus">
+              <option value="new">تازه</option>
+              <option value="contacted">تماس گرفته شد</option>
+              <option value="qualified">واجد شرایط</option>
+              <option value="won">تبدیل شد</option>
+              <option value="closed">بسته</option>
+            </select>
+          </label>
+          <label class="field"><span>یادداشت</span><textarea id="leadNote" rows="4" maxlength="500" placeholder="نتیجهٔ پیگیری، زمان تماس بعدی…"></textarea></label>
+        </div>
+        <footer class="modal-foot">
+          <button class="btn btn-ghost" type="button" data-close-lead>انصراف</button>
+          <button class="btn btn-primary" type="submit">ذخیره</button>
         </footer>
       </form>
     </div>

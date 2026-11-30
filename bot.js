@@ -60,6 +60,28 @@ const DEFAULTS = {
   // getMe answer replaces it on connect.
   bot_username: "fxibot1_bot",
   session_epoch: "initial",
+  // Public site content and owner-controlled switches (the site panel edits
+  // these; the landing page reads them from /api/public/config).
+  site_title: "منشی | پاسخگویی تلگرام از حساب خودت",
+  site_description:
+    "منشی، پاسخگویی تلگرام از حساب خودت: با اتصال Telegram Business پیام‌ها را می‌گیرد و با هویت خودت جواب می‌دهد.",
+  site_brand: "منشی",
+  site_hero_eyebrow: "برای کسب‌وکارهای کوچک و آدم‌های پرمشغله",
+  site_hero_title: "وقتی خودت نیستی، منشی جواب می‌دهد.",
+  site_hero_lead:
+    "پیام‌های تلگرامت را می‌گیرد و از طریق Telegram Business با هویت خودت جواب می‌دهد؛ نه از یک ربات جدا. تو فقط وقتی رسیدی، سراغ گفتگوهای مهم می‌روی.",
+  site_cta_label: "شروع در تلگرام",
+  site_accent: "#3f6b52",
+  site_keywords: "منشی، تلگرام، پاسخگویی خودکار، Telegram Business",
+  site_og_image: "",
+  site_contact_email: "",
+  site_contact_phone: "",
+  site_announcement: "",
+  site_announcement_link: "",
+  site_announcement_enabled: "0",
+  site_maintenance: "0",
+  site_maintenance_text: "سایت موقتاً در حال به‌روزرسانی است. لطفاً کمی بعد سر بزنید.",
+  site_analytics: "1",
 };
 
 const SCHEMA = [
@@ -175,6 +197,27 @@ const SCHEMA = [
     updated_at INTEGER NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_messages_chat ON messages(chat_id, id)`,
+  `CREATE TABLE IF NOT EXISTS leads (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    contact TEXT NOT NULL,
+    message TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT 'site',
+    status TEXT NOT NULL DEFAULT 'new',
+    note TEXT NOT NULL DEFAULT '',
+    ip TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS site_visits (
+    day TEXT NOT NULL,
+    path TEXT NOT NULL DEFAULT '/',
+    referrer TEXT NOT NULL DEFAULT '',
+    hits INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (day, path, referrer)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_leads_created ON leads(created_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_site_visits_day ON site_visits(day)`,
   `CREATE INDEX IF NOT EXISTS idx_messages_created ON messages(created_at)`,
   `CREATE INDEX IF NOT EXISTS idx_contacts_seen ON contacts(last_seen)`,
   `CREATE INDEX IF NOT EXISTS idx_audit_created ON audit(created_at)`,
@@ -2755,6 +2798,481 @@ async function botRemove(request, env, id) {
   return { ok: true, ...(await botList(env)) };
 }
 
+/* ------------------------------------------------------------------ */
+/* site owner panel                                                    */
+/* ------------------------------------------------------------------ */
+
+const SITE_TEXT_LIMITS = {
+  site_title: 70,
+  site_description: 180,
+  site_brand: 30,
+  site_hero_eyebrow: 90,
+  site_hero_title: 120,
+  site_hero_lead: 400,
+  site_cta_label: 30,
+  site_keywords: 200,
+  site_contact_email: 120,
+  site_contact_phone: 40,
+  site_announcement: 160,
+  site_maintenance_text: 300,
+};
+const SITE_LINK_KEYS = ["site_og_image", "site_announcement_link"];
+const SITE_TOGGLES = ["site_maintenance", "site_announcement_enabled", "site_analytics"];
+const LEAD_STATUSES = ["new", "contacted", "qualified", "won", "closed"];
+
+function escapeHtml(value) {
+  return String(value ?? "").replace(
+    /[&<>"']/g,
+    (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]
+  );
+}
+
+function dayKey(ms, timeZone = "Asia/Tehran") {
+  try {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date(ms));
+  } catch {
+    return new Date(ms).toISOString().slice(0, 10);
+  }
+}
+
+function sitePublicSettings(settings) {
+  const announcementEnabled =
+    settings.site_announcement_enabled === "1" && Boolean(String(settings.site_announcement || "").trim());
+  return {
+    title: settings.site_title,
+    description: settings.site_description,
+    brand: settings.site_brand,
+    heroEyebrow: settings.site_hero_eyebrow,
+    heroTitle: settings.site_hero_title,
+    heroLead: settings.site_hero_lead,
+    ctaLabel: settings.site_cta_label,
+    accent: /^#[0-9a-f]{6}$/i.test(settings.site_accent || "") ? settings.site_accent : "#3f6b52",
+    keywords: settings.site_keywords,
+    ogImage: settings.site_og_image,
+    contact: { email: settings.site_contact_email, phone: settings.site_contact_phone },
+    announcement: announcementEnabled
+      ? { text: settings.site_announcement, link: settings.site_announcement_link }
+      : null,
+    maintenance: settings.site_maintenance === "1",
+    maintenanceText: settings.site_maintenance_text,
+    analytics: settings.site_analytics === "1",
+  };
+}
+
+function validSiteLink(value) {
+  return /^(https?:\/\/|\/(?!\/))/i.test(value);
+}
+
+function sanitizeSiteSettings(input) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    throw new ApiError(400, "ورودی نامعتبر است.");
+  }
+  const out = {};
+  for (const [key, max] of Object.entries(SITE_TEXT_LIMITS)) {
+    if (input[key] === undefined) continue;
+    if (typeof input[key] !== "string") throw new ApiError(400, `مقدار ${key} باید متن باشد.`);
+    out[key] = input[key].trim().slice(0, max);
+  }
+  for (const key of SITE_LINK_KEYS) {
+    if (input[key] === undefined) continue;
+    if (typeof input[key] !== "string") throw new ApiError(400, `مقدار ${key} باید متن باشد.`);
+    const value = input[key].trim().slice(0, 300);
+    if (value && !validSiteLink(value)) {
+      throw new ApiError(400, "لینک باید با https:// یا مسیر / شروع شود.");
+    }
+    out[key] = value;
+  }
+  if (input.site_accent !== undefined) {
+    const value = String(input.site_accent || "").trim();
+    if (!/^#[0-9a-fA-F]{6}$/.test(value)) {
+      throw new ApiError(400, "رنگ اصلی باید کد هگز شش‌رقمی باشد (مثل #3f6b52).");
+    }
+    out.site_accent = value.toLowerCase();
+  }
+  for (const key of SITE_TOGGLES) {
+    if (input[key] === undefined) continue;
+    out[key] = input[key] === "1" || input[key] === 1 || input[key] === true ? "1" : "0";
+  }
+  if (out.site_contact_email && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(out.site_contact_email)) {
+    throw new ApiError(400, "ایمیل تماس معتبر نیست.");
+  }
+  return out;
+}
+
+async function siteVisitSeries(env, days, settings) {
+  const tz = settings.timezone || "Asia/Tehran";
+  const now = Date.now();
+  const keys = [];
+  for (let index = days - 1; index >= 0; index -= 1) keys.push(dayKey(now - index * 86400_000, tz));
+  const { results } = await env.DB.prepare(
+    "SELECT day, SUM(hits) AS hits FROM site_visits WHERE day >= ? GROUP BY day"
+  )
+    .bind(keys[0])
+    .all();
+  const map = new Map((results || []).map((row) => [row.day, Number(row.hits) || 0]));
+  return keys.map((day) => ({ day, hits: map.get(day) || 0 }));
+}
+
+async function adminSite(env) {
+  const settings = await getSettings(env);
+  const now = Date.now();
+  const daily = await siteVisitSeries(env, 14, settings);
+  const weekStart = dayKey(now - 6 * 86400_000, settings.timezone || "Asia/Tehran");
+  const { results: pathRows } = await env.DB.prepare(
+    "SELECT path, SUM(hits) AS hits FROM site_visits WHERE day >= ? GROUP BY path ORDER BY hits DESC LIMIT 6"
+  )
+    .bind(weekStart)
+    .all();
+  const { results: refRows } = await env.DB.prepare(
+    "SELECT referrer, SUM(hits) AS hits FROM site_visits WHERE day >= ? GROUP BY referrer ORDER BY hits DESC LIMIT 6"
+  )
+    .bind(weekStart)
+    .all();
+  const { results: leadCountRows } = await env.DB.prepare(
+    "SELECT status, COUNT(*) AS c FROM leads GROUP BY status"
+  ).all();
+  const leadCounts = { all: 0, ...Object.fromEntries(LEAD_STATUSES.map((status) => [status, 0])) };
+  for (const row of leadCountRows || []) {
+    const count = Number(row.c) || 0;
+    leadCounts.all += count;
+    if (row.status in leadCounts) leadCounts[row.status] = count;
+  }
+  const leadsWeek = await env.DB.prepare("SELECT COUNT(*) AS c FROM leads WHERE created_at >= ?")
+    .bind(now - 7 * 86400_000)
+    .first();
+  const visitsWeek = daily.slice(-7).reduce((sum, item) => sum + item.hits, 0);
+  const { results: recentLeads } = await env.DB.prepare(
+    "SELECT * FROM leads ORDER BY created_at DESC LIMIT 5"
+  ).all();
+  const site = {};
+  for (const key of [...Object.keys(SITE_TEXT_LIMITS), ...SITE_LINK_KEYS, ...SITE_TOGGLES, "site_accent"]) {
+    site[key] = settings[key] || "";
+  }
+  const totalVisits = await env.DB.prepare("SELECT SUM(hits) AS c FROM site_visits").first();
+  return {
+    site,
+    stats: {
+      visitsToday: daily[daily.length - 1]?.hits || 0,
+      visitsWeek,
+      visitsTotal: Number(totalVisits?.c || 0),
+      leadsNew: leadCounts.new,
+      leadsWeek: Number(leadsWeek?.c || 0),
+      conversion: visitsWeek ? Math.round((Number(leadsWeek?.c || 0) / visitsWeek) * 1000) / 10 : 0,
+    },
+    daily,
+    topPaths: (pathRows || []).map((row) => ({ path: row.path, hits: Number(row.hits) || 0 })),
+    referrers: (refRows || []).map((row) => ({
+      referrer: row.referrer || "",
+      hits: Number(row.hits) || 0,
+    })),
+    leadCounts,
+    recentLeads: recentLeads || [],
+  };
+}
+
+async function adminSaveSite(request, env) {
+  const body = await readJson(request);
+  const patch = sanitizeSiteSettings(body?.site ?? body);
+  if (!Object.keys(patch).length) throw new ApiError(400, "تغییری برای ذخیره پیدا نشد.");
+  await saveSettings(env, patch);
+  await logAudit(env, "site.update", Object.keys(patch).join(", "), clientIp(request));
+  return { ok: true, ...(await adminSite(env)) };
+}
+
+async function adminLeads(env, url) {
+  const status = String(url.searchParams.get("status") || "").trim();
+  const query = String(url.searchParams.get("q") || "").trim().slice(0, 80);
+  const limit = Math.min(Math.max(Number(url.searchParams.get("limit") || 100), 1), 200);
+  const clauses = [];
+  const binds = [];
+  if (LEAD_STATUSES.includes(status)) {
+    clauses.push("status = ?");
+    binds.push(status);
+  }
+  if (query) {
+    const needle = `%${query.replace(/[%_]/g, "")}%`;
+    clauses.push("(name LIKE ? OR contact LIKE ? OR message LIKE ? OR note LIKE ?)");
+    binds.push(needle, needle, needle, needle);
+  }
+  const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+  const { results } = await env.DB.prepare(
+    `SELECT * FROM leads ${where} ORDER BY created_at DESC LIMIT ?`
+  )
+    .bind(...binds, limit)
+    .all();
+  const { results: counts } = await env.DB.prepare(
+    "SELECT status, COUNT(*) AS c FROM leads GROUP BY status"
+  ).all();
+  const leadCounts = { all: 0, ...Object.fromEntries(LEAD_STATUSES.map((item) => [item, 0])) };
+  for (const row of counts || []) {
+    leadCounts.all += Number(row.c) || 0;
+    if (row.status in leadCounts) leadCounts[row.status] = Number(row.c) || 0;
+  }
+  return { leads: results || [], counts: leadCounts };
+}
+
+async function adminUpdateLead(request, env, id) {
+  const lead = await env.DB.prepare("SELECT * FROM leads WHERE id = ?").bind(id).first();
+  if (!lead) throw new ApiError(404, "سرنخ پیدا نشد.");
+  const body = await readJson(request);
+  const status = body?.status === undefined ? lead.status : String(body.status);
+  if (!LEAD_STATUSES.includes(status)) throw new ApiError(400, "وضعیت سرنخ نامعتبر است.");
+  const note =
+    body?.note === undefined ? lead.note : String(body.note ?? "").trim().slice(0, 500);
+  await env.DB.prepare("UPDATE leads SET status = ?, note = ?, updated_at = ? WHERE id = ?")
+    .bind(status, note, Date.now(), id)
+    .run();
+  await logAudit(env, "site.lead_update", `id=${id} status=${status}`, clientIp(request));
+  return { ok: true, ...(await adminLeads(env, new URL(request.url))) };
+}
+
+async function adminDeleteLead(request, env, id) {
+  const lead = await env.DB.prepare("SELECT id FROM leads WHERE id = ?").bind(id).first();
+  if (!lead) throw new ApiError(404, "سرنخ پیدا نشد.");
+  await env.DB.prepare("DELETE FROM leads WHERE id = ?").bind(id).run();
+  await logAudit(env, "site.lead_delete", `id=${id}`, clientIp(request));
+  return { ok: true, ...(await adminLeads(env, new URL(request.url))) };
+}
+
+function csvCell(value) {
+  const text = String(value ?? "");
+  // Keep spreadsheet apps from treating user-supplied cells as formulas.
+  const safe = /^[=+\-@]/.test(text) ? `'${text}` : text;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
+
+async function adminLeadsExport(request, env) {
+  const { results } = await env.DB.prepare("SELECT * FROM leads ORDER BY created_at DESC LIMIT 5000").all();
+  const rows = [
+    ["id", "name", "contact", "message", "status", "note", "source", "created_at"],
+    ...(results || []).map((lead) => [
+      lead.id,
+      lead.name,
+      lead.contact,
+      lead.message,
+      lead.status,
+      lead.note,
+      lead.source,
+      new Date(lead.created_at).toISOString(),
+    ]),
+  ];
+  const csv = "\uFEFF" + rows.map((row) => row.map(csvCell).join(",")).join("\r\n");
+  await logAudit(env, "site.leads_export", `${(results || []).length} rows`, clientIp(request));
+  return new Response(csv, {
+    status: 200,
+    headers: {
+      "content-type": "text/csv; charset=utf-8",
+      "content-disposition": `attachment; filename="site-leads.csv"`,
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+    },
+  });
+}
+
+async function createSiteLead(request, env, url) {
+  const origin = request.headers.get("origin");
+  if (origin && origin !== url.origin) return json({ error: "forbidden_origin" }, 403);
+  const body = await readJson(request);
+  if (String(body?.website || "").trim()) return json({ ok: true }); // honeypot
+  const name = String(body?.name || "").trim().slice(0, 80);
+  const contact = String(body?.contact || "").trim().slice(0, 120);
+  const message = String(body?.message || "").trim().slice(0, 1000);
+  const source = String(body?.source || "site").trim().slice(0, 120) || "site";
+  if (name.length < 2) throw new ApiError(400, "نام را کامل بنویسید.");
+  if (contact.length < 3) throw new ApiError(400, "ایمیل یا شناسهٔ تلگرام را وارد کنید.");
+  const gate = await bumpThrottle(env, `lead:${clientIp(request)}`, 6, 3600_000);
+  if (!gate.allowed) {
+    throw new ApiError(429, "تعداد پیام‌ها زیاد بود؛ کمی بعد دوباره تلاش کنید.");
+  }
+  const now = Date.now();
+  const result = await env.DB.prepare(
+    `INSERT INTO leads(name, contact, message, source, status, note, ip, created_at, updated_at)
+     VALUES (?, ?, ?, ?, 'new', '', ?, ?, ?)`
+  )
+    .bind(name, contact, message, source, clientIp(request), now, now)
+    .run();
+  const id = result.meta?.last_row_id;
+  await logAudit(env, "site.lead", `id=${id} ${contact}`, clientIp(request));
+  const settings = await getSettings(env);
+  if (settings.notify_admin === "1" && settings.admin_chat_id) {
+    try {
+      await tg(
+        env,
+        "sendMessage",
+        {
+          chat_id: settings.admin_chat_id,
+          text: `📬 سرنخ تازه از سایت\n\n${name}\n${contact}\n\n${message || "—"}`,
+          link_preview_options: { is_disabled: true },
+        },
+        String(env.TELEGRAM_BOT_TOKEN || "").trim() || null
+      );
+    } catch {
+      /* notification is best effort */
+    }
+  }
+  return json({ ok: true, id });
+}
+
+async function trackSiteHit(request, env, url) {
+  const origin = request.headers.get("origin");
+  if (origin && origin !== url.origin) return new Response(null, { status: 204 });
+  const gate = await bumpThrottle(env, `hit:${clientIp(request)}`, 240, 60_000);
+  if (!gate.allowed) return new Response(null, { status: 204 });
+  let body = {};
+  try {
+    body = (await request.json()) || {};
+  } catch {
+    return new Response(null, { status: 204 });
+  }
+  const settings = await getSettings(env);
+  if (settings.site_analytics !== "1") return new Response(null, { status: 204 });
+  let path = String(body.path || "/").split("?")[0].slice(0, 120);
+  if (!path.startsWith("/")) path = "/";
+  if (path.startsWith("/api/") || path.startsWith("/p/") || path.startsWith("/assets/")) {
+    return new Response(null, { status: 204 });
+  }
+  let referrer = "";
+  try {
+    const parsed = new URL(String(body.referrer || ""));
+    if (parsed.hostname && parsed.hostname !== url.hostname) referrer = parsed.hostname.slice(0, 120);
+  } catch {
+    referrer = "";
+  }
+  const day = dayKey(Date.now(), settings.timezone || "Asia/Tehran");
+  await env.DB.prepare(
+    `INSERT INTO site_visits(day, path, referrer, hits) VALUES (?, ?, ?, 1)
+     ON CONFLICT(day, path, referrer) DO UPDATE SET hits = hits + 1`
+  )
+    .bind(day, path, referrer)
+    .run();
+  return new Response(null, { status: 204 });
+}
+
+function maintenancePage(settings) {
+  const brand = escapeHtml(settings.site_brand || "منشی");
+  const text = escapeHtml(settings.site_maintenance_text || "سایت موقتاً در دسترس نیست.");
+  const contact = settings.site_contact_email
+    ? `<a href="mailto:${escapeHtml(settings.site_contact_email)}">${escapeHtml(
+        settings.site_contact_email
+      )}</a>`
+    : "";
+  return `<!doctype html>
+<html lang="fa" dir="rtl"><head><meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="robots" content="noindex" />
+<title>${brand} · در حال به‌روزرسانی</title>
+<style>
+  :root { color-scheme: light; }
+  body{margin:0;min-height:100vh;display:grid;place-items:center;font-family:Vazirmatn,Tahoma,system-ui,sans-serif;
+    background:radial-gradient(700px 500px at 80% -10%,#d9ead9,transparent 60%),linear-gradient(155deg,#faf6ef,#eef5ed);color:#1f2c23}
+  main{max-width:520px;padding:40px 28px;text-align:center}
+  .mark{width:56px;height:56px;margin:0 auto 18px;border-radius:18px;display:grid;place-items:center;
+    background:#3f6b52;color:#fff;font-weight:800;font-size:1.1rem;direction:ltr}
+  h1{font-size:1.6rem;margin:0 0 10px}
+  p{color:#4b5c4f;line-height:2;margin:0 0 8px}
+  .contact{margin-top:18px;font-size:.9rem;color:#3f6b52}
+  a{color:#3f6b52}
+</style></head>
+<body><main>
+  <div class="mark">fxi</div>
+  <h1>${brand} در حال به‌روزرسانی است</h1>
+  <p>${text}</p>
+  <p>به‌زودی برمی‌گردیم.</p>
+  ${contact ? `<p class="contact">تماس: ${contact}</p>` : ""}
+</main></body></html>`;
+}
+
+async function serveSitePage(request, env, origin) {
+  await ensureSchema(env);
+  const settings = await getSettings(env);
+  if (settings.site_maintenance === "1") {
+    return new Response(maintenancePage(settings), {
+      status: 503,
+      headers: {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "no-store",
+        "retry-after": "300",
+        "x-robots-tag": "noindex",
+      },
+    });
+  }
+  const site = sitePublicSettings(settings);
+  const assetUrl = new URL(request.url);
+  assetUrl.pathname = "/index.html";
+  assetUrl.search = "";
+  const asset = await env.ASSETS.fetch(new Request(assetUrl.toString(), { method: "GET" }));
+  if (!asset.ok) return asset;
+  let html = await asset.text();
+  const title = escapeHtml(site.title);
+  const description = escapeHtml(site.description);
+  html = html.replace(/<title>[\s\S]*?<\/title>/, `<title>${title}</title>`);
+  html = html.replace(
+    /<meta\s+name="description"[\s\S]*?\/>/,
+    `<meta name="description" content="${description}" />`
+  );
+  const head = [
+    `<meta property="og:type" content="website" />`,
+    `<meta property="og:site_name" content="${escapeHtml(site.brand)}" />`,
+    `<meta property="og:title" content="${title}" />`,
+    `<meta property="og:description" content="${description}" />`,
+    `<meta property="og:url" content="${escapeHtml(`${origin}/`)}" />`,
+    `<meta name="twitter:card" content="${site.ogImage ? "summary_large_image" : "summary"}" />`,
+    site.ogImage ? `<meta property="og:image" content="${escapeHtml(site.ogImage)}" />` : "",
+    site.keywords ? `<meta name="keywords" content="${escapeHtml(site.keywords)}" />` : "",
+    `<style>:root{--sage:${escapeHtml(site.accent)};}</style>`,
+  ]
+    .filter(Boolean)
+    .join("\n    ");
+  html = html.replace("</head>", `    ${head}\n  </head>`);
+  if (site.announcement) {
+    const link = site.announcement.link
+      ? `<a class="site-notice-link" href="${escapeHtml(site.announcement.link)}"${
+          site.announcement.link.startsWith("http") ? ' target="_blank" rel="noopener"' : ""
+        }>بیشتر بدانید ←</a>`
+      : "";
+    const notice = `<div class="site-notice" id="siteNotice" role="status"><div class="container"><span>${escapeHtml(
+      site.announcement.text
+    )}</span>${link}</div></div>`;
+    html = html.replace(/<body([^>]*)>/, `<body$1>\n    ${notice}`);
+  }
+  return new Response(html, {
+    status: 200,
+    headers: {
+      "content-type": "text/html; charset=utf-8",
+      "cache-control": "public, max-age=0, must-revalidate",
+      "x-content-type-options": "nosniff",
+    },
+  });
+}
+
+async function serveRobots(origin) {
+  const body = `User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /p/\nDisallow: /admin\n\nSitemap: ${origin}/sitemap.xml\n`;
+  return new Response(body, {
+    headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "public, max-age=300" },
+  });
+}
+
+async function serveSitemap(env, origin) {
+  await ensureSchema(env);
+  const settings = await getSettings(env);
+  const lastmod = new Date().toISOString().slice(0, 10);
+  const body = `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>${escapeHtml(`${origin}/`)}</loc><lastmod>${lastmod}</lastmod><changefreq>weekly</changefreq><priority>1.0</priority></url>
+</urlset>`;
+  return new Response(body, {
+    headers: {
+      "content-type": "application/xml; charset=utf-8",
+      "cache-control": settings.site_maintenance === "1" ? "no-store" : "public, max-age=300",
+    },
+  });
+}
+
 async function handleAdminApi(request, env, url, session = null) {
   const method = request.method.toUpperCase();
   const path = url.pathname;
@@ -2811,6 +3329,27 @@ async function handleAdminApi(request, env, url, session = null) {
   if ((match = path.match(/^\/api\/admin\/users\/([A-Za-z0-9_.-]{2,40})$/))) {
     if (!isAdmin) throw new ApiError(403, "مدیریت کاربران فقط برای نقش مدیر مجاز است.");
     if (method === "DELETE") return json(await adminDeleteUser(request, env, match[1], session));
+  }
+  if (path === "/api/admin/site" || path === "/api/admin/site/stats") {
+    if (!isAdmin) throw new ApiError(403, "مدیریت سایت فقط برای مدیر سایت مجاز است.");
+    if (method === "GET") return json(await adminSite(env));
+    if (path === "/api/admin/site" && method === "PUT") return json(await adminSaveSite(request, env));
+  }
+  if (path === "/api/admin/leads") {
+    if (!isAdmin) throw new ApiError(403, "مدیریت سرنخ‌ها فقط برای مدیر سایت مجاز است.");
+    if (method === "GET") return json(await adminLeads(env, url));
+  }
+  if (path === "/api/admin/leads/export" && method === "GET") {
+    if (!isAdmin) throw new ApiError(403, "خروجی سرنخ‌ها فقط برای مدیر سایت مجاز است.");
+    return adminLeadsExport(request, env);
+  }
+  if ((match = path.match(/^\/api\/admin\/leads\/(\d+)$/))) {
+    if (!isAdmin) throw new ApiError(403, "مدیریت سرنخ‌ها فقط برای مدیر سایت مجاز است.");
+    const leadId = Number(match[1]);
+    if (method === "POST" || method === "PUT" || method === "PATCH") {
+      return json(await adminUpdateLead(request, env, leadId));
+    }
+    if (method === "DELETE") return json(await adminDeleteLead(request, env, leadId));
   }
   if (path === "/api/admin/audit" && method === "GET") return json(await adminAudit(env, url));
   if (path === "/api/admin/export" && method === "GET") return adminExport(request, env, url);
@@ -2889,13 +3428,14 @@ async function handleApi(request, env, url, ctx) {
     ).first();
     return json(
       {
-        brand: "منشی",
+        brand: settings.site_brand || "منشی",
         botUsername: settings.bot_username || "",
         tokenConfigured,
         businessConnected: tokenConfigured && Boolean(business),
         botsOnline: Number(botsOnline?.c || 0),
         secretary: settings.secretary_enabled === "1",
         demoMode: (env.ADMIN_PASSWORD || "").trim() === "sinafxi",
+        site: sitePublicSettings(settings),
       },
       200,
       // The landing strip only needs to be roughly live; a short edge cache
@@ -2903,6 +3443,9 @@ async function handleApi(request, env, url, ctx) {
       { "cache-control": "public, max-age=15, stale-while-revalidate=30" }
     );
   }
+
+  if (path === "/api/site/hit" && method === "POST") return trackSiteHit(request, env, url);
+  if (path === "/api/site/lead" && method === "POST") return createSiteLead(request, env, url);
 
   if (path === "/api/auth/login" && method === "POST") return handleLogin(request, env, url);
   if (path === "/api/auth/session" && method === "GET") return handleSession(request, env);
@@ -3023,6 +3566,16 @@ export default {
 
       if (path === "/admin.html" || path === "/admin" || path === "/panel") {
         return new Response("Not found", { status: 404 });
+      }
+
+      if (path === "/robots.txt" && (request.method === "GET" || request.method === "HEAD")) {
+        return await serveRobots(url.origin);
+      }
+      if (path === "/sitemap.xml" && (request.method === "GET" || request.method === "HEAD")) {
+        return await serveSitemap(env, url.origin);
+      }
+      if ((path === "/" || path === "/index.html") && (request.method === "GET" || request.method === "HEAD")) {
+        return await serveSitePage(request, env, url.origin);
       }
 
       return withAssetCache(path, await env.ASSETS.fetch(request));
