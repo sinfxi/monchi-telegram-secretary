@@ -395,3 +395,5 @@ function trackVisit() {
     /* analytics is optional */
   }
 }
+
+bindLeadForm();

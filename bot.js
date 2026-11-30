@@ -2844,9 +2844,9 @@ function sitePublicSettings(settings) {
   const announcementEnabled =
     settings.site_announcement_enabled === "1" && Boolean(String(settings.site_announcement || "").trim());
   return {
-    title: settings.site_title,
-    description: settings.site_description,
-    brand: settings.site_brand,
+    title: settings.site_title || DEFAULTS.site_title,
+    description: settings.site_description || DEFAULTS.site_description,
+    brand: settings.site_brand || "منشی",
     heroEyebrow: settings.site_hero_eyebrow,
     heroTitle: settings.site_hero_title,
     heroLead: settings.site_hero_lead,
