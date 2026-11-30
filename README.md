@@ -136,22 +136,119 @@ cp .env.example .dev.vars
 - همه کوئری‌ها پارامتری‌اند؛ لاگ رویدادها و عملیات پنل در تب داشبورد دیده می‌شود.
 - توکن ربات و رمز پنل فقط در Secrets سرور نگهداری می‌شوند و هرگز به مرورگر نمی‌روند.
 
-## استقرار روی Freebuff Sites
+## استقرار روی Cloudflare
 
-1. پروژه را با `npm run build` بسازید.
-2. یک سایت بسازید، سپس با `sites_add_storage` یک دیتابیس D1 با نام بایندینگ `DB` بسازید.
-3. با مانیفست `deploy.json` دیپلوی کنید.
-4. در Sites → Secrets این‌ها را ثبت کنید:
-   `TELEGRAM_BOT_TOKEN`، `ADMIN_PASSWORD`، `PANEL_SECRET`، `SESSION_SECRET`.
-   اختیاری: `TOKEN_KEY` را هم بگذارید تا کلید رمزنگاری توکن ربات‌ها مستقل از رمز پنل باشد
-   و عوض کردن رمز پنل، ربات‌های ذخیره‌شده را از کار نیندازد.
-   مقادیر دموی `sinafxi` را در محیط واقعی استفاده نکنید؛ برای هر سه رمز تصادفی و قوی بگذارید.
-   `PANEL_SECRET` را فقط با حروف و اعداد انتخاب کنید (مثلاً ۲۴ کاراکتر تصادفی).
-5. یک‌بار دیگر دیپلوی کنید تا Secrets اعمال شوند، پنل را باز کنید و «اتصال» را بزنید.
+معماری انتشار یک Worker و یک دیتابیس D1 است؛ نه سرور، نه کانتینر و نه سرویس جانبی.
+مسیر Wrangler سریع‌تر است و همان چیزی است که در `wrangler.jsonc` تعریف شده. مسیر داشبورد
+هم در ادامه آمده است.
 
-> اگر Worker را دستی روی Cloudflare منتشر می‌کنید، `wrangler.jsonc` باید
-> `"run_worker_first": true` داشته باشد تا دسترسی مستقیم به `admin.html` بسته بماند
-> و `database_id` واقعی D1 را جایگزین مقدار محلی کنید.
+### پیش‌نیازها
+
+- Node.js نسخه ۲۲.۵ یا جدیدتر
+- حساب Cloudflare (پلن رایگان برای این Worker کافی است)
+- ورود Wrangler در ترمینال:
+
+```bash
+npx wrangler login
+```
+
+### ۱) ساخت دیتابیس D1
+
+```bash
+npx wrangler d1 create monchi
+```
+
+خروجی یک خط `database_id = "…"` دارد. همان مقدار را در `wrangler.jsonc` جای
+`00000000-0000-0000-0000-000000000000` بگذارید؛ مقدار فعلی فقط برای `wrangler dev`
+محلی است.
+
+**از داشبورد:** Workers & Pages → **D1 SQL Database** → **Create** → نام `monchi` →
+بعد از ساخت، شناسه را در بخش `d1_databases` فایل `wrangler.jsonc` بگذارید.
+
+شِما را دستی اجرا نکنید: اولین درخواست Worker با `ensureSchema` جدول‌ها را می‌سازد و
+ستون‌های جدید را هم به دیتابیس‌های قدیمی اضافه می‌کند.
+
+### ۲) ساخت و انتشار Worker
+
+```bash
+npm ci
+npm run build
+npx wrangler deploy
+```
+
+آدرس پیش‌فرض: `https://monchi-bot.<زیردامنه>.workers.dev`.
+
+**از داشبورد:** Workers & Pages → **Create** → **Worker**. ساخت فایل نهایی همچنان با
+`npm run build` و انتشار با `npx wrangler deploy` انجام می‌شود؛ داشبورد `bot.js` و
+پوشه `dist` را خودش build نمی‌کند.
+
+> `wrangler.jsonc` مقدار `"run_worker_first": true` دارد تا `/admin.html` و `/admin`
+> با ۴۰۴ بسته بمانند. این گزینه را حذف نکنید.
+
+### ۳) ثبت رمزها به‌صورت Secret
+
+اول یک بار Worker را منتشر کنید، بعد:
+
+```bash
+npx wrangler secret put TELEGRAM_BOT_TOKEN
+npx wrangler secret put ADMIN_PASSWORD
+npx wrangler secret put PANEL_SECRET
+npx wrangler secret put SESSION_SECRET
+npx wrangler secret put TOKEN_KEY        # اختیاری
+```
+
+هر دستور مقدار را از stdin می‌خواند و بلافاصله روی Worker فعال می‌شود (نیازی به deploy
+دوباره نیست). برای ساختن مقدار تصادفی:
+
+```bash
+node -e "console.log(require('crypto').randomBytes(24).toString('base64url'))"
+```
+
+`TOKEN_KEY` را بگذارید تا کلید رمزنگاری توکن ربات‌های اضافه مستقل از رمز پنل باشد و
+عوض کردن رمز پنل، ربات‌های ذخیره‌شده را از کار نیندازد. `PANEL_SECRET` را فقط با حروف و
+اعداد انتخاب کنید (بدون `/`) تا مسیر `/p/<PANEL_SECRET>` سالم بماند.
+
+**از داشبورد:** Worker → **Settings** → **Variables and Secrets** → **Add** → نوع
+**Secret**. مقدارها را همان‌جا بگذارید، نه در `wrangler.jsonc` یا فایل‌های پروژه.
+
+### ۴) بررسی پس از انتشار
+
+- `/` → ۲۰۰
+- `/admin.html` → ۴۰۴ (دسترسی مستقیم بسته است)
+- `/p/<PANEL_SECRET>` → ۲۰۰ و ورود با `ADMIN_PASSWORD`
+- داخل پنل → «ربات و اتصال» → «اتصال / تازه‌سازی وبهوک»
+
+Cron تعریف‌شده در `wrangler.jsonc` (`*/15 * * * *`) با همان deploy ثبت می‌شود؛ بررسی:
+Worker → **Settings** → **Trigger Events** → **Cron Triggers**.
+
+لاگ زنده:
+
+```bash
+npx wrangler tail
+```
+
+### ۵) به‌روزرسانی نسخه
+
+```bash
+git pull
+npm ci
+npm run build
+npx wrangler deploy
+```
+
+Secretها با deploy جدید پاک نمی‌شوند. بعد از تغییر دامنه، `PANEL_SECRET` یا کلید امن
+وبهوک، یک بار از پنل «اتصال / تازه‌سازی وبهوک» را بزنید تا آدرس وبهوک با دامنه و کلید
+فعلی دوباره ثبت شود.
+
+### دامنهٔ اختصاصی
+
+Worker → **Settings** → **Domains & Routes** → **Add custom domain**. بعد از فعال شدن
+دامنه، دوباره «اتصال / تازه‌سازی وبهوک» را بزنید؛ آدرس وبهوک از دامنهٔ فعلی ساخته می‌شود
+و وبهوک قبلی دیگر معتبر نیست.
+
+> اگر همین پروژه را روی Freebuff Sites منتشر می‌کنید، مانیفست `deploy.json` و D1 با
+> بایندینگ `DB` همین نقش را دارند؛ آن پلتفرم Cron Trigger ندارد و به همین دلیل داشبورد
+> وضعیت Business را هنگام باز بودن تازه می‌کند (بخش بعد).
 
 ## بررسی خودکار اتصال Business
 
@@ -160,10 +257,44 @@ cp .env.example .dev.vars
 
 - با Cron Trigger (فایل `wrangler.jsonc`، هر ۱۵ دقیقه) وقتی Worker را روی Cloudflare
   منتشر می‌کنید.
-- روی Freebuff Sites که cron ندارد، هنگام باز بودن داشبورد و حداکثر هر ۱۰ دقیقه.
+- اگر داشبورد باز باشد و بیش از ۱۰ دقیقه از بررسی قبلی گذشته باشد، همان درخواست داشبورد
+  اتصال را تازه می‌کند (برای محیط‌هایی مثل پیش‌نمایش Freebuff Sites که cron ندارند).
 
-نتیجه در ستون‌های `last_checked_at` و `check_error` ذخیره می‌شود و در تب «ربات و اتصال»
-دیده می‌شود.
+نتیجه در ستون‌های `last_checked_at` و `check_error` ذخیره می‌شود و از API پنل هم برمی‌گردد:
+
+- در `GET /api/admin/overview` → `status.businessLastCheckedAt` و `status.businessCheckError`
+- در `GET /api/admin/business` → `checkedAt` برای کل بررسی و `lastCheckedAt` / `checkError`
+  برای هر اتصال
+
+تب «ربات و اتصال» زمان آخرین بررسی، خطای تلگرام و هشدار «بررسی خودکار ناموفق بود» را
+نشان می‌دهد؛ همان هشدارهایی که به `admin_chat_id` هم فرستاده می‌شوند.
+
+## وبهوک قدیمی بدون secret_token
+
+نسخه‌های قبلی وبهوک را بدون `secret_token` ثبت می‌کردند. Worker فعلی هر به‌روزرسانی را که
+هدر `X-Telegram-Bot-Api-Secret-Token` نداشته باشد با ۴۰۱ رد می‌کند؛ پس رباتی که از قبل وصل
+شده ممکن است بی‌صدا پیام دریافت نکند. تشخیص و رفع:
+
+1. پنل → «ربات و اتصال». اگر کادر «وبهوک قدیمی · نیازمند به‌روزرسانی» دیده شد، یعنی آدرس
+   ثبت‌شده با کلید امن فعلی نمی‌خواند یا تلگرام در `getWebhookInfo` خطای ۴۰۱ گزارش می‌کند.
+   همان وضعیت در API هم هست: `status.webhookStale`، `status.webhookIssue`
+   (`url_mismatch` | `unauthorized` | `missing_secret`) و `status.webhookLastError`.
+2. روی «اتصال / تازه‌سازی وبهوک» بزنید؛ Worker دوباره `setWebhook` را با `secret_token`
+   و آدرس `/api/tg/<secret>` صدا می‌زند.
+3. تأیید: «وبهوک: ثبت‌شده»، «آخرین خطای تلگرام» خالی، و یک پیام آزمایشی به ربات.
+
+> تا وقتی این کار انجام نشده، پیام‌های تلگرام با ۴۰۱ رد می‌شوند و در
+> `pending_update_count` صف می‌مانند؛ اتصال Business هم سالم به نظر می‌رسد ولی هیچ پیامی
+> به پنل نمی‌رسد.
+
+معادل دستی همان دکمه (کلید امن همان است که در «آدرس وبهوک» پنل دیده می‌شود):
+
+```bash
+curl "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/setWebhook" \
+  --data-urlencode "url=https://<دامنه>/api/tg/<secret>" \
+  --data-urlencode "secret_token=<secret>" \
+  --data-urlencode 'allowed_updates=["message","callback_query","business_connection","business_message","edited_business_message","deleted_business_messages"]'
+```
 
 ## خروجی و پشتیبان‌گیری
 

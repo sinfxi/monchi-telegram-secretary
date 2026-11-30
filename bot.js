@@ -865,8 +865,11 @@ async function adminBusiness(env) {
   const { results } = await env.DB.prepare(
     "SELECT * FROM business_connections ORDER BY is_enabled DESC, updated_at DESC"
   ).all();
+  const settings = await getSettings(env);
   return {
     tokenConfigured: Boolean(String(env.TELEGRAM_BOT_TOKEN || "").trim()),
+    // Last sweep, whether it ran from the cron trigger or from an open dashboard.
+    checkedAt: Number(settings.business_checked_at || 0),
     connections: (results || []).map((row) => {
       let rights = {};
       try {
@@ -885,6 +888,8 @@ async function adminBusiness(env) {
         canReadMessages: rights.can_read_messages === true,
         connectedAt: row.connected_at,
         updatedAt: row.updated_at,
+        lastCheckedAt: Number(row.last_checked_at || 0),
+        checkError: row.check_error || "",
       };
     }),
   };
@@ -966,6 +971,7 @@ async function refreshBusinessConnections(env, { notify = false } = {}) {
     }
   }
 
+  await saveSettings(env, { business_checked_at: String(Date.now()) });
   return { ok: true, changed, errors, ...(await adminBusiness(env)) };
 }
 
@@ -1485,6 +1491,11 @@ async function adminOverview(env) {
   const business = await env.DB.prepare(
     "SELECT * FROM business_connections WHERE is_enabled = 1 ORDER BY updated_at DESC LIMIT 1"
   ).first();
+  // The newest sweep can belong to a connection that is already disabled, so it is
+  // read separately instead of from the enabled row above.
+  const businessCheck = await env.DB.prepare(
+    "SELECT last_checked_at, check_error FROM business_connections ORDER BY last_checked_at DESC LIMIT 1"
+  ).first();
   const tokenConfigured = Boolean(String(env.TELEGRAM_BOT_TOKEN || "").trim());
   let webhookInfo = null;
   if (tokenConfigured) {
@@ -1493,6 +1504,32 @@ async function adminOverview(env) {
   }
   const webhookConfigured = webhookInfo ? Boolean(webhookInfo.url) : false;
   const webhookSimulated = !tokenConfigured && Boolean(settings.webhook_secret);
+  // Telegram never reports whether a webhook was registered with secret_token, so
+  // stale registrations are caught indirectly: the registered URL no longer carries
+  // the current secret, or Telegram keeps getting 401 because our handler rejects
+  // updates without the X-Telegram-Bot-Api-Secret-Token header.
+  let webhookUrlMatches = false;
+  if (webhookConfigured && settings.webhook_secret) {
+    try {
+      webhookUrlMatches =
+        new URL(webhookInfo.url).pathname === `/api/tg/${settings.webhook_secret}`;
+    } catch {
+      webhookUrlMatches = false;
+    }
+  }
+  const webhookLastError = String(webhookInfo?.last_error_message || "").slice(0, 300);
+  const webhookUnauthorized = /(^|\D)401(\D|$)|unauthorized/i.test(webhookLastError);
+  const webhookStale =
+    tokenConfigured &&
+    webhookConfigured &&
+    (!settings.webhook_secret || !webhookUrlMatches || webhookUnauthorized);
+  const webhookIssue = !webhookStale
+    ? ""
+    : webhookUnauthorized
+      ? "unauthorized"
+      : settings.webhook_secret
+        ? "url_mismatch"
+        : "missing_secret";
 
   return {
     stats: {
@@ -1514,7 +1551,13 @@ async function adminOverview(env) {
       webhookConfigured,
       webhookSimulated,
       webhookPending: Number(webhookInfo?.pending_update_count || 0),
-      webhookLastError: webhookInfo?.last_error_message || "",
+      webhookLastError,
+      webhookUrlMatches,
+      webhookStale,
+      webhookIssue,
+      businessLastCheckedAt:
+        Number(businessCheck?.last_checked_at || 0) || Number(settings.business_checked_at || 0),
+      businessCheckError: businessCheck?.check_error || "",
       businessConnected: tokenConfigured && Boolean(business && Number(business.is_enabled) === 1),
       businessAccount: business?.user_name || "",
       businessUsername: business?.username || "",

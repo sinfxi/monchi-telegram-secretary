@@ -251,10 +251,28 @@ check(
   "بررسی اتصال از تلگرام مجوز را تازه می‌کند",
   result.response.status === 200 && result.data.connections[0].canReply === true
 );
+check(
+  "زمان و خطای بررسی برای هر اتصال برگردانده می‌شود",
+  Number(result.data.connections[0].lastCheckedAt) > 0 &&
+    result.data.connections[0].checkError === "" &&
+    Number(result.data.checkedAt) > 0,
+  JSON.stringify(result.data.connections[0])
+);
 
 result = await json("/api/admin/overview");
 check("داشبورد اتصال Business را گزارش می‌کند", result.data.status.businessConnected === true);
 check("وضعیت وبهوک واقعی خوانده می‌شود", result.data.status.webhookConfigured === true);
+check(
+  "وضعیت بررسی Business در داشبورد برمی‌گردد",
+  Number(result.data.status.businessLastCheckedAt) > 0 &&
+    result.data.status.businessCheckError === "",
+  JSON.stringify(result.data.status)
+);
+check(
+  "وبهوکی که آدرسش با کلید امن فعلی نمی‌خواند قدیمی تشخیص داده می‌شود",
+  result.data.status.webhookStale === true &&
+    result.data.status.webhookIssue === "url_mismatch"
+);
 
 connection = { ...connection, is_enabled: false };
 await call(webhookPath, {

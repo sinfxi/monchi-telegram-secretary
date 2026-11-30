@@ -968,16 +968,40 @@ function renderBotStatus() {
     badge.className = "badge warn";
   }
 
-  $("#botStatus").innerHTML = [
+  const webhookRows = [
     ["توکن ربات", status.tokenConfigured ? "ذخیره شده" : "تنظیم نشده"],
     ["یوزرنیم ربات", status.botUsername ? `@${esc(status.botUsername)}` : "—"],
     ["وبهوک", status.webhookConfigured ? "ثبت شده" : status.webhookSimulated ? "فقط محلی · بدون توکن" : "ثبت نشده"],
     ["کلید امن وبهوک", settings.webhookSecretMasked ? esc(settings.webhookSecretMasked) : "—"],
     ["حالت منشی", status.secretary ? "روشن" : "خاموش"],
     ["منطقه زمانی", esc(settings.timezone || "")],
-  ]
+  ];
+  if (status.webhookLastError) {
+    webhookRows.push(["آخرین خطای تلگرام", esc(status.webhookLastError)]);
+  }
+
+  $("#botStatus").innerHTML = webhookRows
     .map(([label, value]) => `<div class="status-row"><span>${label}</span><strong>${value}</strong></div>`)
     .join("");
+
+  const webhookAlert = $("#webhookAlert");
+  if (webhookAlert) {
+    if (status.webhookStale) {
+      const reason =
+        status.webhookIssue === "unauthorized"
+          ? "تلگرام برای وبهوک ثبت‌شده خطای ۴۰۱ می‌گیرد؛ یعنی به‌روزرسانی‌ها بدون هدر امن می‌رسند."
+          : status.webhookIssue === "missing_secret"
+            ? "کلید امن وبهوک در تنظیمات ذخیره نشده است."
+            : "آدرس وبهوک ثبت‌شده با کلید امن این نسخه نمی‌خواند و از استقرار قبلی مانده است.";
+      webhookAlert.innerHTML =
+        `<strong>وبهوک قدیمی · نیازمند به‌روزرسانی</strong>` +
+        `<span>${reason} روی «اتصال / تازه‌سازی وبهوک» بزنید تا وبهوک با <code>secret_token</code> دوباره ثبت شود. تا آن موقع پیام‌های تلگرام با خطای ۴۰۱ رد می‌شوند.</span>`;
+      webhookAlert.classList.remove("hidden");
+    } else {
+      webhookAlert.classList.add("hidden");
+      webhookAlert.innerHTML = "";
+    }
+  }
 
   $("#webhookUrl").value = state.webhookUrl || "";
   $("#webhookUrl").placeholder = status.webhookConfigured
@@ -1022,6 +1046,9 @@ function renderBusiness() {
   } else if (!active.canReply) {
     badge.textContent = "بدون اجازه پاسخ";
     badge.className = "badge warn";
+  } else if (active.checkError) {
+    badge.textContent = "خطا در بررسی";
+    badge.className = "badge warn";
   } else {
     badge.textContent = "متصل";
     badge.className = "badge ok";
@@ -1040,12 +1067,31 @@ function renderBusiness() {
     rows.push(["اجازه پاسخ", active.canReply ? "روشن" : "خاموش — پاسخ خودکار ارسال نمی‌شود"]);
     rows.push(["اتصال از", formatDate(active.connectedAt)]);
     rows.push(["شناسه اتصال", `${String(active.id).slice(0, 10)}…`]);
-    if (data.errors?.length) rows.push(["آخرین بررسی", data.errors[0].error]);
+    rows.push([
+      "آخرین بررسی خودکار",
+      formatDate(active.lastCheckedAt || data.checkedAt),
+    ]);
+    if (active.checkError) rows.push(["خطای بررسی", active.checkError]);
+    if (data.errors?.length) rows.push(["آخرین بررسی دستی", data.errors[0].error]);
   }
 
   $("#businessStatus").innerHTML = rows
     .map(([label, value]) => `<div class="status-row"><span>${label}</span><strong>${esc(value)}</strong></div>`)
     .join("");
+
+  const businessAlert = $("#businessAlert");
+  if (businessAlert) {
+    const failed = (data?.connections || []).find((item) => item.checkError);
+    if (failed) {
+      businessAlert.innerHTML =
+        `<strong>بررسی خودکار اتصال ناموفق بود</strong>` +
+        `<span>تلگرام برای این اتصال خطا برگرداند: ${esc(failed.checkError)} — ممکن است اتصال قطع شده باشد. در تلگرام → Chat Automation دوباره وصل کنید و سپس «بررسی اتصال Business» را بزنید.</span>`;
+      businessAlert.classList.remove("hidden");
+    } else {
+      businessAlert.classList.add("hidden");
+      businessAlert.innerHTML = "";
+    }
+  }
 
   const link = $("#botOpenLink");
   const username = state.settings?.bot_username;

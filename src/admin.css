@@ -1839,6 +1839,29 @@ code {
   font-size: 0.75rem;
 }
 
+.notice {
+  margin-top: 12px;
+  padding: 11px 14px;
+  border-radius: 12px;
+  border: 1px solid #e5d3b4;
+  background: var(--amber-soft);
+  color: #6d4d20;
+  font-size: 0.76rem;
+  line-height: 1.8;
+}
+
+.notice strong {
+  display: block;
+  margin-bottom: 3px;
+  font-weight: 600;
+}
+
+.notice code {
+  direction: ltr;
+  unicode-bidi: embed;
+  font-size: 0.74rem;
+}
+
 .hint-box {
   margin-top: 14px;
   padding: 13px 15px;
