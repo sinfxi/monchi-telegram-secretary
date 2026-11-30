@@ -11,8 +11,8 @@
   "d1_databases": [
     {
       "binding": "DB",
-      "database_name": "monchi",
-      "database_id": "00000000-0000-0000-0000-000000000000"
+      "database_name": "sina_fxi",
+      "database_id": "5be11f9b-3d05-44d7-839b-b4754ef743bb"
     }
   ],
   // Re-checks every Business connection so a revoked permission cannot stay

@@ -11,3 +11,6 @@ dist/
 public/*.zip
 .freebuff/
 .tmp-*
+
+# local Cloudflare panel credentials
+.cloudflare-panel.txt
