@@ -376,8 +376,24 @@ function renderDashboard() {
   const away = Number(status.awayUntil) > Date.now();
   $("#systemStatus").innerHTML = [
     ["اتصال تلگرام", status.tokenConfigured ? (status.botUsername ? `@${esc(status.botUsername)}` : "توکن تنظیم شده") : "تنظیم نشده"],
-    ["وبهوک", status.webhookConfigured ? "ثبت شده" : status.webhookSimulated ? "فقط محلی · بدون توکن" : "ثبت نشده"],
-    ["اتصال Business", status.businessConnected ? (status.businessAccount || "برقرار") + (status.businessCanReply ? " · اجازه پاسخ" : " · بدون اجازه پاسخ") : "برقرار نیست"],
+    [
+      "وبهوک",
+      status.webhookStale
+        ? "ثبت شده · نیازمند به‌روزرسانی"
+        : status.webhookConfigured
+          ? "ثبت شده"
+          : status.webhookSimulated
+            ? "فقط محلی · بدون توکن"
+            : "ثبت نشده",
+    ],
+    [
+      "اتصال Business",
+      status.businessCheckError
+        ? "خطا در بررسی"
+        : status.businessConnected
+          ? (status.businessAccount || "برقرار") + (status.businessCanReply ? " · اجازه پاسخ" : " · بدون اجازه پاسخ")
+          : "برقرار نیست",
+    ],
     ["حالت منشی", status.secretary ? "روشن" : "خاموش"],
     ["حالت سکوت", away ? `تا ${formatDate(Number(status.awayUntil))}` : "غیرفعال"],
     ["ساعات کاری", status.withinHours ? "باز" : "بسته"],
@@ -385,6 +401,29 @@ function renderDashboard() {
   ]
     .map(([label, value]) => `<div class="status-row"><span>${label}</span><strong>${value}</strong></div>`)
     .join("");
+
+  const alertBox = $("#dashboardAlert");
+  if (alertBox) {
+    const blocks = [];
+    if (status.webhookStale) {
+      blocks.push(`<div class="notice-block">
+        <strong>وبهوک تلگرام نیازمند به‌روزرسانی است</strong>
+        <span>${webhookIssueReason(status)}</span>
+        <span class="notice-meta">${formatNumber(Number(status.webhookPending) || 0)} به‌روزرسانی در انتظار پردازش</span>
+        <div class="notice-actions"><button class="notice-btn" type="button" data-action="open-bot-page">رفع در تب «ربات و اتصال»</button></div>
+      </div>`);
+    }
+    if (status.businessCheckError) {
+      blocks.push(`<div class="notice-block">
+        <strong>بررسی خودکار اتصال Business ناموفق بود</strong>
+        <span>تلگرام برای این اتصال خطا برگرداند: <code dir="ltr">${esc(status.businessCheckError)}</code></span>
+        <span class="notice-meta">آخرین بررسی خودکار: ${formatDate(status.businessLastCheckedAt)}</span>
+        <div class="notice-actions"><button class="notice-btn" type="button" data-action="open-bot-page">بررسی دوباره در تب «ربات و اتصال»</button></div>
+      </div>`);
+    }
+    alertBox.classList.toggle("hidden", blocks.length === 0);
+    alertBox.innerHTML = blocks.join("");
+  }
 
   updateChips();
 
@@ -954,6 +993,16 @@ async function blockContact(chatId, blocked) {
 /* bot page                                                            */
 /* ------------------------------------------------------------------ */
 
+function webhookIssueReason(status) {
+  if (status.webhookIssue === "unauthorized") {
+    return "تلگرام برای وبهوک ثبت‌شده خطای ۴۰۱ می‌گیرد؛ یعنی به‌روزرسانی‌ها بدون هدر امن می‌رسند.";
+  }
+  if (status.webhookIssue === "missing_secret") {
+    return "کلید امن وبهوک در تنظیمات ذخیره نشده است.";
+  }
+  return "آدرس وبهوک ثبت‌شده با کلید امن این نسخه نمی‌خواند و از استقرار قبلی مانده است.";
+}
+
 function renderBotStatus() {
   const overview = state.overview;
   const settings = state.settings;
@@ -996,15 +1045,9 @@ function renderBotStatus() {
   const webhookAlert = $("#webhookAlert");
   if (webhookAlert) {
     if (status.webhookStale) {
-      const reason =
-        status.webhookIssue === "unauthorized"
-          ? "تلگرام برای وبهوک ثبت‌شده خطای ۴۰۱ می‌گیرد؛ یعنی به‌روزرسانی‌ها بدون هدر امن می‌رسند."
-          : status.webhookIssue === "missing_secret"
-            ? "کلید امن وبهوک در تنظیمات ذخیره نشده است."
-            : "آدرس وبهوک ثبت‌شده با کلید امن این نسخه نمی‌خواند و از استقرار قبلی مانده است.";
       webhookAlert.innerHTML =
         `<strong>وبهوک قدیمی · نیازمند به‌روزرسانی</strong>` +
-        `<span>${reason} با دکمهٔ زیر وبهوک را با <code dir="ltr">secret_token</code> دوباره ثبت کنید؛ تا آن موقع پیام‌های تلگرام با خطای ۴۰۱ رد می‌شوند.</span>` +
+        `<span>${webhookIssueReason(status)} با دکمهٔ زیر وبهوک را با <code dir="ltr">secret_token</code> دوباره ثبت کنید؛ تا آن موقع پیام‌های تلگرام با خطای ۴۰۱ رد می‌شوند.</span>` +
         (status.webhookLastError
           ? `<span class="notice-meta">آخرین خطای تلگرام: <code dir="ltr">${esc(status.webhookLastError)}</code></span>`
           : "") +
@@ -1379,6 +1422,7 @@ document.addEventListener("click", async (event) => {
     else if (action === "remove-command") target.closest(".command-row")?.remove();
     else if (action === "renew-webhook") $("#connectBtn").click();
     else if (action === "retry-business-check") $("#refreshBusinessBtn").click();
+    else if (action === "open-bot-page") await switchView("bot");
   } catch (error) {
     toast(error.message, "error");
   }

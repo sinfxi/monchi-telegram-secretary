@@ -1865,6 +1865,12 @@ code {
   background: rgba(109, 77, 32, 0.1);
 }
 
+.notice-block + .notice-block {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(109, 77, 32, 0.22);
+}
+
 .notice-meta {
   display: block;
   margin-top: 6px;
