@@ -138,6 +138,7 @@ const SCHEMA = [
     tag TEXT NOT NULL DEFAULT '',
     due_at INTEGER NOT NULL,
     status TEXT NOT NULL DEFAULT 'pending',
+    attempts INTEGER NOT NULL DEFAULT 0,
     sent INTEGER NOT NULL DEFAULT 0,
     failed INTEGER NOT NULL DEFAULT 0,
     skipped INTEGER NOT NULL DEFAULT 0,
@@ -199,6 +200,7 @@ async function ensureSchema(env) {
       await ensureColumn(env, "rules", "window_from", "TEXT NOT NULL DEFAULT ''");
       await ensureColumn(env, "rules", "window_to", "TEXT NOT NULL DEFAULT ''");
       await ensureColumn(env, "rules", "regex_flags", "TEXT NOT NULL DEFAULT 'i'");
+      await ensureColumn(env, "broadcasts", "attempts", "INTEGER NOT NULL DEFAULT 0");
       await env.DB.batch([
         env.DB.prepare(
           "CREATE INDEX IF NOT EXISTS idx_contacts_business ON contacts(business_connection_id)"
@@ -2186,7 +2188,45 @@ async function adminCancelBroadcast(request, env, id) {
   return { ok: true };
 }
 
+const BROADCAST_STALE_MS = 10 * 60_000;
+const BROADCAST_MAX_ATTEMPTS = 2;
+
+/* A Worker can die mid-send (deploy, eviction, crash), leaving the row claimed
+   as 'sending' forever. Anything claimed that long ago is either retried once
+   or, after its second claim, closed as failed so the queue cannot stall. */
+async function recoverStaleBroadcasts(env) {
+  const now = Date.now();
+  const cutoff = now - BROADCAST_STALE_MS;
+  const { results } = await env.DB.prepare(
+    "SELECT id, attempts FROM broadcasts WHERE status = 'sending' AND updated_at <= ? LIMIT 10"
+  )
+    .bind(cutoff)
+    .all();
+  for (const job of results || []) {
+    if (Number(job.attempts || 0) >= BROADCAST_MAX_ATTEMPTS) {
+      const closed = await env.DB.prepare(
+        "UPDATE broadcasts SET status = 'failed', updated_at = ? WHERE id = ? AND status = 'sending' AND updated_at <= ?"
+      )
+        .bind(now, job.id, cutoff)
+        .run();
+      if (closed.meta?.changes) {
+        await logAudit(env, "broadcast.failed", `id=${job.id} stale after ${job.attempts} attempts`, "cron");
+      }
+      continue;
+    }
+    const retried = await env.DB.prepare(
+      "UPDATE broadcasts SET status = 'pending', due_at = ?, updated_at = ? WHERE id = ? AND status = 'sending' AND updated_at <= ?"
+    )
+      .bind(now, now, job.id, cutoff)
+      .run();
+    if (retried.meta?.changes) {
+      await logAudit(env, "broadcast.retry", `id=${job.id} attempt=${Number(job.attempts || 0) + 1}`, "cron");
+    }
+  }
+}
+
 async function processPendingBroadcasts(env) {
+  await recoverStaleBroadcasts(env);
   const now = Date.now();
   const { results } = await env.DB.prepare(
     "SELECT * FROM broadcasts WHERE status = 'pending' AND due_at <= ? ORDER BY due_at ASC LIMIT 5"
@@ -2196,7 +2236,7 @@ async function processPendingBroadcasts(env) {
   for (const job of results || []) {
     // Claim the row first so a second cron run never sends it twice.
     const claim = await env.DB.prepare(
-      "UPDATE broadcasts SET status = 'sending', updated_at = ? WHERE id = ? AND status = 'pending'"
+      "UPDATE broadcasts SET status = 'sending', attempts = attempts + 1, updated_at = ? WHERE id = ? AND status = 'pending'"
     )
       .bind(now, job.id)
       .run();

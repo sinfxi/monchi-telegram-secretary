@@ -46,6 +46,7 @@ const AUDIT_LABELS = {
   "broadcast.cancel": "لغو ارسال زمان‌بندی‌شده",
   "broadcast.sent": "ارسال زمان‌بندی‌شده انجام شد",
   "broadcast.failed": "ارسال زمان‌بندی‌شده شکست خورد",
+  "broadcast.retry": "ارسال زمان‌بندی‌شدهٔ گیرکرده دوباره در صف قرار گرفت",
   "user.create": "ساخت کاربر پنل",
   "user.update": "ویرایش کاربر پنل",
   "user.delete": "حذف کاربر پنل",
