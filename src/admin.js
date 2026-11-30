@@ -389,8 +389,10 @@ function renderDashboard() {
     ],
     [
       "اتصال Business",
-      status.businessCheckError
-        ? "خطا در بررسی"
+      !status.tokenConfigured
+        ? "در انتظار توکن"
+        : status.businessCheckError
+          ? "خطا در بررسی"
         : status.businessConnected
           ? (status.businessAccount || "برقرار") + (status.businessCanReply ? " · اجازه پاسخ" : " · بدون اجازه پاسخ")
           : "برقرار نیست",
