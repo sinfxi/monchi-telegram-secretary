@@ -1865,6 +1865,30 @@ code {
   background: rgba(109, 77, 32, 0.1);
 }
 
+.notice-ok {
+  border-color: #c3d9be;
+  background: #eaf3e6;
+  color: #2f5138;
+}
+
+.notice-ok code {
+  background: rgba(47, 81, 56, 0.12);
+}
+
+.notice-ok .notice-meta {
+  color: #33553a;
+}
+
+.notice-ok .notice-btn {
+  border-color: #b0cbaa;
+  background: #f4faf1;
+  color: #25452c;
+}
+
+.notice-ok .notice-btn:hover {
+  background: #eaf4e5;
+}
+
 .notice-block + .notice-block {
   margin-top: 10px;
   padding-top: 10px;

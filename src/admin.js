@@ -49,6 +49,7 @@ const state = {
   view: "dashboard",
   webhookUrl: "",
   business: null,
+  dashboardResult: null,
   bots: null,
   convQuery: "",
   refreshing: false,
@@ -410,7 +411,7 @@ function renderDashboard() {
         <strong>وبهوک تلگرام نیازمند به‌روزرسانی است</strong>
         <span>${webhookIssueReason(status)}</span>
         <span class="notice-meta">${formatNumber(Number(status.webhookPending) || 0)} به‌روزرسانی در انتظار پردازش</span>
-        <div class="notice-actions"><button class="notice-btn" type="button" data-action="open-bot-page">رفع در تب «ربات و اتصال»</button></div>
+        <div class="notice-actions"><button class="notice-btn" type="button" data-action="dashboard-webhook">ثبت دوبارهٔ وبهوک</button></div>
       </div>`);
     }
     if (status.businessCheckError) {
@@ -418,11 +419,23 @@ function renderDashboard() {
         <strong>بررسی خودکار اتصال Business ناموفق بود</strong>
         <span>تلگرام برای این اتصال خطا برگرداند: <code dir="ltr">${esc(status.businessCheckError)}</code></span>
         <span class="notice-meta">آخرین بررسی خودکار: ${formatDate(status.businessLastCheckedAt)}</span>
-        <div class="notice-actions"><button class="notice-btn" type="button" data-action="open-bot-page">بررسی دوباره در تب «ربات و اتصال»</button></div>
+        <div class="notice-actions"><button class="notice-btn" type="button" data-action="dashboard-business">بررسی دوبارهٔ اتصال Business</button></div>
       </div>`);
     }
     alertBox.classList.toggle("hidden", blocks.length === 0);
     alertBox.innerHTML = blocks.join("");
+  }
+
+  const resultBox = $("#dashboardResult");
+  if (resultBox) {
+    const result = state.dashboardResult;
+    resultBox.classList.toggle("hidden", !result);
+    resultBox.classList.toggle("notice-ok", Boolean(result?.ok));
+    resultBox.innerHTML = result
+      ? `<strong>${result.ok ? "انجام شد" : "انجام نشد"}</strong>` +
+        `<span>${esc(result.text)}</span>` +
+        `<div class="notice-actions"><button class="notice-btn" type="button" data-action="dismiss-dashboard-result">بستن</button></div>`
+      : "";
   }
 
   updateChips();
@@ -993,6 +1006,26 @@ async function blockContact(chatId, blocked) {
 /* bot page                                                            */
 /* ------------------------------------------------------------------ */
 
+async function refreshLiveState() {
+  await loadOverview();
+  await loadAudit();
+  if (state.view === "bot") await loadBotPage();
+}
+
+async function renewWebhook() {
+  const data = await api("/api/admin/bot/connect", { method: "POST" });
+  if (data.webhookUrl) state.webhookUrl = data.webhookUrl;
+  await refreshLiveState();
+  return data;
+}
+
+async function refreshBusinessCheck() {
+  const data = await api("/api/admin/business/refresh", { method: "POST" });
+  state.business = data;
+  await refreshLiveState();
+  return data;
+}
+
 function webhookIssueReason(status) {
   if (status.webhookIssue === "unauthorized") {
     return "تلگرام برای وبهوک ثبت‌شده خطای ۴۰۱ می‌گیرد؛ یعنی به‌روزرسانی‌ها بدون هدر امن می‌رسند.";
@@ -1271,11 +1304,9 @@ $("#connectBtn").addEventListener("click", async () => {
   button.disabled = true;
   button.textContent = "در حال اتصال…";
   try {
-    const data = await api("/api/admin/bot/connect", { method: "POST" });
-    if (data.webhookUrl) state.webhookUrl = data.webhookUrl;
+    const data = await renewWebhook();
     $("#webhookUrl").value = state.webhookUrl;
     toast(data.message || (data.username ? `ربات @${data.username} متصل شد.` : "وبهوک ثبت شد."));
-    await loadBotPage();
   } catch (error) {
     toast(error.message, "error");
   } finally {
@@ -1299,10 +1330,7 @@ $("#refreshBusinessBtn").addEventListener("click", async () => {
   button.disabled = true;
   button.textContent = "در حال بررسی…";
   try {
-    const data = await api("/api/admin/business/refresh", { method: "POST" });
-    state.business = data;
-    renderBusiness();
-    await loadOverview();
+    const data = await refreshBusinessCheck();
     if (data.error === "token_missing") {
       toast("توکن ربات تنظیم نشده است.", "error");
     } else if (data.errors?.length) {
@@ -1423,6 +1451,47 @@ document.addEventListener("click", async (event) => {
     else if (action === "renew-webhook") $("#connectBtn").click();
     else if (action === "retry-business-check") $("#refreshBusinessBtn").click();
     else if (action === "open-bot-page") await switchView("bot");
+    else if (action === "dismiss-dashboard-result") {
+      state.dashboardResult = null;
+      renderDashboard();
+    } else if (action === "dashboard-webhook") {
+      target.disabled = true;
+      target.textContent = "در حال ثبت…";
+      try {
+        const data = await renewWebhook();
+        state.dashboardResult = {
+          ok: true,
+          text:
+            data.message ||
+            (data.username
+              ? `وبهوک @${data.username} با secret_token دوباره ثبت شد و آدرس جدید با این نسخه هم‌خوان است.`
+              : "وبهوک با secret_token دوباره ثبت شد."),
+        };
+        toast("وبهوک تازه شد.");
+      } catch (error) {
+        state.dashboardResult = { ok: false, text: error.message };
+      }
+      renderDashboard();
+    } else if (action === "dashboard-business") {
+      target.disabled = true;
+      target.textContent = "در حال بررسی…";
+      try {
+        const data = await refreshBusinessCheck();
+        if (data.error === "token_missing") {
+          state.dashboardResult = { ok: false, text: "توکن ربات تنظیم نشده است؛ TELEGRAM_BOT_TOKEN را در Secrets بگذارید." };
+        } else if (data.errors?.length) {
+          state.dashboardResult = { ok: false, text: `تلگرام خطا داد: ${data.errors[0].error}` };
+        } else if ((data.connections || []).some((item) => item.isEnabled)) {
+          state.dashboardResult = { ok: true, text: "اتصال Business بررسی شد و خطایی گزارش نشد." };
+        } else {
+          state.dashboardResult = { ok: true, text: "بررسی انجام شد؛ هنوز حسابی به ربات وصل نیست." };
+        }
+        toast(state.dashboardResult.ok ? "بررسی Business انجام شد." : "بررسی Business خطا داد.", state.dashboardResult.ok ? "success" : "error");
+      } catch (error) {
+        state.dashboardResult = { ok: false, text: error.message };
+      }
+      renderDashboard();
+    }
   } catch (error) {
     toast(error.message, "error");
   }
