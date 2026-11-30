@@ -56,7 +56,9 @@ const DEFAULTS = {
   ]),
   away_until: "0",
   webhook_secret: "",
-  bot_username: "",
+  // Fallback handle for the site links and the panel until the token's own
+  // getMe answer replaces it on connect.
+  bot_username: "fxibot1_bot",
   session_epoch: "initial",
 };
 
@@ -2358,6 +2360,7 @@ async function handleApi(request, env, url) {
       {
         brand: "منشی",
         botUsername: settings.bot_username || "",
+        tokenConfigured,
         businessConnected: tokenConfigured && Boolean(business),
         botsOnline: Number(botsOnline?.c || 0),
         secretary: settings.secretary_enabled === "1",

@@ -55,13 +55,14 @@ try {
     if (!response.ok) throw new Error("unavailable");
     const config = await response.json();
     const username = String(config.botUsername || "").replace(/^@/, "").trim();
+    const ready = Boolean(config.tokenConfigured);
     const setLive = (key, state, text) => {
       const dot = $(`#live${key}Dot`);
       const value = $(`#live${key}`);
       if (dot) dot.dataset.state = state;
       if (value) value.textContent = text;
     };
-    setLive("Bot", username ? "ok" : "idle", username ? `@${username}` : "در انتظار توکن");
+    setLive("Bot", ready && username ? "ok" : "idle", username ? `@${username}` : "در انتظار توکن");
     setLive("Business", config.businessConnected ? "ok" : "idle", config.businessConnected ? "متصل" : "وصل نشده");
     setLive("Secretary", config.secretary ? "ok" : "idle", config.secretary ? "روشن" : "خاموش");
     const businessState = $("#businessState");
@@ -77,10 +78,16 @@ try {
         link.target = "_blank";
         link.rel = "noopener";
       });
-      status.dataset.state = "online";
-      status.innerHTML = `<span class="dot"></span> @${username}`;
-      $("#botNote").textContent = "ربات فعال است؛ روی دکمه بزنید و در تلگرام شروع کنید.";
-      $("#botNoteBottom").textContent = "با زدن دکمه، تلگرام باز می‌شود و گفتگو با ربات شروع می‌شود.";
+      if (ready) {
+        status.dataset.state = "online";
+        status.innerHTML = `<span class="dot"></span> @${username}`;
+        $("#botNote").textContent = "ربات فعال است؛ روی دکمه بزنید و در تلگرام شروع کنید.";
+        $("#botNoteBottom").textContent = "با زدن دکمه، تلگرام باز می‌شود و گفتگو با ربات شروع می‌شود.";
+      } else {
+        status.dataset.state = "offline";
+        status.innerHTML = `<span class="dot"></span> @${username} · در انتظار توکن`;
+        if (businessState) businessState.textContent = "در انتظار توکن";
+      }
     } else {
       status.dataset.state = "offline";
       status.innerHTML = `<span class="dot"></span> در انتظار اتصال ربات`;
