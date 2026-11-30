@@ -961,8 +961,14 @@ function renderBotStatus() {
   const status = overview.status;
   const badge = $("#connectionBadge");
   if (status.tokenConfigured) {
-    badge.textContent = status.webhookConfigured ? "متصل" : "نیازمند اتصال";
-    badge.className = `badge ${status.webhookConfigured ? "ok" : "warn"}`;
+    // A registered webhook that Telegram rejects (401) or that still carries an
+    // old secret is not "connected", even though getWebhookInfo reports a URL.
+    badge.textContent = status.webhookStale
+      ? "نیازمند به‌روزرسانی"
+      : status.webhookConfigured
+        ? "متصل"
+        : "نیازمند اتصال";
+    badge.className = `badge ${status.webhookConfigured && !status.webhookStale ? "ok" : "warn"}`;
   } else {
     badge.textContent = "حالت آزمایشی";
     badge.className = "badge warn";
@@ -978,6 +984,9 @@ function renderBotStatus() {
   ];
   if (status.webhookLastError) {
     webhookRows.push(["آخرین خطای تلگرام", esc(status.webhookLastError)]);
+  }
+  if (Number(status.webhookPending) > 0) {
+    webhookRows.push(["در انتظار پردازش", `${formatNumber(status.webhookPending)} به‌روزرسانی`]);
   }
 
   $("#botStatus").innerHTML = webhookRows
@@ -995,7 +1004,12 @@ function renderBotStatus() {
             : "آدرس وبهوک ثبت‌شده با کلید امن این نسخه نمی‌خواند و از استقرار قبلی مانده است.";
       webhookAlert.innerHTML =
         `<strong>وبهوک قدیمی · نیازمند به‌روزرسانی</strong>` +
-        `<span>${reason} روی «اتصال / تازه‌سازی وبهوک» بزنید تا وبهوک با <code>secret_token</code> دوباره ثبت شود. تا آن موقع پیام‌های تلگرام با خطای ۴۰۱ رد می‌شوند.</span>`;
+        `<span>${reason} با دکمهٔ زیر وبهوک را با <code dir="ltr">secret_token</code> دوباره ثبت کنید؛ تا آن موقع پیام‌های تلگرام با خطای ۴۰۱ رد می‌شوند.</span>` +
+        (status.webhookLastError
+          ? `<span class="notice-meta">آخرین خطای تلگرام: <code dir="ltr">${esc(status.webhookLastError)}</code></span>`
+          : "") +
+        `<span class="notice-meta">${formatNumber(Number(status.webhookPending) || 0)} به‌روزرسانی در انتظار پردازش</span>` +
+        `<div class="notice-actions"><button class="notice-btn" type="button" data-action="renew-webhook">ثبت دوبارهٔ وبهوک</button></div>`;
       webhookAlert.classList.remove("hidden");
     } else {
       webhookAlert.classList.add("hidden");
@@ -1085,7 +1099,9 @@ function renderBusiness() {
     if (failed) {
       businessAlert.innerHTML =
         `<strong>بررسی خودکار اتصال ناموفق بود</strong>` +
-        `<span>تلگرام برای این اتصال خطا برگرداند: ${esc(failed.checkError)} — ممکن است اتصال قطع شده باشد. در تلگرام → Chat Automation دوباره وصل کنید و سپس «بررسی اتصال Business» را بزنید.</span>`;
+        `<span>تلگرام برای این اتصال خطا برگرداند: <code dir="ltr">${esc(failed.checkError)}</code> — ممکن است اتصال قطع شده باشد. در تلگرام → Chat Automation دوباره وصل کنید و سپس بررسی را تکرار کنید.</span>` +
+        `<span class="notice-meta">آخرین بررسی خودکار: ${formatDate(failed.lastCheckedAt || data.checkedAt)}</span>` +
+        `<div class="notice-actions"><button class="notice-btn" type="button" data-action="retry-business-check">بررسی دوبارهٔ اتصال</button></div>`;
       businessAlert.classList.remove("hidden");
     } else {
       businessAlert.classList.add("hidden");
@@ -1361,6 +1377,8 @@ document.addEventListener("click", async (event) => {
     } else if (action === "toggle-block") await toggleBlock(chatId);
     else if (action === "block-contact") await blockContact(chatId, target.dataset.blocked !== "true");
     else if (action === "remove-command") target.closest(".command-row")?.remove();
+    else if (action === "renew-webhook") $("#connectBtn").click();
+    else if (action === "retry-business-check") $("#refreshBusinessBtn").click();
   } catch (error) {
     toast(error.message, "error");
   }

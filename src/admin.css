@@ -1860,6 +1860,49 @@ code {
   direction: ltr;
   unicode-bidi: embed;
   font-size: 0.74rem;
+  padding: 1px 5px;
+  border-radius: 6px;
+  background: rgba(109, 77, 32, 0.1);
+}
+
+.notice-meta {
+  display: block;
+  margin-top: 6px;
+  font-size: 0.7rem;
+  color: #5f4318;
+}
+
+.notice-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 9px;
+}
+
+.notice-btn {
+  font: inherit;
+  font-size: 0.73rem;
+  font-weight: 600;
+  padding: 5px 12px;
+  border-radius: 9px;
+  border: 1px solid #c3a26a;
+  background: #fbf3e3;
+  color: #4f3510;
+  cursor: pointer;
+}
+
+.notice-btn:hover {
+  background: #f7e9d1;
+}
+
+.notice-btn:disabled {
+  cursor: progress;
+  opacity: 0.65;
+}
+
+.notice-btn:focus-visible {
+  outline: 2px solid #7d5718;
+  outline-offset: 2px;
 }
 
 .hint-box {
