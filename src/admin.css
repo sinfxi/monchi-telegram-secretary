@@ -2339,3 +2339,122 @@ code {
     justify-content: flex-end;
   }
 }
+
+/* tags, templates, scheduling, roles */
+.head-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.head-tools .search-input {
+  width: auto;
+  min-width: 150px;
+}
+
+.tag {
+  display: inline-block;
+  margin: 2px 2px 2px 0;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid #cfdcc9;
+  background: var(--mint-soft);
+  color: #37533f;
+  font-size: 0.68rem;
+  white-space: nowrap;
+}
+
+.quick-chips {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-block-end: 6px;
+}
+
+.quick-chip {
+  border: 1px solid var(--line-strong);
+  background: #f3f7f1;
+  color: var(--text);
+  border-radius: 999px;
+  padding: 4px 11px;
+  font: inherit;
+  font-size: 0.72rem;
+  cursor: pointer;
+}
+
+.quick-chip:hover {
+  background: var(--mint-soft);
+}
+
+.quick-chip small {
+  color: var(--muted-2);
+  margin-inline-start: 4px;
+}
+
+.composer {
+  flex-wrap: wrap;
+}
+
+.composer .quick-chips {
+  flex-basis: 100%;
+  order: -1;
+}
+
+.template-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 2px;
+  border-bottom: 1px solid var(--line);
+}
+
+.template-item:last-child {
+  border-bottom: 0;
+}
+
+.template-item strong {
+  display: block;
+  font-size: 0.82rem;
+}
+
+.template-item span {
+  display: block;
+  color: var(--muted-2);
+  font-size: 0.74rem;
+  overflow-wrap: anywhere;
+}
+
+.schedule-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 2px;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.78rem;
+}
+
+.schedule-row:last-child {
+  border-bottom: 0;
+}
+
+.schedule-row time {
+  color: var(--muted-2);
+  font-size: 0.72rem;
+}
+
+.badge.canceled,
+.badge.sent,
+.badge.pending {
+  border: 1px solid var(--line-strong);
+  background: #f1f5ef;
+  color: var(--muted-2);
+}
+
+.audit-list .audit-ip {
+  color: var(--muted-2);
+  font-size: 0.68rem;
+  direction: ltr;
+}

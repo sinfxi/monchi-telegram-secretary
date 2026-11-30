@@ -125,6 +125,34 @@ const SCHEMA = [
     ip TEXT,
     created_at INTEGER NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS templates (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    uses INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS broadcasts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    text TEXT NOT NULL,
+    tag TEXT NOT NULL DEFAULT '',
+    due_at INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    sent INTEGER NOT NULL DEFAULT 0,
+    failed INTEGER NOT NULL DEFAULT 0,
+    skipped INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL DEFAULT '',
+    role TEXT NOT NULL DEFAULT 'operator',
+    pass_hash TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    last_login INTEGER NOT NULL DEFAULT 0
+  )`,
   `CREATE TABLE IF NOT EXISTS processed_updates (
     update_id INTEGER PRIMARY KEY,
     created_at INTEGER NOT NULL
@@ -166,6 +194,11 @@ async function ensureSchema(env) {
       await ensureColumn(env, "business_connections", "bot_id", "TEXT NOT NULL DEFAULT 'main'");
       await ensureColumn(env, "business_connections", "last_checked_at", "INTEGER NOT NULL DEFAULT 0");
       await ensureColumn(env, "business_connections", "check_error", "TEXT NOT NULL DEFAULT ''");
+      await ensureColumn(env, "contacts", "tags", "TEXT NOT NULL DEFAULT ''");
+      await ensureColumn(env, "contacts", "note", "TEXT NOT NULL DEFAULT ''");
+      await ensureColumn(env, "rules", "window_from", "TEXT NOT NULL DEFAULT ''");
+      await ensureColumn(env, "rules", "window_to", "TEXT NOT NULL DEFAULT ''");
+      await ensureColumn(env, "rules", "regex_flags", "TEXT NOT NULL DEFAULT 'i'");
       await env.DB.batch([
         env.DB.prepare(
           "CREATE INDEX IF NOT EXISTS idx_contacts_business ON contacts(business_connection_id)"
@@ -306,13 +339,15 @@ async function sessionKey(env) {
   );
 }
 
-async function createSession(env, epoch) {
+async function createSession(env, epoch, { user = "admin", role = "admin" } = {}) {
   const payload = b64url(
     encoder.encode(
       JSON.stringify({
         exp: Date.now() + SESSION_MAX_AGE * 1000,
         n: randomHex(8),
         e: String(epoch || ""),
+        u: user,
+        r: role,
       })
     )
   );
@@ -325,27 +360,72 @@ async function createSession(env, epoch) {
 }
 
 async function verifySession(env, token) {
-  if (!token || !token.includes(".")) return false;
+  if (!token || !token.includes(".")) return null;
   const [payload, signature] = token.split(".");
-  if (!payload || !signature) return false;
+  if (!payload || !signature) return null;
   const expected = b64url(
     new Uint8Array(
       await crypto.subtle.sign("HMAC", await sessionKey(env), encoder.encode(payload))
     )
   );
-  if (!safeEqual(expected, signature)) return false;
+  if (!safeEqual(expected, signature)) return null;
   try {
     const data = JSON.parse(decoder.decode(unb64url(payload)));
-    if (!(Number(data.exp) > Date.now()) || !data.e) return false;
+    if (!(Number(data.exp) > Date.now()) || !data.e) return null;
     // Only the epoch matters here; reading one row keeps this off the full
     // settings load that every authenticated request would otherwise pay for.
     const row = await env.DB.prepare(
       "SELECT value FROM settings WHERE key = 'session_epoch'"
     ).first();
-    return safeEqual(String(data.e), String(row?.value ?? DEFAULTS.session_epoch));
+    if (!safeEqual(String(data.e), String(row?.value ?? DEFAULTS.session_epoch))) return null;
+    const user = String(data.u || "admin");
+    const role = ["admin", "operator", "viewer"].includes(data.r) ? data.r : "admin";
+    if (user !== "admin") {
+      // A deleted or demoted staff account must lose access immediately, not
+      // when its 12-hour cookie happens to expire.
+      const account = await env.DB.prepare("SELECT role FROM users WHERE username = ?")
+        .bind(user)
+        .first();
+      if (!account) return null;
+      return { user, role: USER_ROLES.includes(account.role) ? account.role : "operator" };
+    }
+    return { user, role };
   } catch {
-    return false;
+    return null;
   }
+}
+
+/* Panel accounts live next to the owner password: the owner (ADMIN_PASSWORD)
+   always stays a full admin, and extra staff get their own PBKDF2 hash and role. */
+const USER_ROLES = ["admin", "operator", "viewer"];
+
+async function hashPassword(password, salt = randomHex(16)) {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    encoder.encode(String(password)),
+    "PBKDF2",
+    false,
+    ["deriveBits"]
+  );
+  const bits = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", salt: encoder.encode(`monchi|${salt}`), iterations: 120000, hash: "SHA-256" },
+    key,
+    256
+  );
+  return `pbkdf2$${salt}$${b64url(new Uint8Array(bits))}`;
+}
+
+async function verifyPassword(password, stored) {
+  const [scheme, salt, hash] = String(stored || "").split("$");
+  if (scheme !== "pbkdf2" || !salt || !hash) return false;
+  const candidate = await hashPassword(password, salt);
+  return safeEqual(candidate, `pbkdf2$${salt}$${hash}`);
+}
+
+async function getUser(env, username) {
+  const clean = String(username || "").trim().toLowerCase().slice(0, 40);
+  if (!clean) return null;
+  return env.DB.prepare("SELECT * FROM users WHERE username = ?").bind(clean).first();
 }
 
 function getCookie(request, name) {
@@ -538,7 +618,7 @@ function normalizeText(value) {
     .trim();
 }
 
-function ruleMatches(text, rule) {
+function ruleMatches(text, rule, timeZone = "Asia/Tehran") {
   let keywords = [];
   try {
     keywords = JSON.parse(rule.keywords || "[]");
@@ -546,6 +626,25 @@ function ruleMatches(text, rule) {
     return false;
   }
   if (!Array.isArray(keywords)) return false;
+  // Optional active window: a rule can be limited to part of the day.
+  if (rule.window_from || rule.window_to) {
+    const { minutes } = localTimeParts(timeZone, Date.now());
+    const from = clockToMinutes(rule.window_from || "00:00");
+    const to = clockToMinutes(rule.window_to || "23:59") + 1;
+    const inside = from <= to ? minutes >= from && minutes < to : minutes >= from || minutes < to;
+    if (!inside) return false;
+  }
+  if (rule.match_type === "regex") {
+    return keywords.some((keyword) => {
+      const pattern = String(keyword || "").trim();
+      if (!pattern) return false;
+      try {
+        return new RegExp(pattern, "iu").test(String(text || ""));
+      } catch {
+        return false;
+      }
+    });
+  }
   const haystack = normalizeText(text);
   return keywords.some((keyword) => {
     const needle = normalizeText(keyword);
@@ -816,9 +915,11 @@ async function autoRespond(
 ) {
   const now = Date.now();
   const rules = await env.DB.prepare(
-    "SELECT id, keywords, match_type, reply FROM rules WHERE enabled = 1 ORDER BY priority ASC, id ASC"
+    "SELECT id, keywords, match_type, reply, window_from, window_to FROM rules WHERE enabled = 1 ORDER BY priority ASC, id ASC"
   ).all();
-  const hit = (rules.results || []).find((rule) => ruleMatches(text, rule));
+  const hit = (rules.results || []).find((rule) =>
+    ruleMatches(text, rule, settings.timezone || "Asia/Tehran")
+  );
   const send = (body, direction, ruleId = null) =>
     sendAndStore(env, chatId, body, direction, ruleId, { businessConnectionId, botId, token });
 
@@ -1377,6 +1478,10 @@ function sanitizeRule(input, existing = {}) {
   const reply = String(input.reply ?? existing.reply ?? "").trim().slice(0, 2000);
   if (!reply) throw new ApiError(400, "متن پاسخ را وارد کنید.");
 
+  const matchType = ["contains", "exact", "starts", "regex"].includes(input.match_type)
+    ? input.match_type
+    : existing.match_type || "contains";
+
   let keywords = input.keywords ?? existing.keywords ?? [];
   if (typeof keywords === "string") {
     const raw = keywords.trim();
@@ -1387,16 +1492,24 @@ function sanitizeRule(input, existing = {}) {
         keywords = raw.split(/[,\n،]/);
       }
     } else {
-      keywords = raw.split(/[,\n،]/);
+      // A regular expression may legitimately contain commas, so regex rules
+      // take one pattern per line instead of the comma-separated list.
+      keywords = matchType === "regex" ? raw.split(/\n/) : raw.split(/[,\n،]/);
     }
   }
   if (!Array.isArray(keywords)) throw new ApiError(400, "کلیدواژه‌ها نامعتبر است.");
   keywords = keywords.map((item) => String(item).trim()).filter(Boolean).slice(0, 30);
   if (!keywords.length) throw new ApiError(400, "حداقل یک کلیدواژه لازم است.");
-
-  const matchType = ["contains", "exact", "starts"].includes(input.match_type)
-    ? input.match_type
-    : existing.match_type || "contains";
+  if (matchType === "regex") {
+    for (const pattern of keywords) {
+      if (pattern.length > 200) throw new ApiError(400, "الگوی regex طولانی است (حداکثر ۲۰۰ نویسه).");
+      try {
+        new RegExp(pattern, "iu");
+      } catch (error) {
+        throw new ApiError(400, `الگوی regex نامعتبر است: ${pattern}`);
+      }
+    }
+  }
 
   const priority = Math.min(
     1000,
@@ -1405,6 +1518,20 @@ function sanitizeRule(input, existing = {}) {
   const enabled =
     input.enabled === undefined ? Number(existing.enabled ?? 1) : input.enabled ? 1 : 0;
 
+  const clock = (value, fallback) => {
+    const raw = String(value ?? fallback ?? "").trim();
+    if (!raw) return "";
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(raw)) {
+      throw new ApiError(400, "ساعت پنجرهٔ فعال باید به شکل HH:MM باشد.");
+    }
+    return raw;
+  };
+  const windowFrom = clock(input.window_from, existing.window_from);
+  const windowTo = clock(input.window_to, existing.window_to);
+  if (Boolean(windowFrom) !== Boolean(windowTo)) {
+    throw new ApiError(400, "برای پنجرهٔ فعال، هم ساعت شروع و هم پایان لازم است.");
+  }
+
   return {
     name,
     reply,
@@ -1412,6 +1539,8 @@ function sanitizeRule(input, existing = {}) {
     match_type: matchType,
     priority,
     enabled,
+    window_from: windowFrom,
+    window_to: windowTo,
   };
 }
 
@@ -1421,6 +1550,10 @@ function sanitizeRule(input, existing = {}) {
 
 async function isAuthed(request, env) {
   return verifySession(env, getCookie(request, SESSION_COOKIE));
+}
+
+function isWriteAllowed(session) {
+  return Boolean(session) && session.role !== "viewer";
 }
 
 async function handleLogin(request, env, url) {
@@ -1455,15 +1588,31 @@ async function handleLogin(request, env, url) {
     throw new ApiError(400, "رمز عبور را وارد کنید.");
   }
 
-  if (!safeEqual(body.password, expected)) {
-    await logAudit(env, "auth.failed", `ip=${ip}`, ip);
-    return json({ error: "invalid_password", message: "رمز عبور اشتباه است." }, 401);
+  const username = String(body.username || "admin").trim().toLowerCase().slice(0, 40) || "admin";
+  let sessionUser = "admin";
+  let role = "admin";
+  if (username === "admin") {
+    if (!safeEqual(body.password, expected)) {
+      await logAudit(env, "auth.failed", `user=admin ip=${ip}`, ip);
+      return json({ error: "invalid_password", message: "رمز عبور اشتباه است." }, 401);
+    }
+  } else {
+    const account = await getUser(env, username);
+    if (!account || !(await verifyPassword(body.password, account.pass_hash))) {
+      await logAudit(env, "auth.failed", `user=${username} ip=${ip}`, ip);
+      return json({ error: "invalid_credentials", message: "نام کاربری یا رمز عبور اشتباه است." }, 401);
+    }
+    sessionUser = account.username;
+    role = USER_ROLES.includes(account.role) ? account.role : "operator";
+    await env.DB.prepare("UPDATE users SET last_login = ? WHERE id = ?")
+      .bind(Date.now(), account.id)
+      .run();
   }
 
   const settings = await getSettings(env);
-  const token = await createSession(env, settings.session_epoch);
+  const token = await createSession(env, settings.session_epoch, { user: sessionUser, role });
   const secure = url.protocol === "https:" ? "; Secure" : "";
-  await logAudit(env, "auth.login", "ورود موفق به پنل", ip);
+  await logAudit(env, "auth.login", `${sessionUser} · ${role}`, ip);
   return json(
     {
       ok: true,
@@ -1479,7 +1628,12 @@ async function handleLogin(request, env, url) {
 }
 
 async function handleSession(request, env) {
-  return json({ authenticated: await isAuthed(request, env) });
+  const session = await isAuthed(request, env);
+  return json({
+    authenticated: Boolean(session),
+    user: session?.user || "",
+    role: session?.role || "",
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -1701,10 +1855,20 @@ async function adminCreateRule(request, env) {
   const body = await readJson(request);
   const rule = sanitizeRule(body || {});
   const result = await env.DB.prepare(
-    `INSERT INTO rules(name, keywords, match_type, reply, enabled, priority, hits, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, 0, ?)`
+    `INSERT INTO rules(name, keywords, match_type, reply, enabled, priority, window_from, window_to, hits, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`
   )
-    .bind(rule.name, rule.keywords, rule.match_type, rule.reply, rule.enabled, rule.priority, Date.now())
+    .bind(
+      rule.name,
+      rule.keywords,
+      rule.match_type,
+      rule.reply,
+      rule.enabled,
+      rule.priority,
+      rule.window_from,
+      rule.window_to,
+      Date.now()
+    )
     .run();
   await logAudit(env, "rule.create", rule.name, clientIp(request));
   return { ok: true, id: result.meta?.last_row_id };
@@ -1716,10 +1880,21 @@ async function adminUpdateRule(request, env, id) {
   const body = await readJson(request);
   const rule = sanitizeRule(body || {}, existing);
   await env.DB.prepare(
-    `UPDATE rules SET name = ?, keywords = ?, match_type = ?, reply = ?, enabled = ?, priority = ?
+    `UPDATE rules SET name = ?, keywords = ?, match_type = ?, reply = ?, enabled = ?, priority = ?,
+       window_from = ?, window_to = ?
      WHERE id = ?`
   )
-    .bind(rule.name, rule.keywords, rule.match_type, rule.reply, rule.enabled, rule.priority, id)
+    .bind(
+      rule.name,
+      rule.keywords,
+      rule.match_type,
+      rule.reply,
+      rule.enabled,
+      rule.priority,
+      rule.window_from,
+      rule.window_to,
+      id
+    )
     .run();
   await logAudit(env, "rule.update", rule.name, clientIp(request));
   return { ok: true };
@@ -1843,12 +2018,34 @@ async function adminBlock(request, env, chatId) {
   return { ok: true, blocked: !!blocked };
 }
 
-async function adminContacts(env) {
-  const { results } = await env.DB.prepare(
-    "SELECT * FROM contacts ORDER BY last_seen DESC LIMIT 500"
-  ).all();
-  return {
-    contacts: (results || []).map((row) => ({
+function parseTags(value) {
+  const list = Array.isArray(value) ? value : String(value || "").split(/[,\n،]/);
+  const cleaned = list
+    .map((tag) => String(tag).trim().replace(/^#/, "").replace(/[,\n]/g, "").slice(0, 24))
+    .filter(Boolean);
+  return [...new Set(cleaned)].slice(0, 8);
+}
+
+function tagsOf(value) {
+  return String(value || "")
+    .split(",")
+    .map((tag) => tag.trim())
+    .filter(Boolean);
+}
+
+async function adminContacts(env, url) {
+  const tag = String(url?.searchParams.get("tag") || "").trim().slice(0, 24);
+  const statement = tag
+    ? env.DB.prepare(
+        "SELECT * FROM contacts WHERE (',' || tags || ',') LIKE ? ORDER BY last_seen DESC LIMIT 500"
+      ).bind(`%,${tag},%`)
+    : env.DB.prepare("SELECT * FROM contacts ORDER BY last_seen DESC LIMIT 500");
+  const { results } = await statement.all();
+  const allTags = new Set();
+  const contacts = (results || []).map((row) => {
+    const tags = tagsOf(row.tags);
+    tags.forEach((item) => allTags.add(item));
+    return {
       chatId: row.chat_id,
       username: row.username,
       name: [row.first_name, row.last_name].filter(Boolean).join(" ") || `کاربر ${row.chat_id}`,
@@ -1857,24 +2054,60 @@ async function adminContacts(env) {
       blocked: !!row.blocked,
       firstSeen: row.first_seen,
       lastSeen: row.last_seen,
-    })),
-  };
+      tags,
+      note: row.note || "",
+    };
+  });
+  return { contacts, tags: [...allTags].sort() };
 }
 
-async function adminBroadcast(request, env) {
+async function adminContactMeta(request, env, chatId) {
   const body = await readJson(request);
-  if (body?.confirm !== true) throw new ApiError(400, "ارسال گروهی نیاز به تأیید دارد.");
-  const text = String(body?.text || "").trim().slice(0, 4000);
-  if (!text) throw new ApiError(400, "متن پیام خالی است.");
+  const existing = await env.DB.prepare("SELECT tags FROM contacts WHERE chat_id = ?")
+    .bind(chatId)
+    .first();
+  if (!existing) throw new ApiError(404, "مخاطب پیدا نشد.");
+  const tags = parseTags(body?.tags);
+  const note = String(body?.note ?? "").trim().slice(0, 500);
+  await env.DB.prepare("UPDATE contacts SET tags = ?, note = ? WHERE chat_id = ?")
+    .bind(tags.join(","), note, chatId)
+    .run();
+  await logAudit(env, "contact.meta", `chat=${chatId} tags=${tags.join("|")}`, clientIp(request));
+  return { ok: true, tags, note };
+}
 
-  const { results } = await env.DB.prepare(
-    "SELECT chat_id, business_connection_id FROM contacts WHERE blocked = 0 AND msg_count > 0 ORDER BY last_seen DESC LIMIT 100"
-  ).all();
+async function runBroadcast(env, { text, tag = "" }) {
+  const cleanTag = String(tag || "").trim().slice(0, 24);
+  const statement = cleanTag
+    ? env.DB.prepare(
+        `SELECT chat_id, business_connection_id, bot_id FROM contacts
+         WHERE blocked = 0 AND msg_count > 0 AND (',' || tags || ',') LIKE ?
+         ORDER BY last_seen DESC LIMIT 100`
+      ).bind(`%,${cleanTag},%`)
+    : env.DB.prepare(
+        `SELECT chat_id, business_connection_id, bot_id FROM contacts
+         WHERE blocked = 0 AND msg_count > 0 ORDER BY last_seen DESC LIMIT 100`
+      );
+  const { results } = await statement.all();
   const contacts = results || [];
+  if (!contacts.length) {
+    throw new ApiError(
+      400,
+      cleanTag
+        ? `مخاطب فعالی با برچسب «${cleanTag}» پیدا نشد.`
+        : "مخاطب فعالی برای ارسال پیدا نشد."
+    );
+  }
   const connections = new Map();
+  const tokens = new Map();
   const connectionFor = async (id) => {
     if (!connections.has(id)) connections.set(id, await getBusinessConnectionRow(env, id));
     return connections.get(id);
+  };
+  const tokenFor = async (botId) => {
+    const key = String(botId || "main");
+    if (!tokens.has(key)) tokens.set(key, await botToken(env, key));
+    return tokens.get(key);
   };
   let sent = 0;
   let failed = 0;
@@ -1888,26 +2121,242 @@ async function adminBroadcast(request, env) {
         continue;
       }
     }
+    const botId = String(contact.bot_id || "main");
     const result = await sendAndStore(env, contact.chat_id, text, "out", null, {
       businessConnectionId,
+      botId,
+      token: botId === "main" ? null : await tokenFor(botId),
     });
     if (result.ok) sent += 1;
     else failed += 1;
   }
+  return { total: contacts.length, sent, failed, skipped, tag: cleanTag };
+}
+
+async function adminBroadcast(request, env) {
+  const body = await readJson(request);
+  if (body?.confirm !== true) throw new ApiError(400, "ارسال گروهی نیاز به تأیید دارد.");
+  const text = String(body?.text || "").trim().slice(0, 4000);
+  if (!text) throw new ApiError(400, "متن پیام خالی است.");
+  const tag = parseTags(body?.tag).join(",");
+  const dueAt = Number(body?.dueAt || 0);
+
+  if (dueAt > Date.now() + 60_000) {
+    const now = Date.now();
+    const result = await env.DB.prepare(
+      `INSERT INTO broadcasts(text, tag, due_at, status, created_at, updated_at)
+       VALUES (?, ?, ?, 'pending', ?, ?)`
+    )
+      .bind(text, tag, dueAt, now, now)
+      .run();
+    await logAudit(
+      env,
+      "broadcast.schedule",
+      `id=${result.meta?.last_row_id || ""} due=${new Date(dueAt).toISOString()} tag=${tag}`,
+      clientIp(request)
+    );
+    return { ok: true, scheduled: true, id: result.meta?.last_row_id, dueAt };
+  }
+
+  const outcome = await runBroadcast(env, { text, tag });
   await logAudit(
     env,
     "broadcast",
-    `sent=${sent} failed=${failed} skipped=${skipped}`,
+    `sent=${outcome.sent} failed=${outcome.failed} skipped=${outcome.skipped} tag=${tag}`,
     clientIp(request)
   );
-  return { ok: true, total: contacts.length, sent, failed, skipped };
+  return { ok: true, scheduled: false, ...outcome };
 }
 
-async function adminAudit(env) {
+async function adminBroadcasts(env) {
   const { results } = await env.DB.prepare(
-    "SELECT id, action, detail, ip, created_at FROM audit ORDER BY id DESC LIMIT 80"
+    "SELECT * FROM broadcasts ORDER BY id DESC LIMIT 40"
   ).all();
-  return { events: results || [] };
+  return { broadcasts: results || [] };
+}
+
+async function adminCancelBroadcast(request, env, id) {
+  const row = await env.DB.prepare("SELECT * FROM broadcasts WHERE id = ?").bind(id).first();
+  if (!row) throw new ApiError(404, "ارسال زمان‌بندی‌شده پیدا نشد.");
+  if (row.status !== "pending") throw new ApiError(409, "این ارسال دیگر در انتظار نیست.");
+  await env.DB.prepare("UPDATE broadcasts SET status = 'canceled', updated_at = ? WHERE id = ?")
+    .bind(Date.now(), id)
+    .run();
+  await logAudit(env, "broadcast.cancel", `id=${id}`, clientIp(request));
+  return { ok: true };
+}
+
+async function processPendingBroadcasts(env) {
+  const now = Date.now();
+  const { results } = await env.DB.prepare(
+    "SELECT * FROM broadcasts WHERE status = 'pending' AND due_at <= ? ORDER BY due_at ASC LIMIT 5"
+  )
+    .bind(now)
+    .all();
+  for (const job of results || []) {
+    // Claim the row first so a second cron run never sends it twice.
+    const claim = await env.DB.prepare(
+      "UPDATE broadcasts SET status = 'sending', updated_at = ? WHERE id = ? AND status = 'pending'"
+    )
+      .bind(now, job.id)
+      .run();
+    if (!claim.meta?.changes) continue;
+    try {
+      const outcome = await runBroadcast(env, { text: job.text, tag: job.tag });
+      await env.DB.prepare(
+        "UPDATE broadcasts SET status = 'sent', sent = ?, failed = ?, skipped = ?, updated_at = ? WHERE id = ?"
+      )
+        .bind(outcome.sent, outcome.failed, outcome.skipped, Date.now(), job.id)
+        .run();
+      await logAudit(
+        env,
+        "broadcast.sent",
+        `id=${job.id} sent=${outcome.sent} failed=${outcome.failed} skipped=${outcome.skipped}`,
+        "cron"
+      );
+    } catch (error) {
+      await env.DB.prepare(
+        "UPDATE broadcasts SET status = 'failed', updated_at = ? WHERE id = ?"
+      )
+        .bind(Date.now(), job.id)
+        .run();
+      await logAudit(env, "broadcast.failed", `id=${job.id} ${error?.message || error}`, "cron");
+    }
+  }
+}
+
+async function adminTemplates(env) {
+  const { results } = await env.DB.prepare(
+    "SELECT id, title, body, uses, created_at FROM templates ORDER BY uses DESC, id ASC LIMIT 100"
+  ).all();
+  return { templates: results || [] };
+}
+
+function sanitizeTemplate(input, existing = {}) {
+  const title = String(input.title ?? existing.title ?? "").trim().slice(0, 60);
+  const body = String(input.body ?? existing.body ?? "").trim().slice(0, 2000);
+  if (!title) throw new ApiError(400, "عنوان قالب را وارد کنید.");
+  if (!body) throw new ApiError(400, "متن قالب را وارد کنید.");
+  return { title, body };
+}
+
+async function adminCreateTemplate(request, env) {
+  const template = sanitizeTemplate((await readJson(request)) || {});
+  const result = await env.DB.prepare(
+    "INSERT INTO templates(title, body, uses, created_at) VALUES (?, ?, 0, ?)"
+  )
+    .bind(template.title, template.body, Date.now())
+    .run();
+  await logAudit(env, "template.create", template.title, clientIp(request));
+  return { ok: true, id: result.meta?.last_row_id };
+}
+
+async function adminUpdateTemplate(request, env, id) {
+  const existing = await env.DB.prepare("SELECT * FROM templates WHERE id = ?").bind(id).first();
+  if (!existing) throw new ApiError(404, "قالب پیدا نشد.");
+  const template = sanitizeTemplate((await readJson(request)) || {}, existing);
+  await env.DB.prepare("UPDATE templates SET title = ?, body = ? WHERE id = ?")
+    .bind(template.title, template.body, id)
+    .run();
+  await logAudit(env, "template.update", template.title, clientIp(request));
+  return { ok: true };
+}
+
+async function adminDeleteTemplate(request, env, id) {
+  const existing = await env.DB.prepare("SELECT title FROM templates WHERE id = ?").bind(id).first();
+  await env.DB.prepare("DELETE FROM templates WHERE id = ?").bind(id).run();
+  await logAudit(env, "template.delete", existing?.title || `#${id}`, clientIp(request));
+  return { ok: true };
+}
+
+async function adminUsers(env) {
+  const { results } = await env.DB.prepare(
+    "SELECT id, username, name, role, created_at, last_login FROM users ORDER BY id ASC"
+  ).all();
+  return { users: results || [], roles: USER_ROLES };
+}
+
+async function adminSaveUser(request, env) {
+  const body = await readJson(request);
+  const username = String(body?.username || "")
+    .trim()
+    .toLowerCase()
+    .slice(0, 40);
+  if (!/^[a-z0-9_.-]{2,40}$/.test(username)) {
+    throw new ApiError(400, "نام کاربری باید انگلیسی/عدد و حداقل ۲ نویسه باشد.");
+  }
+  if (username === "admin") {
+    throw new ApiError(400, "حساب admin به رمز محیط وصل است و از اینجا تغییر نمی‌کند.");
+  }
+  const name = String(body?.name || "").trim().slice(0, 60);
+  const role = USER_ROLES.includes(body?.role) ? body.role : "operator";
+  const password = String(body?.password || "");
+  const existing = await getUser(env, username);
+
+  if (existing) {
+    const updates = [name || existing.name, role, existing.id];
+    let sql = "UPDATE users SET name = ?, role = ? WHERE id = ?";
+    if (password) {
+      if (password.length < 6) throw new ApiError(400, "رمز جدید باید حداقل ۶ نویسه باشد.");
+      sql = "UPDATE users SET name = ?, role = ?, pass_hash = ? WHERE id = ?";
+      updates.splice(2, 0, await hashPassword(password));
+    }
+    await env.DB.prepare(sql).bind(...updates).run();
+    await logAudit(env, "user.update", `${username} · ${role}`, clientIp(request));
+    return { ok: true, created: false };
+  }
+
+  if (password.length < 6) throw new ApiError(400, "رمز عبور باید حداقل ۶ نویسه باشد.");
+  await env.DB.prepare(
+    "INSERT INTO users(username, name, role, pass_hash, created_at, last_login) VALUES (?, ?, ?, ?, ?, 0)"
+  )
+    .bind(username, name || username, role, await hashPassword(password), Date.now())
+    .run();
+  await logAudit(env, "user.create", `${username} · ${role}`, clientIp(request));
+  return { ok: true, created: true };
+}
+
+async function adminDeleteUser(request, env, username, session) {
+  const clean = String(username || "").trim().toLowerCase();
+  if (clean === "admin" || clean === session?.user) {
+    throw new ApiError(400, "حساب خودتان یا حساب اصلی admin قابل حذف نیست.");
+  }
+  const row = await getUser(env, clean);
+  if (!row) throw new ApiError(404, "کاربر پیدا نشد.");
+  await env.DB.prepare("DELETE FROM users WHERE id = ?").bind(row.id).run();
+  await logAudit(env, "user.delete", clean, clientIp(request));
+  return { ok: true };
+}
+
+async function adminAudit(env, url) {
+  const query = String(url?.searchParams.get("q") || "").trim().slice(0, 60);
+  const action = String(url?.searchParams.get("action") || "").trim().slice(0, 60);
+  const before = Number(url?.searchParams.get("before") || 0);
+  const limit = Math.min(200, Math.max(20, Number(url?.searchParams.get("limit") || 100) || 100));
+  const where = [];
+  const binds = [];
+  if (query) {
+    where.push("(action LIKE ? OR detail LIKE ? OR ip LIKE ?)");
+    binds.push(`%${query}%`, `%${query}%`, `%${query}%`);
+  }
+  if (action) {
+    where.push("action = ?");
+    binds.push(action);
+  }
+  if (before > 0) {
+    where.push("id < ?");
+    binds.push(before);
+  }
+  const sql = `SELECT id, action, detail, ip, created_at FROM audit ${
+    where.length ? `WHERE ${where.join(" AND ")}` : ""
+  } ORDER BY id DESC LIMIT ${limit}`;
+  const { results } = await env.DB.prepare(sql).bind(...binds).all();
+  const events = results || [];
+  return {
+    events,
+    hasMore: events.length === limit,
+    nextBefore: events.length ? events[events.length - 1].id : 0,
+  };
 }
 
 // Downloads every conversation so the history survives leaving this deployment.
@@ -2250,9 +2699,10 @@ async function botRemove(request, env, id) {
   return { ok: true, ...(await botList(env)) };
 }
 
-async function handleAdminApi(request, env, url) {
+async function handleAdminApi(request, env, url, session = null) {
   const method = request.method.toUpperCase();
   const path = url.pathname;
+  const isAdmin = session?.role === "admin";
   let match;
 
   if (path === "/api/admin/overview" && method === "GET") return json(await adminOverview(env));
@@ -2279,9 +2729,34 @@ async function handleAdminApi(request, env, url) {
   if ((match = path.match(/^\/api\/admin\/contacts\/(-?\d+)\/block$/)) && method === "POST") {
     return json(await adminBlock(request, env, Number(match[1])));
   }
-  if (path === "/api/admin/contacts" && method === "GET") return json(await adminContacts(env));
+  if ((match = path.match(/^\/api\/admin\/contacts\/(-?\d+)\/meta$/)) && method === "POST") {
+    return json(await adminContactMeta(request, env, Number(match[1])));
+  }
+  if (path === "/api/admin/contacts" && method === "GET") return json(await adminContacts(env, url));
   if (path === "/api/admin/broadcast" && method === "POST") return json(await adminBroadcast(request, env));
-  if (path === "/api/admin/audit" && method === "GET") return json(await adminAudit(env));
+  if (path === "/api/admin/broadcasts" && method === "GET") return json(await adminBroadcasts(env));
+  if ((match = path.match(/^\/api\/admin\/broadcasts\/(\d+)\/cancel$/)) && method === "POST") {
+    return json(await adminCancelBroadcast(request, env, Number(match[1])));
+  }
+  if (path === "/api/admin/templates" && method === "GET") return json(await adminTemplates(env));
+  if (path === "/api/admin/templates" && method === "POST") {
+    return json(await adminCreateTemplate(request, env));
+  }
+  if ((match = path.match(/^\/api\/admin\/templates\/(\d+)$/))) {
+    const id = Number(match[1]);
+    if (method === "PUT") return json(await adminUpdateTemplate(request, env, id));
+    if (method === "DELETE") return json(await adminDeleteTemplate(request, env, id));
+  }
+  if (path === "/api/admin/users") {
+    if (!isAdmin) throw new ApiError(403, "مدیریت کاربران فقط برای نقش مدیر مجاز است.");
+    if (method === "GET") return json(await adminUsers(env));
+    if (method === "POST") return json(await adminSaveUser(request, env));
+  }
+  if ((match = path.match(/^\/api\/admin\/users\/([A-Za-z0-9_.-]{2,40})$/))) {
+    if (!isAdmin) throw new ApiError(403, "مدیریت کاربران فقط برای نقش مدیر مجاز است.");
+    if (method === "DELETE") return json(await adminDeleteUser(request, env, match[1], session));
+  }
+  if (path === "/api/admin/audit" && method === "GET") return json(await adminAudit(env, url));
   if (path === "/api/admin/export" && method === "GET") return adminExport(request, env, url);
   if (path === "/api/admin/bot/connect" && method === "POST") return adminBotConnect(request, env);
   if (path === "/api/admin/bot/profile" && method === "POST") return adminBotProfile(request, env);
@@ -2389,7 +2864,8 @@ async function handleApi(request, env, url) {
   if (webhookMatch && method === "POST") return handleWebhook(request, env, webhookMatch[1]);
 
   if (path.startsWith("/api/admin/")) {
-    if (!(await isAuthed(request, env))) {
+    const session = await isAuthed(request, env);
+    if (!session) {
       return json({ error: "unauthorized", message: "ابتدا وارد شوید." }, 401);
     }
     if (method !== "GET" && method !== "HEAD") {
@@ -2397,8 +2873,14 @@ async function handleApi(request, env, url) {
       if (origin && origin !== url.origin) {
         return json({ error: "forbidden_origin" }, 403);
       }
+      if (!isWriteAllowed(session)) {
+        return json(
+          { error: "read_only", message: "این حساب فقط اجازهٔ مشاهده دارد؛ برای تغییر با مدیر تماس بگیرید." },
+          403
+        );
+      }
     }
-    return handleAdminApi(request, env, url);
+    return handleAdminApi(request, env, url, session);
   }
 
   return json({ error: "not_found" }, 404);
@@ -2450,6 +2932,7 @@ export default {
   async scheduled(event, env) {
     try {
       await ensureSchema(env);
+      await processPendingBroadcasts(env);
       await refreshBusinessConnections(env, { notify: true });
       await saveSettings(env, { business_checked_at: String(Date.now()) });
     } catch (error) {

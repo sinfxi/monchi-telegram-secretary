@@ -14,6 +14,8 @@ const VIEW_TITLES = {
   rules: ["خودکارسازی", "قواعد پاسخ کلیدی"],
   inbox: ["گفتگوها", "پیام‌های مخاطبین"],
   contacts: ["مخاطبین", "افرادی که با ربات صحبت کرده‌اند"],
+  events: ["رویدادها", "تاریخچهٔ کامل عملیات و خطاها"],
+  users: ["کاربران", "حساب‌ها، نقش‌ها و دسترسی پنل"],
   bot: ["ربات و اتصال", "وبهوک، پروفایل و ارسال گروهی"],
   bots: ["ساخت ربات", "توکن بدهید، ربات آنلاین می‌شود"],
 };
@@ -36,7 +38,20 @@ const AUDIT_LABELS = {
   "business.disabled": "قطع اتصال Business",
   "business.no_reply": "پیام بدون اجازه پاسخ",
   "business.update": "به‌روزرسانی پیام Business",
+  "contact.meta": "برچسب و یادداشت مخاطب",
+  "template.create": "ساخت قالب پاسخ",
+  "template.update": "ویرایش قالب پاسخ",
+  "template.delete": "حذف قالب پاسخ",
+  "broadcast.schedule": "زمان‌بندی ارسال گروهی",
+  "broadcast.cancel": "لغو ارسال زمان‌بندی‌شده",
+  "broadcast.sent": "ارسال زمان‌بندی‌شده انجام شد",
+  "broadcast.failed": "ارسال زمان‌بندی‌شده شکست خورد",
+  "user.create": "ساخت کاربر پنل",
+  "user.update": "ویرایش کاربر پنل",
+  "user.delete": "حذف کاربر پنل",
+  "auth.logout": "خروج از پنل",
 };
+const ROLE_LABELS = { admin: "مدیر", operator: "اپراتور", viewer: "فقط‌خواندنی" };
 
 const state = {
   loggedIn: false,
@@ -53,6 +68,15 @@ const state = {
   bots: null,
   convQuery: "",
   refreshing: false,
+  templates: [],
+  broadcasts: [],
+  users: [],
+  role: "",
+  user: "",
+  eventQuery: "",
+  eventAction: "",
+  eventBefore: 0,
+  events: [],
 };
 
 function esc(value) {
@@ -197,8 +221,17 @@ function showLogin() {
   $("#boot").classList.add("hidden");
   $("#panelView").classList.add("hidden");
   $("#loginView").classList.remove("hidden");
+  document.title = "ورود · منشی";
   $("#loginError").textContent = "";
   setTimeout(() => $("#loginPassword")?.focus(), 60);
+}
+
+function applyRole() {
+  const viewer = state.role === "viewer";
+  const admin = state.role === "admin";
+  $("#roleBanner")?.classList.toggle("hidden", !viewer);
+  $("#navUsers")?.classList.toggle("hidden", !admin);
+  $$("[data-page='users']").forEach((page) => page.classList.toggle("hidden", !admin));
 }
 
 async function startPanel() {
@@ -206,7 +239,8 @@ async function startPanel() {
   $("#loginView").classList.add("hidden");
   $("#boot").classList.add("hidden");
   $("#panelView").classList.remove("hidden");
-  await Promise.all([loadOverview(), loadSettings(), loadRules()]);
+  applyRole();
+  await Promise.all([loadOverview(), loadSettings(), loadRules(), loadTemplates()]);
   switchView("dashboard");
 }
 
@@ -220,6 +254,8 @@ async function init() {
   try {
     const session = await api("/api/auth/session");
     if (!session.authenticated) throw new Error("unauthorized");
+    state.role = session.role || "admin";
+    state.user = session.user || "admin";
     await startPanel();
   } catch {
     showLogin();
@@ -230,11 +266,15 @@ $("#loginForm").addEventListener("submit", async (event) => {
   event.preventDefault();
   const button = $("#loginBtn");
   const password = $("#loginPassword").value;
+  const username = $("#loginUsername").value.trim();
   $("#loginError").textContent = "";
   button.disabled = true;
   button.textContent = "در حال بررسی…";
   try {
-    await api("/api/auth/login", { method: "POST", body: { password } });
+    await api("/api/auth/login", { method: "POST", body: { username, password } });
+    const session = await api("/api/auth/session");
+    state.role = session.role || "admin";
+    state.user = session.user || "admin";
     $("#loginPassword").value = "";
     await startPanel();
   } catch (error) {
@@ -286,6 +326,10 @@ async function switchView(view) {
       if (state.activeContact) await loadMessages(state.activeContact.chatId, true);
     } else if (view === "contacts") {
       await loadContacts();
+    } else if (view === "events") {
+      await loadEvents();
+    } else if (view === "users") {
+      await loadUsers();
     } else if (view === "bot") {
       await loadBotPage();
     } else if (view === "bots") {
@@ -659,7 +703,11 @@ function renderRules() {
   body.innerHTML = state.rules
     .map((rule) => {
       const keywords = parseJson(rule.keywords, []);
-      const typeLabel = { contains: "شامل", exact: "دقیق", starts: "شروع با" }[rule.match_type] || "شامل";
+      const baseLabel =
+        { contains: "شامل", exact: "دقیق", starts: "شروع با", regex: "regex" }[rule.match_type] ||
+        "شامل";
+      const windowLabel = rule.window_from ? ` · ${rule.window_from}–${rule.window_to}` : "";
+      const typeLabel = `<span>${baseLabel}</span>${windowLabel ? `<div class="cell-sub">${esc(windowLabel.replace(" · ", ""))}</div>` : ""}`;
       return `<tr>
         <td><div class="cell-title">${esc(rule.name)}</div><div class="cell-sub">${esc(rule.reply)}</div></td>
         <td>${(Array.isArray(keywords) ? keywords : []).map((keyword) => `<span class="kw">${esc(keyword)}</span>`).join("")}</td>
@@ -694,6 +742,8 @@ function openRuleModal(rule = null) {
   $("#ruleName").value = rule?.name || "";
   $("#ruleKeywords").value = rule ? parseJson(rule.keywords, []).join("، ") : "";
   $("#ruleMatch").value = rule?.match_type || "contains";
+  $("#ruleWindowFrom").value = rule?.window_from || "";
+  $("#ruleWindowTo").value = rule?.window_to || "";
   $("#rulePriority").value = rule?.priority ?? 100;
   $("#ruleReply").value = rule?.reply || "";
   $("#ruleEnabled").checked = rule ? Number(rule.enabled) === 1 : true;
@@ -721,6 +771,8 @@ $("#ruleForm").addEventListener("submit", async (event) => {
     priority: Number($("#rulePriority").value) || 100,
     reply: $("#ruleReply").value.trim(),
     enabled: $("#ruleEnabled").checked,
+    window_from: $("#ruleWindowFrom").value,
+    window_to: $("#ruleWindowTo").value,
   };
   const submit = $("#ruleForm button[type='submit']");
   submit.disabled = true;
@@ -984,8 +1036,10 @@ function renderContacts() {
       (contact) => `<tr>
         <td>
           <div class="cell-title"><span class="avatar">${initials(contact.name)}</span>${esc(contact.name)}${contact.blocked ? ' <span class="contact-pill danger">مسدود</span>' : ""}</div>
+          ${contact.note ? `<div class="cell-sub">${esc(contact.note)}</div>` : ""}
         </td>
         <td style="direction:ltr;text-align:right">${contact.chatId}</td>
+        <td>${(contact.tags || []).map((tag) => `<span class="tag">${esc(tag)}</span>`).join("") || "—"}</td>
         <td>${formatNumber(contact.msgCount)}${contact.unread ? ` <span class="kw">${formatNumber(contact.unread)} جدید</span>` : ""}</td>
         <td>${relativeTime(contact.lastSeen)}</td>
         <td>${contact.blocked ? "مسدود" : "فعال"}</td>
@@ -993,6 +1047,9 @@ function renderContacts() {
           <div class="row-actions">
             <button class="icon-btn" type="button" data-action="open-chat" data-chat="${contact.chatId}" title="گفتگو" aria-label="گفتگو">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.5 8.5 0 0 1-12.3 7.6L3 21l1.9-5.7A8.5 8.5 0 1 1 21 11.5Z" /></svg>
+            </button>
+            <button class="icon-btn" type="button" data-action="edit-contact" data-chat="${contact.chatId}" title="برچسب و یادداشت" aria-label="برچسب و یادداشت">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20.6 13.4 12 22l-9-1 1-9 8.6-8.6a2 2 0 0 1 2.8 0l5.2 5.2a2 2 0 0 1 0 2.8Z" /><path d="m15 5 4 4" /></svg>
             </button>
             <button class="icon-btn" type="button" data-action="block-contact" data-chat="${contact.chatId}" data-blocked="${contact.blocked}" title="${contact.blocked ? "رفع مسدودی" : "مسدودسازی"}" aria-label="${contact.blocked ? "رفع مسدودی" : "مسدودسازی"}">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9" /><path d="m5.6 5.6 12.8 12.8" /></svg>
@@ -1005,12 +1062,66 @@ function renderContacts() {
 }
 
 async function loadContacts() {
-  const data = await api("/api/admin/contacts");
+  const filter = $("#contactTagFilter");
+  const tag = filter?.value || "";
+  const data = await api(`/api/admin/contacts${tag ? `?tag=${encodeURIComponent(tag)}` : ""}`);
   state.contacts = data.contacts;
+  if (filter) {
+    filter.innerHTML =
+      `<option value="">همهٔ برچسب‌ها</option>` +
+      (data.tags || [])
+        .map((item) => `<option value="${esc(item)}"${item === tag ? " selected" : ""}>${esc(item)}</option>`)
+        .join("");
+  }
   renderContacts();
+  if (state.view === "bot") refreshTagTargets(data.tags || []);
 }
 
 $("#contactSearch").addEventListener("input", renderContacts);
+$("#contactTagFilter")?.addEventListener("change", () => loadContacts().catch((error) => toast(error.message, "error")));
+
+function openContactModal(chatId) {
+  const contact = state.contacts.find((item) => Number(item.chatId) === Number(chatId));
+  if (!contact) return;
+  $("#contactChatId").value = contact.chatId;
+  $("#contactTags").value = (contact.tags || []).join("، ");
+  $("#contactNote").value = contact.note || "";
+  $("#contactModalTitle").textContent = `برچسب‌های ${contact.name}`;
+  $("#contactModal").classList.remove("hidden");
+  setTimeout(() => $("#contactTags").focus(), 60);
+}
+
+function closeContactModal() {
+  $("#contactModal").classList.add("hidden");
+}
+
+$$("[data-close-contact]").forEach((element) =>
+  element.addEventListener("click", closeContactModal)
+);
+
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") closeContactModal();
+});
+
+$("#contactForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const chatId = Number($("#contactChatId").value);
+  const submit = $("#contactForm button[type='submit']");
+  submit.disabled = true;
+  try {
+    await api(`/api/admin/contacts/${chatId}/meta`, {
+      method: "POST",
+      body: { tags: $("#contactTags").value, note: $("#contactNote").value },
+    });
+    closeContactModal();
+    await loadContacts();
+    toast("برچسب و یادداشت ذخیره شد.");
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    submit.disabled = false;
+  }
+});
 
 async function blockContact(chatId, blocked) {
   try {
@@ -1231,11 +1342,12 @@ function renderBusiness() {
 }
 
 async function loadBotPage() {
-  const [overview, settingsData, businessData, botsData] = await Promise.all([
+  const [overview, settingsData, businessData, botsData, contactsData] = await Promise.all([
     api("/api/admin/overview"),
     api("/api/admin/settings"),
     api("/api/admin/business"),
     api("/api/admin/bots"),
+    api("/api/admin/contacts"),
   ]);
   state.overview = overview;
   state.settings = settingsData.settings;
@@ -1245,6 +1357,8 @@ async function loadBotPage() {
   renderBotStatus();
   renderBusiness();
   renderExtraBots();
+  refreshTagTargets(contactsData.tags || []);
+  await loadBroadcasts();
 }
 
 function renderExtraBots() {
@@ -1491,28 +1605,270 @@ $("#profileForm").addEventListener("submit", async (event) => {
   }
 });
 
+const BROADCAST_STATUS = {
+  pending: "در انتظار",
+  sending: "در حال ارسال",
+  sent: "ارسال شد",
+  failed: "خطا",
+  canceled: "لغو شد",
+};
+
+function refreshTagTargets(tags = []) {
+  const select = $("#broadcastTag");
+  if (!select) return;
+  const current = select.value;
+  select.innerHTML =
+    `<option value="">همهٔ مخاطبین</option>` +
+    tags.map((tag) => `<option value="${esc(tag)}">${esc(tag)}</option>`).join("");
+  if (tags.includes(current)) select.value = current;
+}
+
+async function loadBroadcasts() {
+  const data = await api("/api/admin/broadcasts");
+  state.broadcasts = data.broadcasts || [];
+  const list = $("#broadcastList");
+  if (!list) return;
+  list.innerHTML = state.broadcasts.length
+    ? state.broadcasts
+        .map((job) => {
+          const counts = job.status === "sent"
+            ? `${formatNumber(job.sent)} موفق · ${formatNumber(job.failed)} ناموفق · ${formatNumber(job.skipped)} ردشده`
+            : `${formatNumber(job.sent)} ارسال تا این لحظه`;
+          return `<div class="schedule-row">
+            <div>
+              <strong>${esc(job.text.slice(0, 70))}${job.text.length > 70 ? "…" : ""}</strong>
+              <div class="cell-sub">${job.tag ? `برچسب: ${esc(job.tag)} · ` : "همه · "}${counts}</div>
+            </div>
+            <div class="row-actions">
+              <time>${formatDate(job.due_at)}</time>
+              <span class="badge">${BROADCAST_STATUS[job.status] || job.status}</span>
+              ${job.status === "pending" ? `<button class="icon-btn" type="button" data-action="cancel-broadcast" data-id="${job.id}" title="لغو" aria-label="لغو">✕</button>` : ""}
+            </div>
+          </div>`;
+        })
+        .join("")
+    : `<div class="empty"><strong>ارسالی ثبت نشده</strong><span>پیام فوری یا زمان‌بندی‌شده اینجا می‌آید.</span></div>`;
+}
+
 $("#broadcastBtn").addEventListener("click", async () => {
   const text = $("#broadcastText").value.trim();
   if (!text) {
     toast("متن پیام را بنویسید.", "error");
     return;
   }
-  if (!window.confirm("این پیام برای همه مخاطبین فعال ارسال می‌شود. ادامه می‌دهید؟")) return;
+  const tag = $("#broadcastTag").value;
+  const dueRaw = $("#broadcastDue").value;
+  const dueAt = dueRaw ? new Date(dueRaw).getTime() : 0;
+  if (dueRaw && (!dueAt || dueAt <= Date.now() + 60_000)) {
+    toast("زمان ارسال باید حداقل یک دقیقه بعد از الان باشد.", "error");
+    return;
+  }
+  const target = tag ? `مخاطبین برچسب «${tag}»` : "همهٔ مخاطبین فعال";
+  const question = dueAt
+    ? `این پیام برای ${target} در ${formatDate(dueAt)} زمان‌بندی شود؟`
+    : `این پیام همین حالا برای ${target} ارسال شود؟`;
+  if (!window.confirm(question)) return;
   const button = $("#broadcastBtn");
   button.disabled = true;
   button.textContent = "در حال ارسال…";
   try {
     const data = await api("/api/admin/broadcast", {
       method: "POST",
-      body: { text, confirm: true },
+      body: { text, confirm: true, tag, dueAt },
     });
     $("#broadcastText").value = "";
-    toast(`ارسال شد: ${formatNumber(data.sent)} موفق، ${formatNumber(data.failed)} ناموفق.`);
+    $("#broadcastDue").value = "";
+    await loadBroadcasts();
+    toast(
+      data.scheduled
+        ? `زمان‌بندی شد برای ${formatDate(data.dueAt)}.`
+        : `ارسال شد: ${formatNumber(data.sent)} موفق، ${formatNumber(data.failed)} ناموفق، ${formatNumber(data.skipped)} ردشده.`
+    );
   } catch (error) {
     toast(error.message, "error");
   } finally {
     button.disabled = false;
-    button.textContent = "ارسال به همه";
+    button.textContent = "ارسال";
+  }
+});
+
+/* ------------------------------------------------------------------ */
+/* quick reply templates                                               */
+/* ------------------------------------------------------------------ */
+
+async function loadTemplates() {
+  try {
+    const data = await api("/api/admin/templates");
+    state.templates = data.templates || [];
+    renderTemplates();
+  } catch {
+    state.templates = [];
+  }
+}
+
+function renderTemplates() {
+  const list = $("#templateList");
+  if (list) {
+    list.innerHTML = state.templates.length
+      ? state.templates
+          .map(
+            (template) => `<div class="template-item">
+              <div><strong>${esc(template.title)}</strong><span>${esc(template.body)}</span></div>
+              <div class="row-actions">
+                <small class="muted">${formatNumber(template.uses)} استفاده</small>
+                <button class="icon-btn" type="button" data-action="delete-template" data-id="${template.id}" title="حذف" aria-label="حذف قالب">✕</button>
+              </div>
+            </div>`
+          )
+          .join("")
+      : `<div class="empty"><strong>قالبی نیست</strong><span>اولین پاسخ آماده را بسازید تا در گفتگو یک‌کلیکی درج شود.</span></div>`;
+  }
+  const chips = $("#templateChips");
+  if (chips) {
+    chips.innerHTML = state.templates
+      .map(
+        (template) => `<button class="quick-chip" type="button" data-action="use-template" data-id="${template.id}">${esc(template.title)}</button>`
+      )
+      .join("");
+  }
+}
+
+$("#templateForm")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const submit = $("#templateForm button[type='submit']");
+  submit.disabled = true;
+  try {
+    await api("/api/admin/templates", {
+      method: "POST",
+      body: { title: $("#templateTitle").value.trim(), body: $("#templateBody").value.trim() },
+    });
+    $("#templateTitle").value = "";
+    $("#templateBody").value = "";
+    await loadTemplates();
+    toast("قالب ساخته شد.");
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    submit.disabled = false;
+  }
+});
+
+function insertTemplate(id) {
+  const template = state.templates.find((item) => Number(item.id) === Number(id));
+  if (!template) return;
+  const input = $("#replyInput");
+  if (!input) return;
+  const name = state.activeContact?.name || "";
+  const text = template.body.replace(/\{name\}/g, name);
+  input.value = input.value ? `${input.value}\n${text}` : text;
+  input.focus();
+  input.dispatchEvent(new Event("input"));
+}
+
+/* ------------------------------------------------------------------ */
+/* event log                                                           */
+/* ------------------------------------------------------------------ */
+
+async function loadEvents({ append = false } = {}) {
+  if (!append) {
+    state.eventBefore = 0;
+    state.events = [];
+  }
+  const params = new URLSearchParams();
+  if (state.eventQuery) params.set("q", state.eventQuery);
+  if (state.eventAction) params.set("action", state.eventAction);
+  if (state.eventBefore) params.set("before", String(state.eventBefore));
+  const data = await api(`/api/admin/audit?${params.toString()}`);
+  state.events = append ? state.events.concat(data.events || []) : data.events || [];
+  state.eventBefore = data.nextBefore || 0;
+  state.eventHasMore = Boolean(data.hasMore);
+  const filter = $("#eventActionFilter");
+  if (filter && filter.options.length <= 1) {
+    filter.innerHTML =
+      `<option value="">همهٔ رویدادها</option>` +
+      Object.entries(AUDIT_LABELS)
+        .map(([key, label]) => `<option value="${key}">${esc(label)}</option>`)
+        .join("");
+    filter.value = state.eventAction;
+  }
+  const list = $("#eventList");
+  if (!list) return;
+  list.innerHTML = state.events.length
+    ? state.events
+        .map(
+          (event) => `<div class="audit-item">
+            <span class="audit-action">${esc(AUDIT_LABELS[event.action] || event.action)}</span>
+            <span class="audit-detail">${esc(event.detail || "")}</span>
+            ${event.ip ? `<span class="audit-ip">${esc(event.ip)}</span>` : ""}
+            <time>${formatDate(event.created_at)}</time>
+          </div>`
+        )
+        .join("")
+    : `<div class="empty"><strong>رویدادی پیدا نشد</strong><span>فیلتر را تغییر بدهید یا بعداً نگاه کنید.</span></div>`;
+  const more = $("#eventMoreBtn");
+  if (more) more.classList.toggle("hidden", !state.eventHasMore);
+}
+
+$("#eventSearch")?.addEventListener("input", (event) => {
+  state.eventQuery = event.target.value.trim();
+  clearTimeout(loadEvents.timer);
+  loadEvents.timer = setTimeout(() => loadEvents().catch((error) => toast(error.message, "error")), 250);
+});
+
+$("#eventActionFilter")?.addEventListener("change", (event) => {
+  state.eventAction = event.target.value;
+  loadEvents().catch((error) => toast(error.message, "error"));
+});
+
+$("#eventMoreBtn")?.addEventListener("click", () => {
+  loadEvents({ append: true }).catch((error) => toast(error.message, "error"));
+});
+
+/* ------------------------------------------------------------------ */
+/* panel users                                                         */
+/* ------------------------------------------------------------------ */
+
+async function loadUsers() {
+  const data = await api("/api/admin/users");
+  state.users = data.users || [];
+  $("#usersEmpty")?.classList.toggle("hidden", state.users.length > 0);
+  $("#usersBody").innerHTML = state.users
+    .map(
+      (user) => `<tr>
+        <td><div class="cell-title">${esc(user.name || user.username)}</div><div class="cell-sub" dir="ltr">@${esc(user.username)}</div></td>
+        <td><span class="badge">${esc(ROLE_LABELS[user.role] || user.role)}</span></td>
+        <td>${user.last_login ? relativeTime(user.last_login) : "—"}</td>
+        <td>
+          <div class="row-actions">
+            ${user.username === "admin" || user.username === state.user ? "" : `<button class="icon-btn" type="button" data-action="delete-user" data-username="${esc(user.username)}" title="حذف" aria-label="حذف کاربر">✕</button>`}
+          </div>
+        </td>
+      </tr>`
+    )
+    .join("");
+}
+
+$("#userForm")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const submit = $("#userForm button[type='submit']");
+  submit.disabled = true;
+  try {
+    const data = await api("/api/admin/users", {
+      method: "POST",
+      body: {
+        username: $("#userUsername").value.trim(),
+        name: $("#userName").value.trim(),
+        password: $("#userPassword").value,
+        role: $("#userRole").value,
+      },
+    });
+    $("#userPassword").value = "";
+    await loadUsers();
+    toast(data.created ? "کاربر ساخته شد." : "کاربر به‌روزرسانی شد.");
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    submit.disabled = false;
   }
 });
 
@@ -1535,6 +1891,29 @@ document.addEventListener("click", async (event) => {
       if (state.activeContact) await loadMessages(state.activeContact.chatId, true);
     } else if (action === "toggle-block") await toggleBlock(chatId);
     else if (action === "block-contact") await blockContact(chatId, target.dataset.blocked !== "true");
+    else if (action === "edit-contact") openContactModal(chatId);
+    else if (action === "use-template") insertTemplate(target.dataset.id);
+    else if (action === "delete-template") {
+      const id = Number(target.dataset.id);
+      const template = state.templates.find((item) => Number(item.id) === id);
+      if (!template) return;
+      if (!window.confirm(`قالب «${template.title}» حذف شود؟`)) return;
+      await api(`/api/admin/templates/${id}`, { method: "DELETE" });
+      await loadTemplates();
+      toast("قالب حذف شد.");
+    } else if (action === "cancel-broadcast") {
+      const id = Number(target.dataset.id);
+      if (!window.confirm("این ارسال زمان‌بندی‌شده لغو شود؟")) return;
+      await api(`/api/admin/broadcasts/${id}/cancel`, { method: "POST" });
+      await loadBroadcasts();
+      toast("ارسال لغو شد.");
+    } else if (action === "delete-user") {
+      const username = target.dataset.username;
+      if (!window.confirm(`کاربر «${username}» حذف شود؟`)) return;
+      await api(`/api/admin/users/${encodeURIComponent(username)}`, { method: "DELETE" });
+      await loadUsers();
+      toast("کاربر حذف شد.");
+    }
     else if (action === "remove-command") target.closest(".command-row")?.remove();
     else if (action === "renew-webhook") $("#connectBtn").click();
     else if (action === "retry-business-check") $("#refreshBusinessBtn").click();

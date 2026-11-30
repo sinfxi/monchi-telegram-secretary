@@ -36,6 +36,11 @@
           رمز دمو فعال است · پیش از استفادهٔ واقعی <code>ADMIN_PASSWORD</code> را در <code>.dev.vars</code> یا Secrets عوض کنید.
         </p>
         <label class="field">
+          <span>نام کاربری</span>
+          <input id="loginUsername" type="text" dir="ltr" autocomplete="username" placeholder="admin" />
+          <small>برای ورود با حساب اصلی خالی بگذارید یا <code dir="ltr">admin</code> بنویسید.</small>
+        </label>
+        <label class="field">
           <span>رمز عبور</span>
           <input id="loginPassword" type="password" inputmode="text" autocomplete="current-password" placeholder="••••••••" required />
         </label>
@@ -76,6 +81,14 @@
           <button class="nav-item" data-view="contacts" type="button">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" /><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" /></svg>
             <span>مخاطبین</span>
+          </button>
+          <button class="nav-item" data-view="events" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16M4 12h16M4 19h10" /></svg>
+            <span>رویدادها</span>
+          </button>
+          <button class="nav-item" data-view="users" type="button" id="navUsers">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.5" /><path d="M3 20a6 6 0 0 1 12 0M17 4.5a3.5 3.5 0 0 1 0 7M21 20a6 6 0 0 0-3-5.2" /></svg>
+            <span>کاربران</span>
           </button>
           <button class="nav-item" data-view="bot" type="button">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="7" width="18" height="13" rx="4" /><path d="M12 7V3.5M8.5 12.5h.01M15.5 12.5h.01M9 16.5h6" /></svg>
@@ -120,6 +133,10 @@
         </header>
 
         <main class="content">
+          <div class="demo-warning hidden" id="roleBanner">
+            <strong>دسترسی فقط‌خواندنی</strong>
+            <span>این حساب داده‌ها را می‌بیند ولی نمی‌تواند تغییری بدهد؛ برای تغییر با مدیر تماس بگیرید.</span>
+          </div>
           <div class="demo-warning hidden" id="demoWarning">
             <strong>رمز دموی عمومی فعال است.</strong>
             <span>قبل از استقرار واقعی، <code>ADMIN_PASSWORD</code> و <code>SESSION_SECRET</code> را عوض کنید.</span>
@@ -319,6 +336,7 @@
                   <header class="thread-head" id="threadHeader"></header>
                   <div class="thread-messages" id="threadMessages"></div>
                   <form class="composer" id="replyForm">
+                    <div class="quick-chips" id="templateChips"></div>
                     <textarea id="replyInput" rows="1" maxlength="4000" placeholder="پاسخ خود را بنویسید…"></textarea>
                     <button class="btn btn-primary" type="submit">ارسال</button>
                   </form>
@@ -331,12 +349,17 @@
           <section class="page" data-page="contacts">
             <article class="card">
               <div class="card-head">
-                <div><h2>مخاطبین</h2><p>همه افرادی که با ربات صحبت کرده‌اند.</p></div>
-                <input class="search-input" id="contactSearch" type="search" placeholder="جستجو…" aria-label="جستجوی مخاطب" />
+                <div><h2>مخاطبین</h2><p>برچسب و یادداشت بگذارید تا ارسال گروهی هدفمند شود.</p></div>
+                <div class="head-tools">
+                  <select id="contactTagFilter" class="search-input" aria-label="فیلتر برچسب">
+                    <option value="">همهٔ برچسب‌ها</option>
+                  </select>
+                  <input class="search-input" id="contactSearch" type="search" placeholder="جستجو…" aria-label="جستجوی مخاطب" />
+                </div>
               </div>
               <div class="table-wrap">
                 <table class="table">
-                  <thead><tr><th>مخاطب</th><th>شناسه</th><th>پیام‌ها</th><th>آخرین فعالیت</th><th>وضعیت</th><th></th></tr></thead>
+                  <thead><tr><th>مخاطب</th><th>شناسه</th><th>برچسب‌ها</th><th>پیام‌ها</th><th>آخرین فعالیت</th><th>وضعیت</th><th></th></tr></thead>
                   <tbody id="contactsBody"></tbody>
                 </table>
                 <div class="empty hidden" id="contactsEmpty">
@@ -345,6 +368,61 @@
                 </div>
               </div>
             </article>
+          </section>
+
+          <!-- events -->
+          <section class="page" data-page="events">
+            <article class="card">
+              <div class="card-head">
+                <div><h2>تاریخچهٔ رویدادها</h2><p>ورودها، تغییر تنظیمات، قواعد، ارسال‌ها و خطاهای وبهوک.</p></div>
+                <div class="head-tools">
+                  <select id="eventActionFilter" class="search-input" aria-label="فیلتر نوع رویداد">
+                    <option value="">همهٔ رویدادها</option>
+                  </select>
+                  <input class="search-input" id="eventSearch" type="search" placeholder="جستجوی متن، IP…" aria-label="جستجوی رویداد" />
+                </div>
+              </div>
+              <div class="audit-list" id="eventList"></div>
+              <div class="inline-actions">
+                <button class="btn btn-soft" id="eventMoreBtn" type="button">رویدادهای قدیمی‌تر</button>
+              </div>
+            </article>
+          </section>
+
+          <!-- users -->
+          <section class="page" data-page="users">
+            <div class="grid-2">
+              <article class="card">
+                <div class="card-head"><div><h2>حساب کاربری جدید</h2><p>هر کاربر نقش خودش را دارد؛ رمز به‌صورت هش ذخیره می‌شود.</p></div></div>
+                <form id="userForm" class="stack-sm" autocomplete="off">
+                  <label class="field"><span>نام کاربری</span><input id="userUsername" type="text" dir="ltr" placeholder="operator1" required /></label>
+                  <label class="field"><span>نام نمایشی</span><input id="userName" type="text" maxlength="60" placeholder="مثلاً: پشتیبانی شیفت صبح" /></label>
+                  <label class="field"><span>رمز عبور</span><input id="userPassword" type="password" minlength="6" placeholder="حداقل ۶ نویسه" required /></label>
+                  <label class="field">
+                    <span>نقش</span>
+                    <select id="userRole">
+                      <option value="operator">اپراتور — همه‌چیز جز مدیریت کاربران</option>
+                      <option value="viewer">فقط‌خواندنی — بدون تغییر</option>
+                      <option value="admin">مدیر — دسترسی کامل</option>
+                    </select>
+                  </label>
+                  <div class="save-bar">
+                    <span>ساخت یا به‌روزرسانی همین نام کاربری</span>
+                    <button class="btn btn-primary" type="submit">ذخیره کاربر</button>
+                  </div>
+                </form>
+              </article>
+              <article class="card">
+                <div class="card-head"><div><h2>کاربران پنل</h2><p>حذف کاربر فوری است؛ نشست‌هایش هم با تغییر بعدی مسدود می‌شوند.</p></div></div>
+                <div class="table-wrap">
+                  <table class="table">
+                    <thead><tr><th>کاربر</th><th>نقش</th><th>آخرین ورود</th><th></th></tr></thead>
+                    <tbody id="usersBody"></tbody>
+                  </table>
+                  <div class="empty hidden" id="usersEmpty"><strong>کاربری ساخته نشده</strong><span>فقط حساب اصلی admin فعال است.</span></div>
+                </div>
+              </article>
+            </div>
           </section>
 
           <!-- bot -->
@@ -434,13 +512,33 @@
               </div>
             </article>
 
-            <article class="card">
-              <div class="card-head"><div><h2>ارسال گروهی</h2><p>پیام به همه مخاطبین فعال (حداکثر ۱۰۰ نفر). با احتیاط استفاده کنید.</p></div></div>
-              <div class="broadcast-row">
-                <textarea id="broadcastText" rows="3" maxlength="4000" placeholder="متن پیام گروهی…"></textarea>
-                <button class="btn btn-danger" id="broadcastBtn" type="button">ارسال به همه</button>
-              </div>
-            </article>
+            <div class="grid-2">
+              <article class="card">
+                <div class="card-head"><div><h2>ارسال گروهی و زمان‌بندی</h2><p>به همه یا فقط یک برچسب؛ حداکثر ۱۰۰ مخاطب در هر ارسال.</p></div></div>
+                <div class="stack-sm">
+                  <textarea id="broadcastText" rows="3" maxlength="4000" placeholder="متن پیام گروهی…"></textarea>
+                  <div class="form-grid">
+                    <label class="field"><span>برچسب هدف</span><select id="broadcastTag"><option value="">همهٔ مخاطبین</option></select></label>
+                    <label class="field"><span>زمان ارسال (اختیاری)</span><input id="broadcastDue" type="datetime-local" /></label>
+                  </div>
+                  <div class="save-bar">
+                    <span>خالی بگذارید تا همین حالا ارسال شود.</span>
+                    <button class="btn btn-danger" id="broadcastBtn" type="button">ارسال</button>
+                  </div>
+                </div>
+                <div class="audit-list" id="broadcastList"></div>
+              </article>
+
+              <article class="card">
+                <div class="card-head"><div><h2>قالب‌های پاسخ سریع</h2><p>در گفتگو با یک کلیک داخل کادر پاسخ می‌نشینند.</p></div></div>
+                <form id="templateForm" class="stack-sm">
+                  <label class="field"><span>عنوان</span><input id="templateTitle" type="text" maxlength="60" required placeholder="مثلاً: ارسال قیمت" /></label>
+                  <label class="field"><span>متن</span><textarea id="templateBody" rows="3" maxlength="2000" required placeholder="متن آماده… می‌توانید از {name} استفاده کنید"></textarea></label>
+                  <div class="save-bar"><span>قالب قابل ویرایش و حذف است.</span><button class="btn btn-primary" type="submit">افزودن قالب</button></div>
+                </form>
+                <div class="stack-sm" id="templateList"></div>
+              </article>
+            </div>
           </section>
           <section class="page" data-page="bots">
             <div class="grid-2">
@@ -500,10 +598,9 @@
         <input type="hidden" id="ruleId" />
         <div class="stack-sm">
           <label class="field"><span>نام قاعده</span><input id="ruleName" type="text" maxlength="80" required placeholder="مثلاً: پاسخ قیمت" /></label>
-          <label class="field">
-            <span>کلیدواژه‌ها</span>
+                    <label class="field"><span>کلیدواژه‌ها</span>
             <input id="ruleKeywords" type="text" required placeholder="قیمت، هزینه، تعرفه" />
-            <small>با ویرگول جدا کنید. حساس به فاصله نیست.</small>
+            <small>با ویرگول جدا کنید. در حالت regex هر الگو در یک خط.</small>
           </label>
           <div class="form-grid">
             <label class="field">
@@ -512,9 +609,14 @@
                 <option value="contains">شامل باشد</option>
                 <option value="exact">دقیقاً برابر</option>
                 <option value="starts">شروع شود با</option>
+                <option value="regex">عبارت منظم (regex)</option>
               </select>
             </label>
             <label class="field"><span>اولویت</span><input id="rulePriority" type="number" min="0" max="1000" value="100" /></label>
+          </div>
+          <div class="form-grid">
+            <label class="field"><span>فقط از ساعت</span><input id="ruleWindowFrom" type="time" /><small>خالی = تمام روز</small></label>
+            <label class="field"><span>تا ساعت</span><input id="ruleWindowTo" type="time" /></label>
           </div>
           <label class="field"><span>پاسخ خودکار</span><textarea id="ruleReply" rows="4" maxlength="2000" required placeholder="متن پاسخی که برای مخاطب ارسال می‌شود…"></textarea></label>
           <label class="check-row"><input id="ruleEnabled" type="checkbox" checked /> <span>این قاعده فعال باشد</span></label>
@@ -522,6 +624,26 @@
         <footer class="modal-foot">
           <button class="btn btn-ghost" type="button" data-close-modal>انصراف</button>
           <button class="btn btn-primary" type="submit">ذخیره قاعده</button>
+        </footer>
+      </form>
+    </div>
+
+    <!-- contact modal -->
+    <div class="modal hidden" id="contactModal" role="dialog" aria-modal="true" aria-labelledby="contactModalTitle">
+      <div class="modal-backdrop" data-close-contact></div>
+      <form class="modal-card" id="contactForm">
+        <header class="modal-head">
+          <div><span class="kicker">مخاطب</span><h2 id="contactModalTitle">برچسب و یادداشت</h2></div>
+          <button class="icon-btn" type="button" data-close-contact aria-label="بستن">✕</button>
+        </header>
+        <input type="hidden" id="contactChatId" />
+        <div class="stack-sm">
+          <label class="field"><span>برچسب‌ها</span><input id="contactTags" type="text" placeholder="مشتری، فروش، پیگیری" /><small>با ویرگول جدا کنید؛ حداکثر ۸ برچسب.</small></label>
+          <label class="field"><span>یادداشت</span><textarea id="contactNote" rows="3" maxlength="500" placeholder="نکته‌های این مخاطب…"></textarea></label>
+        </div>
+        <footer class="modal-foot">
+          <button class="btn btn-ghost" type="button" data-close-contact>انصراف</button>
+          <button class="btn btn-primary" type="submit">ذخیره</button>
         </footer>
       </form>
     </div>
