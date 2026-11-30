@@ -59,6 +59,10 @@ globalThis.fetch = async (input, init = {}) => {
 
 async function call(path, { method = "GET", body, headers = {}, useCookie = true } = {}) {
   const init = { method, headers: { ...headers } };
+  // Telegram echoes setWebhook's secret_token in this header on every update.
+  if (path.startsWith("/api/tg/") && !init.headers["x-telegram-bot-api-secret-token"]) {
+    init.headers["x-telegram-bot-api-secret-token"] = path.split("/").pop();
+  }
   if (useCookie && cookie) init.headers.cookie = cookie;
   if (body !== undefined) {
     init.headers["content-type"] = "application/json";

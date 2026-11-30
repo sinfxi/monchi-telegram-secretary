@@ -96,11 +96,14 @@ const SCHEMA = [
     user_chat_id INTEGER,
     user_name TEXT,
     username TEXT,
+    bot_id TEXT NOT NULL DEFAULT 'main',
     is_enabled INTEGER NOT NULL DEFAULT 1,
     can_reply INTEGER NOT NULL DEFAULT 0,
     rights_json TEXT NOT NULL DEFAULT '{}',
     connected_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL
+    updated_at INTEGER NOT NULL,
+    last_checked_at INTEGER NOT NULL DEFAULT 0,
+    check_error TEXT NOT NULL DEFAULT ''
   )`,
   `CREATE TABLE IF NOT EXISTS rules (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -158,6 +161,9 @@ async function ensureSchema(env) {
       await ensureColumn(env, "messages", "business_connection_id", "TEXT");
       await ensureColumn(env, "contacts", "bot_id", "TEXT NOT NULL DEFAULT 'main'");
       await ensureColumn(env, "messages", "bot_id", "TEXT NOT NULL DEFAULT 'main'");
+      await ensureColumn(env, "business_connections", "bot_id", "TEXT NOT NULL DEFAULT 'main'");
+      await ensureColumn(env, "business_connections", "last_checked_at", "INTEGER NOT NULL DEFAULT 0");
+      await ensureColumn(env, "business_connections", "check_error", "TEXT NOT NULL DEFAULT ''");
       await env.DB.batch([
         env.DB.prepare(
           "CREATE INDEX IF NOT EXISTS idx_contacts_business ON contacts(business_connection_id)"
@@ -273,6 +279,16 @@ async function openToken(env, sealed) {
     }
   }
   return "";
+}
+
+// Extra bots keep their own token, so outgoing calls for their updates must use
+// that token. `null` means "use env.TELEGRAM_BOT_TOKEN" (the main bot).
+async function botToken(env, botId) {
+  const id = String(botId || "main");
+  if (id === "main") return null;
+  const row = await env.DB.prepare("SELECT token_enc FROM bots WHERE id = ?").bind(id).first();
+  if (!row) return null;
+  return (await openToken(env, row.token_enc)) || null;
 }
 
 async function sessionKey(env) {
@@ -623,7 +639,7 @@ async function getBusinessConnectionRow(env, id) {
   return env.DB.prepare("SELECT * FROM business_connections WHERE id = ?").bind(id).first();
 }
 
-async function saveBusinessConnection(env, connection) {
+async function saveBusinessConnection(env, connection, botId = "main") {
   const id = String(connection?.id || "").trim().slice(0, 200);
   if (!id) return null;
   const user = connection.user || {};
@@ -638,9 +654,10 @@ async function saveBusinessConnection(env, connection) {
 
   await env.DB.prepare(
     `INSERT INTO business_connections(
-       id, user_id, user_chat_id, user_name, username, is_enabled, can_reply, rights_json, connected_at, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       id, bot_id, user_id, user_chat_id, user_name, username, is_enabled, can_reply, rights_json, connected_at, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
+       bot_id = CASE WHEN excluded.bot_id = 'main' THEN business_connections.bot_id ELSE excluded.bot_id END,
        user_id = CASE WHEN excluded.user_id > 0 THEN excluded.user_id ELSE business_connections.user_id END,
        user_chat_id = COALESCE(excluded.user_chat_id, business_connections.user_chat_id),
        user_name = COALESCE(NULLIF(excluded.user_name, ''), business_connections.user_name),
@@ -652,6 +669,7 @@ async function saveBusinessConnection(env, connection) {
   )
     .bind(
       id,
+      String(botId || "main"),
       Number(user.id || 0),
       Number(connection.user_chat_id || 0) || null,
       name || null,
@@ -667,10 +685,10 @@ async function saveBusinessConnection(env, connection) {
   return getBusinessConnectionRow(env, id);
 }
 
-async function handleBusinessConnection(env, connection) {
+async function handleBusinessConnection(env, connection, botId = "main") {
   if (!connection?.id) return;
   const existing = await getBusinessConnectionRow(env, connection.id);
-  const saved = await saveBusinessConnection(env, connection);
+  const saved = await saveBusinessConnection(env, connection, botId);
   const enabled = Number(saved?.is_enabled) === 1;
   const label =
     [saved?.user_name, saved?.username ? `@${saved.username}` : ""].filter(Boolean).join(" ") ||
@@ -690,7 +708,7 @@ async function handleBusinessConnection(env, connection) {
         "از این پس پاسخ‌های منشی از حساب خودتان ارسال می‌شود. " +
         "برای دیدن وضعیت، پنل را تازه کنید.",
       link_preview_options: { is_disabled: true },
-    });
+    }, await botToken(env, botId));
   }
 }
 
@@ -784,17 +802,25 @@ async function autoRespond(
   await notifyAdmin(env, settings, from, chatId, text, { business });
 }
 
-async function handleBusinessMessage(env, message, settings) {
+async function handleBusinessMessage(env, message, settings, { botId = "main", token = null } = {}) {
   const connectionId = String(message.business_connection_id || "").trim();
   const chatId = message.chat?.id;
   if (!connectionId || !chatId || message.from?.is_bot) return;
+  // A Business update belongs to the bot it was delivered to, so replies for an
+  // extra bot must use that bot's token; the main bot keeps using the env token.
+  const sendToken = token || (await botToken(env, botId));
 
   let connection = await getBusinessConnectionRow(env, connectionId);
   if (!connection) {
-    const fetched = await tg(env, "getBusinessConnection", {
-      business_connection_id: connectionId,
-    });
-    if (fetched.ok && fetched.result) connection = await saveBusinessConnection(env, fetched.result);
+    const fetched = await tg(
+      env,
+      "getBusinessConnection",
+      { business_connection_id: connectionId },
+      sendToken
+    );
+    if (fetched.ok && fetched.result) {
+      connection = await saveBusinessConnection(env, fetched.result, botId);
+    }
   }
 
   const ownerId = Number(connection?.user_id || 0);
@@ -803,16 +829,18 @@ async function handleBusinessMessage(env, message, settings) {
   const text = extractText(message);
   const profile = outgoing ? message.chat : from;
 
-  const contact = await upsertContact(env, chatId, profile, !outgoing, connectionId);
+  const contact = await upsertContact(env, chatId, profile, !outgoing, connectionId, botId);
   if (outgoing) {
     await insertMessage(env, chatId, "out", text, "received", {
       businessConnectionId: connectionId,
+      botId,
     });
     return;
   }
 
   await insertMessage(env, chatId, "in", text, "received", {
     businessConnectionId: connectionId,
+    botId,
   });
   if (!contact || Number(contact.blocked) === 1) return;
 
@@ -828,6 +856,8 @@ async function handleBusinessMessage(env, message, settings) {
     contact,
     businessConnectionId: connectionId,
     business: connection,
+    botId,
+    token: sendToken,
   });
 }
 
@@ -860,23 +890,83 @@ async function adminBusiness(env) {
   };
 }
 
-async function refreshBusinessConnections(env) {
-  if (!String(env.TELEGRAM_BOT_TOKEN || "").trim()) {
-    return { ok: false, error: "token_missing", ...(await adminBusiness(env)) };
-  }
-  const { results } = await env.DB.prepare("SELECT id FROM business_connections").all();
+async function refreshBusinessConnections(env, { notify = false } = {}) {
+  const { results } = await env.DB.prepare("SELECT * FROM business_connections").all();
+  const rows = results || [];
+  const settings = notify ? await getSettings(env) : null;
   const errors = [];
-  for (const row of results || []) {
-    const fetched = await tg(env, "getBusinessConnection", {
-      business_connection_id: row.id,
-    });
-    if (fetched.ok && fetched.result) {
-      await saveBusinessConnection(env, fetched.result);
-    } else {
-      errors.push({ id: row.id, error: fetched.description || "بررسی ناموفق بود." });
+  let changed = 0;
+
+  for (const row of rows) {
+    const botId = String(row.bot_id || "main");
+    const token = await botToken(env, botId);
+    if (botId === "main" && !String(env.TELEGRAM_BOT_TOKEN || "").trim()) {
+      errors.push({ id: row.id, error: "TELEGRAM_BOT_TOKEN تنظیم نشده است." });
+      continue;
+    }
+    if (botId !== "main" && !token) {
+      errors.push({ id: row.id, error: "توکن این ربات قابل خواندن نیست." });
+      continue;
+    }
+    const fetched = await tg(
+      env,
+      "getBusinessConnection",
+      { business_connection_id: row.id },
+      token
+    );
+    if (!fetched.ok || !fetched.result) {
+      const message = String(fetched.description || "بررسی ناموفق بود.").slice(0, 300);
+      errors.push({ id: row.id, error: message });
+      await env.DB.prepare(
+        "UPDATE business_connections SET last_checked_at = ?, check_error = ? WHERE id = ?"
+      )
+        .bind(Date.now(), message, row.id)
+        .run();
+      continue;
+    }
+
+    const before = {
+      enabled: Number(row.is_enabled) === 1,
+      canReply: Number(row.can_reply) === 1,
+    };
+    const saved = await saveBusinessConnection(env, { ...fetched.result, id: row.id }, botId);
+    const after = {
+      enabled: Number(saved?.is_enabled) === 1,
+      canReply: Number(saved?.can_reply) === 1,
+    };
+    await env.DB.prepare(
+      "UPDATE business_connections SET last_checked_at = ?, check_error = '' WHERE id = ?"
+    )
+      .bind(Date.now(), row.id)
+      .run();
+    if (before.enabled === after.enabled && before.canReply === after.canReply) continue;
+
+    changed += 1;
+    const label = saved?.user_name || saved?.username || row.id;
+    await logAudit(
+      env,
+      after.enabled ? "business.connected" : "business.disabled",
+      `checked:${label}`,
+      notify ? "cron" : "panel"
+    );
+    const adminId = Number(settings?.admin_chat_id || 0);
+    if (notify && adminId && (!after.enabled || !after.canReply)) {
+      await tg(
+        env,
+        "sendMessage",
+        {
+          chat_id: adminId,
+          text:
+            `⚠️ ${after.enabled ? "اجازهٔ پاسخ‌دادن به پیام‌ها گرفته شد." : "اتصال Business قطع شد."}\n\n` +
+            "منشی دیگر نمی‌تواند از حساب شما پاسخ بدهد. در تلگرام → Chat Automation دوباره وصل کنید.",
+          link_preview_options: { is_disabled: true },
+        },
+        token
+      );
     }
   }
-  return { ok: true, errors, ...(await adminBusiness(env)) };
+
+  return { ok: true, changed, errors, ...(await adminBusiness(env)) };
 }
 
 async function statsForTelegram(env, settings) {
@@ -1027,13 +1117,13 @@ async function handleTelegramUpdate(env, update, ctx = {}) {
   }
 
   if (update.business_connection) {
-    await handleBusinessConnection(env, update.business_connection);
+    await handleBusinessConnection(env, update.business_connection, botId);
     return;
   }
 
   if (update.business_message) {
     const settings = await getSettings(env);
-    await handleBusinessMessage(env, update.business_message, settings);
+    await handleBusinessMessage(env, update.business_message, settings, { botId, token });
     return;
   }
 
@@ -1369,6 +1459,21 @@ async function adminOverview(env) {
     ).bind(start.getTime()),
   ]);
 
+  // Sites has no cron trigger, so a stale Business connection is re-checked while
+  // the owner has the dashboard open. Ten minutes keeps Telegram calls rare.
+  if (
+    String(env.TELEGRAM_BOT_TOKEN || "").trim() &&
+    now - Number(settings.business_checked_at || 0) > 10 * 60_000
+  ) {
+    try {
+      await refreshBusinessConnections(env);
+      await saveSettings(env, { business_checked_at: String(now) });
+      settings.business_checked_at = String(now);
+    } catch (error) {
+      await logAudit(env, "business.check_failed", String(error?.message || error), "overview");
+    }
+  }
+
   const dayKeys = [];
   for (let i = 6; i >= 0; i -= 1) {
     const date = new Date(now - i * 86400_000);
@@ -1663,6 +1768,74 @@ async function adminAudit(env) {
   return { events: results || [] };
 }
 
+// Downloads every conversation so the history survives leaving this deployment.
+// CSV opens in Excel/Sheets, JSON is for scripts and backups.
+async function adminExport(request, env, url) {
+  const format = (url.searchParams.get("format") || "csv").toLowerCase();
+  if (format !== "csv" && format !== "json") {
+    throw new ApiError(400, "فرمت خروجی پشتیبانی نمی‌شود؛ csv یا json.");
+  }
+  const stamp = new Date().toISOString().slice(0, 10);
+  const contacts = await env.DB.prepare("SELECT * FROM contacts ORDER BY last_seen DESC").all();
+  const messages = await env.DB.prepare(
+    `SELECT id, chat_id, direction, text, status, rule_id, business_connection_id, bot_id, created_at
+     FROM messages ORDER BY id ASC`
+  ).all();
+  const rows = contacts.results || [];
+  const notes = messages.results || [];
+  await logAudit(
+    env,
+    "export",
+    `${format} contacts=${rows.length} messages=${notes.length}`,
+    clientIp(request)
+  );
+
+  if (format === "json") {
+    return new Response(
+      JSON.stringify({ exportedAt: Date.now(), contacts: rows, messages: notes }, null, 2),
+      {
+        headers: {
+          "content-type": "application/json; charset=utf-8",
+          "content-disposition": `attachment; filename="monchi-${stamp}.json"`,
+          "cache-control": "no-store",
+        },
+      }
+    );
+  }
+
+  const byChat = new Map(rows.map((row) => [String(row.chat_id), row]));
+  const cell = (value) => `"${String(value ?? "").replace(/"/g, '""')}"`;
+  const lines = [
+    ["chat_id", "name", "username", "direction", "text", "status", "business", "bot", "created_at"].join(","),
+  ];
+  for (const note of notes) {
+    const contact = byChat.get(String(note.chat_id)) || {};
+    lines.push(
+      [
+        note.chat_id,
+        [contact.first_name, contact.last_name].filter(Boolean).join(" "),
+        contact.username || "",
+        note.direction,
+        note.text,
+        note.status || "",
+        note.business_connection_id ? "yes" : "",
+        note.bot_id || "main",
+        new Date(Number(note.created_at)).toISOString(),
+      ]
+        .map(cell)
+        .join(",")
+    );
+  }
+  // The BOM keeps Excel from garbling Persian text.
+  return new Response(`\ufeff${lines.join("\r\n")}\r\n`, {
+    headers: {
+      "content-type": "text/csv; charset=utf-8",
+      "content-disposition": `attachment; filename="monchi-${stamp}.csv"`,
+      "cache-control": "no-store",
+    },
+  });
+}
+
 async function adminBotConnect(request, env) {
   const origin = new URL(request.url).origin;
   const settings = await getSettings(env);
@@ -1941,6 +2114,7 @@ async function handleAdminApi(request, env, url) {
   if (path === "/api/admin/contacts" && method === "GET") return json(await adminContacts(env));
   if (path === "/api/admin/broadcast" && method === "POST") return json(await adminBroadcast(request, env));
   if (path === "/api/admin/audit" && method === "GET") return json(await adminAudit(env));
+  if (path === "/api/admin/export" && method === "GET") return adminExport(request, env, url);
   if (path === "/api/admin/bot/connect" && method === "POST") return adminBotConnect(request, env);
   if (path === "/api/admin/bot/profile" && method === "POST") return adminBotProfile(request, env);
   if (path === "/api/admin/business" && method === "GET") return json(await adminBusiness(env));
@@ -1980,8 +2154,10 @@ async function handleWebhook(request, env, secret) {
       .bind(Date.now(), botId)
       .run();
   }
+  // Telegram always echoes setWebhook's secret_token in this header, so a request
+  // without it cannot be a real update: reject instead of accepting silently.
   const headerSecret = request.headers.get("x-telegram-bot-api-secret-token");
-  if (headerSecret && !safeEqual(headerSecret, secret)) {
+  if (!headerSecret || !safeEqual(headerSecret, secret)) {
     return new Response("Unauthorized", { status: 401 });
   }
   let update;
@@ -2100,6 +2276,18 @@ function withAssetCache(path, response) {
 }
 
 export default {
+  // Cloudflare Cron Trigger (see wrangler.jsonc). Freebuff Sites has no cron, so
+  // the dashboard also refreshes a stale connection lazily in adminOverview.
+  async scheduled(event, env) {
+    try {
+      await ensureSchema(env);
+      await refreshBusinessConnections(env, { notify: true });
+      await saveSettings(env, { business_checked_at: String(Date.now()) });
+    } catch (error) {
+      await logAudit(env, "business.check_failed", String(error?.message || error), "cron");
+    }
+  },
+
   async fetch(request, env) {
     const url = new URL(request.url);
     const path = url.pathname;

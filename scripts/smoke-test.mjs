@@ -26,6 +26,11 @@ function check(name, condition, extra = "") {
 
 async function call(path, { method = "GET", body, headers = {}, useCookie = true } = {}) {
   const init = { method, headers: { ...headers } };
+  // Telegram always echoes setWebhook's secret_token in this header, and the
+  // Worker now requires it, so tests send it the way the real API does.
+  if (path.startsWith("/api/tg/") && !init.headers["x-telegram-bot-api-secret-token"]) {
+    init.headers["x-telegram-bot-api-secret-token"] = path.split("/").pop();
+  }
   if (useCookie && cookie) init.headers.cookie = cookie;
   if (body !== undefined) {
     init.headers["content-type"] = "application/json";
@@ -107,6 +112,16 @@ response = await call("/api/tg/deadbeefdeadbeef", {
   useCookie: false,
 });
 check("وبهوک با کلید اشتباه 404 است", response.status === 404);
+
+response = await worker.fetch(
+  new Request(`${base}${webhookPath}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(update(9, 1, "سلام")),
+  }),
+  env
+);
+check("وبهوک بدون هدر secret رد می‌شود", response.status === 401);
 
 /* first contact */
 response = await call(webhookPath, { method: "POST", body: update(1, 555, "سلام، قیمت اشتراک چنده؟"), useCookie: false });
@@ -206,6 +221,24 @@ result = await json("/api/admin/settings", {
   headers: { origin: "https://evil.example" },
 });
 check("درخواست با Origin بیگانه رد می‌شود", result.response.status === 403);
+
+/* export */
+response = await call("/api/admin/export?format=csv");
+const csvBytes = new Uint8Array(await response.arrayBuffer());
+const csv = new TextDecoder().decode(csvBytes);
+check(
+  "خروجی CSV با BOM و سرستون ساخته می‌شود",
+  response.status === 200 &&
+    csvBytes[0] === 0xef &&
+    csvBytes[1] === 0xbb &&
+    csvBytes[2] === 0xbf &&
+    csv.includes("chat_id") &&
+    csv.includes("555")
+);
+result = await json("/api/admin/export?format=json");
+check("خروجی JSON ساخته می‌شود", result.response.status === 200 && result.data.contacts.length === 3);
+result = await json("/api/admin/export?format=xml");
+check("فرمت ناشناختهٔ خروجی رد می‌شود", result.response.status === 400);
 
 /* audit + logout */
 result = await json("/api/admin/audit");

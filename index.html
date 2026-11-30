@@ -340,10 +340,7 @@
             </p>
             <ul class="plain-list">
               <li>نشست ۱۲ ساعته با کوکی HttpOnly و SameSite=Strict</li>
-              <li>
-                رمز نسخهٔ عمومی: <code>sinafxi</code>
-                <button class="copy-chip" type="button" data-copy="sinafxi">کپی</button>
-              </li>
+              <li>رمز و مسیر پنل در اولین اجرا در ترمینال چاپ می‌شود و هیچ‌جا منتشر نمی‌شود</li>
               <li>بدون دادهٔ نمایشی؛ فقط گفتگوها و قواعد خودت</li>
             </ul>
           </div>
@@ -366,7 +363,7 @@
             </label>
             <p class="login-msg" id="siteLoginMsg" role="status" aria-live="polite"></p>
             <button class="btn btn-primary btn-block" id="siteLoginBtn" type="submit">باز کردن پنل</button>
-            <p class="login-box-note">مسیر نسخهٔ عمومی: <code>/p/sinafxi</code></p>
+            <p class="login-box-note">مسیر پنل همان مسیر خصوصیِ <code>PANEL_SECRET</code> است.</p>
           </form>
         </div>
       </section>
@@ -395,7 +392,7 @@
             </details>
             <details class="faq-item glass-card">
               <summary>رمز پنل چیست و از کجا وارد شوم؟<span></span></summary>
-              <p>نسخهٔ عمومی گیت‌هاب با رمز دموی <code>sinafxi</code> و مسیر <code>/p/sinafxi</code> اجرا می‌شود. این رمز عمداً عمومی است تا همه بتوانند شروع کنند؛ <strong>قبل از استقرار واقعی حتماً هر سه مقدار رمز را عوض کنید.</strong></p>
+              <p>پنل یک مسیر خصوصی دارد که در <code>PANEL_SECRET</code> تعیین می‌شود. اگر پروژه را محلی اجرا کنید، اولین <code>npm start</code> رمز و مسیر را تصادفی می‌سازد و در ترمینال چاپ می‌کند؛ روی سرور، همان مقادیر را در Secrets بگذارید. <strong>رمز دموی <code>sinafxi</code> را هیچ‌وقت روی سرور واقعی نگه ندارید.</strong></p>
             </details>
             <details class="faq-item glass-card">
               <summary>برای شروع دقیقاً چه چیزی لازم است؟<span></span></summary>

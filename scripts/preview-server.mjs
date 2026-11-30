@@ -1,5 +1,6 @@
 import { createServer } from "node:http";
-import { copyFileSync, existsSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import worker from "../bot.js";
 import { createEnv, loadVars } from "./local-runtime.mjs";
 
@@ -11,14 +12,38 @@ if (!existsSync("dist/index.html")) {
   process.exit(1);
 }
 
-// A fresh copy/clone has no .dev.vars (secrets are not committed), so start from
-// the public demo values instead of failing with an empty panel password.
+// A fresh copy/clone has no .dev.vars (secrets are never committed). Generate
+// strong secrets instead of copying a known demo password: an install that keeps
+// `sinafxi` on a public server leaves the panel open to anyone.
+const random = (bytes) => randomBytes(bytes).toString("base64url");
+
 if (!existsSync(".dev.vars") && existsSync(".env.example")) {
-  copyFileSync(".env.example", ".dev.vars");
-  console.log(".dev.vars از .env.example ساخته شد (رمز دمو: sinafxi).");
+  const generated = {
+    ADMIN_PASSWORD: random(12),
+    PANEL_SECRET: randomBytes(12).toString("hex"),
+    SESSION_SECRET: random(24),
+    TOKEN_KEY: random(24),
+  };
+  const template = readFileSync(".env.example", "utf8");
+  const body = template
+    .split(/\r?\n/)
+    .map((line) => {
+      const match = line.match(/^([A-Z_]+)=(.*)$/);
+      if (!match || !(match[1] in generated)) return line;
+      return `${match[1]}=${generated[match[1]]}`;
+    })
+    .join("\n")
+    .trimEnd();
+  writeFileSync(".dev.vars", `${body}\n`);
+  console.log("اولین اجرا: رمزهای تصادفی ساخته و در .dev.vars ذخیره شد.");
+  console.log(`رمز پنل: ${generated.ADMIN_PASSWORD}`);
+  console.log(`مسیر پنل: /p/${generated.PANEL_SECRET}`);
 }
 
 const vars = loadVars();
+if (vars.ADMIN_PASSWORD === "sinafxi") {
+  console.log("هشدار: رمز دمو (sinafxi) هنوز فعال است؛ پیش از استفادهٔ واقعی آن را در .dev.vars عوض کنید.");
+}
 const { env, db } = createEnv({ dbPath: ".wrangler/local/preview.sqlite", vars });
 const panelPath = vars.PANEL_SECRET ? `/p/${vars.PANEL_SECRET}` : "";
 

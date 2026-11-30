@@ -33,7 +33,7 @@
         <h1>ورود به پنل خصوصی</h1>
         <p class="login-sub">این مسیر مخفی است و فقط با رمز عبور باز می‌شود. نشست شما پس از ۱۲ ساعت منقضی می‌شود.</p>
         <p class="demo-hint hidden" id="demoHint">
-          نسخهٔ دموی عمومی · رمز <code>sinafxi</code> · مسیر <code>/p/sinafxi</code>
+          رمز دمو فعال است · پیش از استفادهٔ واقعی <code>ADMIN_PASSWORD</code> را در <code>.dev.vars</code> یا Secrets عوض کنید.
         </p>
         <label class="field">
           <span>رمز عبور</span>
@@ -297,6 +297,9 @@
               <aside class="conv-pane">
                 <div class="pane-head">
                   <input id="conversationSearch" type="search" placeholder="جستجوی نام، یوزرنیم یا شناسه…" aria-label="جستجوی گفتگو" />
+                  <a class="icon-btn" id="exportLink" href="/api/admin/export?format=csv" download title="خروجی CSV از همهٔ گفتگوها" aria-label="خروجی CSV">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 11l5 5 5-5M4 21h16" /></svg>
+                  </a>
                   <button class="icon-btn" id="refreshInbox" type="button" aria-label="تازه‌سازی">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6" /></svg>
                   </button>
