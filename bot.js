@@ -482,6 +482,50 @@ async function tg(env, method, payload, tokenOverride = null) {
   }
 }
 
+// A registered webhook is not proof of a working one: Telegram keeps serving an
+// old URL (with an old secret) or keeps rejecting updates with 401. The main bot
+// and every extra bot go through this single check so the panel reports them the
+// same way.
+function webhookIssueOf(lastError) {
+  return /(^|\D)401(\D|$)|unauthorized/i.test(String(lastError || ""));
+}
+
+async function webhookHealth(env, token, hookSecret) {
+  const info = await tg(env, "getWebhookInfo", {}, token);
+  if (!info.ok) {
+    return {
+      checked: false,
+      stale: false,
+      issue: "",
+      urlMatches: false,
+      url: "",
+      lastError: String(info.description || "").slice(0, 300),
+      pending: 0,
+    };
+  }
+  const url = String(info.result?.url || "");
+  const lastError = String(info.result?.last_error_message || "").slice(0, 300);
+  let urlMatches = false;
+  if (url && hookSecret) {
+    try {
+      urlMatches = new URL(url).pathname === `/api/tg/${hookSecret}`;
+    } catch {
+      urlMatches = false;
+    }
+  }
+  const unauthorized = webhookIssueOf(lastError);
+  const stale = Boolean(url) && (!hookSecret || !urlMatches || unauthorized);
+  return {
+    checked: true,
+    stale,
+    issue: !stale ? "" : unauthorized ? "unauthorized" : !hookSecret ? "missing_secret" : "url_mismatch",
+    urlMatches,
+    url,
+    lastError,
+    pending: Number(info.result?.pending_update_count || 0),
+  };
+}
+
 function normalizeText(value) {
   return String(value || "")
     .toLowerCase()
@@ -866,8 +910,13 @@ async function adminBusiness(env) {
     "SELECT * FROM business_connections ORDER BY is_enabled DESC, updated_at DESC"
   ).all();
   const settings = await getSettings(env);
+  const { results: botRows } = await env.DB.prepare("SELECT id, username, label FROM bots").all();
+  const botNames = new Map(
+    (botRows || []).map((row) => [row.id, row.username ? `@${row.username}` : row.label || row.id])
+  );
+  const mainName = settings.bot_username ? `@${settings.bot_username}` : "ربات اصلی";
   return {
-    tokenConfigured: Boolean(String(env.TELEGRAM_BOT_TOKEN || "").trim()),
+    tokenConfigured: Boolean(String(env.TELEGRAM_BOT_TOKEN || "").trim()) || (botRows || []).length > 0,
     // Last sweep, whether it ran from the cron trigger or from an open dashboard.
     checkedAt: Number(settings.business_checked_at || 0),
     connections: (results || []).map((row) => {
@@ -879,6 +928,8 @@ async function adminBusiness(env) {
       }
       return {
         id: row.id,
+        botId: String(row.bot_id || "main"),
+        botName: String(row.bot_id || "main") === "main" ? mainName : botNames.get(row.bot_id) || String(row.bot_id),
         userId: row.user_id,
         userChatId: row.user_chat_id,
         name: row.user_name || "",
@@ -1496,6 +1547,36 @@ async function adminOverview(env) {
   const businessCheck = await env.DB.prepare(
     "SELECT last_checked_at, check_error FROM business_connections ORDER BY last_checked_at DESC LIMIT 1"
   ).first();
+  // Every bot can own Business connections, so the panel needs the newest sweep
+  // per bot instead of one global row.
+  const { results: businessRows } = await env.DB.prepare(
+    "SELECT bot_id, user_name, username, check_error, last_checked_at FROM business_connections ORDER BY last_checked_at DESC"
+  ).all();
+  const latestByBot = new Map();
+  for (const row of businessRows || []) {
+    const key = String(row.bot_id || "main");
+    if (!latestByBot.has(key)) latestByBot.set(key, row);
+  }
+  const businessIssues = [...latestByBot.entries()]
+    .filter(([, row]) => row.check_error)
+    .map(([botId, row]) => ({
+      botId,
+      account: row.user_name || row.username || "",
+      error: row.check_error,
+      checkedAt: Number(row.last_checked_at || 0),
+    }));
+  const botHealth = await collectBotHealth(env);
+  const extraBotNames = new Map(
+    botHealth.map((bot) => [bot.id, bot.username ? `@${bot.username}` : bot.label || bot.id])
+  );
+  for (const issue of businessIssues) {
+    issue.botName =
+      issue.botId === "main"
+        ? settings.bot_username
+          ? `@${settings.bot_username}`
+          : "ربات اصلی"
+        : extraBotNames.get(issue.botId) || issue.botId;
+  }
   const tokenConfigured = Boolean(String(env.TELEGRAM_BOT_TOKEN || "").trim());
   let webhookInfo = null;
   if (tokenConfigured) {
@@ -1555,6 +1636,22 @@ async function adminOverview(env) {
       webhookUrlMatches,
       webhookStale,
       webhookIssue,
+      botIssues: botHealth
+        .filter((bot) => bot.webhookStale || bot.status === "error")
+        .map((bot) => ({
+          id: bot.id,
+          label: bot.label,
+          username: bot.username,
+          status: bot.status,
+          webhookStale: bot.webhookStale,
+          webhookIssue: bot.webhookIssue,
+          webhookLastError: bot.webhookLastError,
+          webhookPending: bot.webhookPending,
+          lastError: bot.lastError,
+        })),
+      botCount: botHealth.length,
+      botOnline: botHealth.filter((bot) => bot.status === "online" && !bot.webhookStale).length,
+      businessIssues,
       businessLastCheckedAt:
         Number(businessCheck?.last_checked_at || 0) || Number(settings.business_checked_at || 0),
       businessCheckError: businessCheck?.check_error || "",
@@ -2063,16 +2160,23 @@ async function provisionBot(env, { token, label, origin }) {
   return { ...connected, username };
 }
 
-async function botList(env) {
+async function collectBotHealth(env) {
   const { results } = await env.DB.prepare("SELECT * FROM bots ORDER BY created_at DESC").all();
-  const settings = await getSettings(env);
-  return {
-    main: {
-      username: settings.bot_username || "",
-      tokenConfigured: Boolean(String(env.TELEGRAM_BOT_TOKEN || "").trim()),
-      webhookConfigured: Boolean(settings.webhook_secret),
-    },
-    bots: (results || []).map((row) => ({
+  const rows = results || [];
+  const bots = [];
+  for (const row of rows) {
+    const token = await openToken(env, row.token_enc);
+    const health = token
+      ? await webhookHealth(env, token, row.hook_secret)
+      : {
+          checked: false,
+          stale: false,
+          issue: "",
+          urlMatches: false,
+          lastError: "توکن این ربات قابل خواندن نیست.",
+          pending: 0,
+        };
+    bots.push({
       id: row.id,
       label: row.label || "",
       username: row.username || "",
@@ -2080,7 +2184,26 @@ async function botList(env) {
       lastError: row.last_error || "",
       createdAt: row.created_at,
       updatedAt: row.updated_at,
-    })),
+      tokenReadable: Boolean(token),
+      webhookStale: health.stale,
+      webhookIssue: health.issue,
+      webhookUrlMatches: health.urlMatches,
+      webhookLastError: health.lastError,
+      webhookPending: health.pending,
+    });
+  }
+  return bots;
+}
+
+async function botList(env) {
+  const settings = await getSettings(env);
+  return {
+    main: {
+      username: settings.bot_username || "",
+      tokenConfigured: Boolean(String(env.TELEGRAM_BOT_TOKEN || "").trim()),
+      webhookConfigured: Boolean(settings.webhook_secret),
+    },
+    bots: await collectBotHealth(env),
   };
 }
 

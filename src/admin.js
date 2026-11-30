@@ -414,7 +414,26 @@ function renderDashboard() {
         <div class="notice-actions"><button class="notice-btn" type="button" data-action="dashboard-webhook">ثبت دوبارهٔ وبهوک</button></div>
       </div>`);
     }
-    if (status.businessCheckError) {
+    for (const bot of status.botIssues || []) {
+      if (!bot.webhookStale) continue;
+      const name = bot.username ? `@${bot.username}` : bot.label || bot.id;
+      blocks.push(`<div class="notice-block">
+        <strong>وبهوک ${esc(name)} نیازمند به‌روزرسانی است</strong>
+        <span>${webhookIssueReason(bot)}</span>
+        <span class="notice-meta">${formatNumber(Number(bot.webhookPending) || 0)} به‌روزرسانی در انتظار پردازش</span>
+        <div class="notice-actions"><button class="notice-btn" type="button" data-action="bot-webhook-refresh" data-id="${esc(bot.id)}">ثبت دوبارهٔ وبهوک این ربات</button></div>
+      </div>`);
+    }
+    const businessIssues = (status.businessIssues || []).filter((item) => item.error);
+    for (const item of businessIssues) {
+      blocks.push(`<div class="notice-block">
+        <strong>بررسی خودکار اتصال Business ناموفق بود${item.botName ? ` · ${esc(item.botName)}` : ""}</strong>
+        <span>تلگرام برای این اتصال خطا برگرداند: <code dir="ltr">${esc(item.error)}</code></span>
+        <span class="notice-meta">آخرین بررسی خودکار: ${formatDate(item.checkedAt)}</span>
+        <div class="notice-actions"><button class="notice-btn" type="button" data-action="dashboard-business">بررسی دوبارهٔ اتصال Business</button></div>
+      </div>`);
+    }
+    if (!businessIssues.length && status.businessCheckError) {
       blocks.push(`<div class="notice-block">
         <strong>بررسی خودکار اتصال Business ناموفق بود</strong>
         <span>تلگرام برای این اتصال خطا برگرداند: <code dir="ltr">${esc(status.businessCheckError)}</code></span>
@@ -1026,6 +1045,13 @@ async function refreshBusinessCheck() {
   return data;
 }
 
+async function renewBotWebhook(id) {
+  const data = await api(`/api/admin/bots/${encodeURIComponent(id)}/connect`, { method: "POST" });
+  if (data.main) state.bots = { main: data.main, bots: data.bots || [] };
+  await refreshLiveState();
+  return data;
+}
+
 function webhookIssueReason(status) {
   if (status.webhookIssue === "unauthorized") {
     return "تلگرام برای وبهوک ثبت‌شده خطای ۴۰۱ می‌گیرد؛ یعنی به‌روزرسانی‌ها بدون هدر امن می‌رسند.";
@@ -1171,13 +1197,18 @@ function renderBusiness() {
 
   const businessAlert = $("#businessAlert");
   if (businessAlert) {
-    const failed = (data?.connections || []).find((item) => item.checkError);
-    if (failed) {
-      businessAlert.innerHTML =
-        `<strong>بررسی خودکار اتصال ناموفق بود</strong>` +
-        `<span>تلگرام برای این اتصال خطا برگرداند: <code dir="ltr">${esc(failed.checkError)}</code> — ممکن است اتصال قطع شده باشد. در تلگرام → Chat Automation دوباره وصل کنید و سپس بررسی را تکرار کنید.</span>` +
-        `<span class="notice-meta">آخرین بررسی خودکار: ${formatDate(failed.lastCheckedAt || data.checkedAt)}</span>` +
-        `<div class="notice-actions"><button class="notice-btn" type="button" data-action="retry-business-check">بررسی دوبارهٔ اتصال</button></div>`;
+    const failed = (data?.connections || []).filter((item) => item.checkError);
+    if (failed.length) {
+      businessAlert.innerHTML = failed
+        .map(
+          (item) => `<div class="notice-block">
+            <strong>بررسی خودکار اتصال ناموفق بود${item.botName ? ` · ${esc(item.botName)}` : ""}</strong>
+            <span>تلگرام برای این اتصال خطا برگرداند: <code dir="ltr">${esc(item.checkError)}</code> — ممکن است اتصال قطع شده باشد. در تلگرام → Chat Automation دوباره وصل کنید و سپس بررسی را تکرار کنید.</span>
+            <span class="notice-meta">آخرین بررسی خودکار: ${formatDate(item.lastCheckedAt || data.checkedAt)}</span>
+            <div class="notice-actions"><button class="notice-btn" type="button" data-action="retry-business-check">بررسی دوبارهٔ اتصال</button></div>
+          </div>`
+        )
+        .join("");
       businessAlert.classList.remove("hidden");
     } else {
       businessAlert.classList.add("hidden");
@@ -1198,17 +1229,72 @@ function renderBusiness() {
 }
 
 async function loadBotPage() {
-  const [overview, settingsData, businessData] = await Promise.all([
+  const [overview, settingsData, businessData, botsData] = await Promise.all([
     api("/api/admin/overview"),
     api("/api/admin/settings"),
     api("/api/admin/business"),
+    api("/api/admin/bots"),
   ]);
   state.overview = overview;
   state.settings = settingsData.settings;
   state.business = businessData;
+  state.bots = botsData;
   renderDashboard();
   renderBotStatus();
   renderBusiness();
+  renderExtraBots();
+}
+
+function renderExtraBots() {
+  const list = $("#extraBotsStatus");
+  const alert = $("#extraBotsAlert");
+  const empty = $("#extraBotsEmpty");
+  const badge = $("#extraBotsBadge");
+  if (!list || !alert) return;
+  const bots = state.bots?.bots || [];
+  const broken = bots.filter((bot) => bot.webhookStale || bot.status === "error");
+  badge.textContent = bots.length ? `${formatNumber(bots.length)} ربات` : "بدون ربات اضافه";
+  badge.className = `badge ${broken.length ? "warn" : bots.length ? "ok" : ""}`;
+  empty?.classList.toggle("hidden", bots.length > 0);
+
+  const rows = [];
+  const blocks = [];
+  for (const bot of bots) {
+    const name = bot.username ? `@${bot.username}` : bot.label || bot.id;
+    const webhook = bot.webhookStale
+      ? "ثبت شده · نیازمند به‌روزرسانی"
+      : bot.status === "online"
+        ? "ثبت شده"
+        : bot.status === "disabled"
+          ? "خاموش"
+          : "ثبت نشده";
+    rows.push([`ربات ${esc(name)}`, webhook]);
+    if (bot.webhookPending > 0) {
+      rows.push([`در انتظار پردازش · ${esc(name)}`, `${formatNumber(bot.webhookPending)} به‌روزرسانی`]);
+    }
+    const error = bot.webhookLastError || bot.lastError;
+    if (error) rows.push([`آخرین خطا · ${esc(name)}`, esc(error)]);
+    if (bot.webhookStale) {
+      blocks.push(`<div class="notice-block">
+        <strong>وبهوک ${esc(name)} نیازمند به‌روزرسانی است</strong>
+        <span>${webhookIssueReason(bot)}</span>
+        ${bot.webhookLastError ? `<span class="notice-meta">آخرین خطای تلگرام: <code dir="ltr">${esc(bot.webhookLastError)}</code></span>` : ""}
+        <div class="notice-actions"><button class="notice-btn" type="button" data-action="bot-webhook-refresh" data-id="${esc(bot.id)}">ثبت دوبارهٔ وبهوک</button></div>
+      </div>`);
+    } else if (bot.status === "error" && bot.lastError) {
+      blocks.push(`<div class="notice-block">
+        <strong>وبهوک ${esc(name)} ثبت نشد</strong>
+        <span>تلگرام خطا برگرداند: <code dir="ltr">${esc(bot.lastError)}</code></span>
+        <div class="notice-actions"><button class="notice-btn" type="button" data-action="bot-webhook-refresh" data-id="${esc(bot.id)}">تلاش دوباره برای اتصال</button></div>
+      </div>`);
+    }
+  }
+
+  list.innerHTML = rows
+    .map(([label, value]) => `<div class="status-row"><span>${label}</span><strong>${value}</strong></div>`)
+    .join("");
+  alert.innerHTML = blocks.join("");
+  alert.classList.toggle("hidden", blocks.length === 0);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1234,14 +1320,14 @@ function renderBots() {
   ];
 
   for (const bot of data.bots || []) {
-    const online = bot.status === "online";
+    const online = bot.status === "online" && !bot.webhookStale;
     rows.push(`<div class="bot-row">
       <div class="bot-body">
         <strong>${bot.username ? `@${esc(bot.username)}` : esc(bot.label || bot.id)}</strong>
         <small>${bot.label ? `${esc(bot.label)} · ` : ""}${online ? "وبهوک فعال" : esc(bot.lastError || "وبهوک غیرفعال")}</small>
       </div>
       <div class="bot-actions">
-        <span class="badge ${online ? "ok" : "warn"}">${online ? "آنلاین" : bot.status === "disabled" ? "خاموش" : "خطا"}</span>
+        <span class="badge ${online ? "ok" : "warn"}">${bot.webhookStale ? "نیازمند به‌روزرسانی" : online ? "آنلاین" : bot.status === "disabled" ? "خاموش" : "خطا"}</span>
         <button class="btn btn-soft btn-sm" type="button" data-bot-action="connect" data-bot-id="${esc(bot.id)}">${online ? "تازه‌سازی" : "آنلاین کن"}</button>
         <button class="icon-btn" type="button" data-bot-action="remove" data-bot-id="${esc(bot.id)}" aria-label="حذف ربات">✕</button>
       </div>
@@ -1454,6 +1540,26 @@ document.addEventListener("click", async (event) => {
     else if (action === "dismiss-dashboard-result") {
       state.dashboardResult = null;
       renderDashboard();
+    }     else if (action === "bot-webhook-refresh") {
+      const id = target.dataset.id;
+      target.disabled = true;
+      target.textContent = "در حال ثبت…";
+      try {
+        const data = await renewBotWebhook(id);
+        const bot = (data.bots || []).find((item) => item.id === id);
+        const name = bot?.username ? `@${bot.username}` : bot?.label || bot?.id || id;
+        state.dashboardResult =
+          bot && !bot.webhookStale
+            ? { ok: true, text: `وبهوک ${name} دوباره با secret_token ثبت شد.` }
+            : {
+                ok: false,
+                text: `وبهوک ${name} ثبت شد ولی هنوز سالم نیست${bot?.webhookLastError ? `: ${bot.webhookLastError}` : "."}`,
+              };
+      } catch (error) {
+        state.dashboardResult = { ok: false, text: error.message };
+      }
+      renderDashboard();
+      renderExtraBots();
     } else if (action === "dashboard-webhook") {
       target.disabled = true;
       target.textContent = "در حال ثبت…";
