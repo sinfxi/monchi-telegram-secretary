@@ -3475,6 +3475,16 @@ async function removeBotRow(env, row) {
   await env.DB.prepare("DELETE FROM bots WHERE id = ?").bind(row.id).run();
 }
 
+async function assertNotMainAlias(env, row) {
+  const mainUsername = String((await getSettings(env)).bot_username || "").toLowerCase();
+  if (mainUsername && String(row.username || "").toLowerCase() === mainUsername) {
+    throw new ApiError(
+      409,
+      "این ردیف همان ربات اصلی است؛ وبهوک و توکنش را از کارت ربات اصلی مدیریت کنید."
+    );
+  }
+}
+
 async function botSummaryForTelegram(env) {
   const { results } = await env.DB.prepare("SELECT * FROM bots ORDER BY created_at DESC").all();
   const rows = results || [];
@@ -3532,6 +3542,10 @@ async function provisionBot(env, { token, label, origin, customerId = 0 }) {
     throw new ApiError(400, `توکن پذیرفته نشد: ${String(me.description || "getMe").slice(0, 200)}`);
   }
   const username = String(me.result?.username || "");
+  const mainUsername = String((await getSettings(env)).bot_username || "").toLowerCase();
+  if (mainUsername && username.toLowerCase() === mainUsername) {
+    throw new ApiError(409, "این توکن همان ربات اصلی است؛ نیازی به افزودن دوباره ندارد.");
+  }
   const id = `b${randomHex(6)}`;
   const hook = randomHex(24);
   const now = Date.now();
@@ -3556,7 +3570,13 @@ async function provisionBot(env, { token, label, origin, customerId = 0 }) {
 
 async function collectBotHealth(env) {
   const { results } = await env.DB.prepare("SELECT * FROM bots ORDER BY created_at DESC").all();
-  const rows = results || [];
+  const mainUsername = String((await getSettings(env)).bot_username || "").toLowerCase();
+  // Older data can contain a second row for the same Telegram bot as the main
+  // token. It has no webhook of its own and must not look broken or be editable,
+  // so it is hidden instead of reported as a separate unhealthy bot.
+  const rows = (results || []).filter(
+    (row) => !(mainUsername && String(row.username || "").toLowerCase() === mainUsername)
+  );
   const bots = [];
   for (const row of rows) {
     const token = await openToken(env, row.token_enc);
@@ -3652,6 +3672,7 @@ async function botAction(request, env, id, action) {
   assertPrimary(env, new URL(request.url).origin);
   const row = await env.DB.prepare("SELECT * FROM bots WHERE id = ?").bind(id).first();
   if (!row) throw new ApiError(404, "ربات پیدا نشد.");
+  await assertNotMainAlias(env, row);
   const token = await openToken(env, row.token_enc);
   if (!token) throw new ApiError(409, "توکن این ربات قابل خواندن نیست؛ حذفش کنید و دوباره اضافه کنید.");
   const origin = new URL(request.url).origin;
@@ -3673,6 +3694,7 @@ async function botRemove(request, env, id) {
   assertPrimary(env, new URL(request.url).origin);
   const row = await env.DB.prepare("SELECT * FROM bots WHERE id = ?").bind(id).first();
   if (!row) throw new ApiError(404, "ربات پیدا نشد.");
+  await assertNotMainAlias(env, row);
   await removeBotRow(env, row);
   await logAudit(env, "bot.remove", `${id} @${row.username || ""}`, clientIp(request));
   return { ok: true, ...(await botList(env, new URL(request.url).origin)) };
