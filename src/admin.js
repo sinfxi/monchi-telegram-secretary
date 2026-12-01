@@ -2030,6 +2030,7 @@ $("#userForm")?.addEventListener("submit", async (event) => {
 /* customers                                                           */
 /* ------------------------------------------------------------------ */
 
+state.sales = [];
 const CUSTOMER_STATUS_LABELS = { active: "فعال", suspended: "غیرفعال", expired: "منقضی" };
 
 function customerDateInput(value) {
@@ -2099,16 +2100,64 @@ function renderCustomers() {
       <td><div class="cell-title">${esc(customer.name || customer.username)}</div><div class="cell-sub" dir="ltr">@${esc(customer.username)}${customer.company ? ` · ${esc(customer.company)}` : ""}</div></td>
       <td><span class="badge ${customer.status === "active" ? "ok" : "warn"}">${esc(customer.planTitle)}</span><div class="cell-sub">${esc(CUSTOMER_STATUS_LABELS[customer.status] || customer.status)} · ${formatNumber(customer.price)} ت</div></td>
       <td>${formatNumber(customer.botCount)} / ${formatNumber(customer.botLimit)}<div class="cell-sub">${formatNumber(customer.contactCount)} مخاطب</div></td>
-      <td>${customer.expiresAt ? formatDate(customer.expiresAt) : "بدون انقضا"}<div class="cell-sub">${customer.lastLogin ? relativeTime(customer.lastLogin) : "بدون ورود"}</div></td>
+      <td>${customer.expiresAt ? formatDate(customer.expiresAt) : "بدون انقضا"}<div class="cell-sub">${
+        customer.expiresAt
+          ? Number(customer.expiresAt) < Date.now()
+            ? "منقضی شده"
+            : `${formatNumber(Math.ceil((Number(customer.expiresAt) - Date.now()) / 86400000))} روز مانده`
+          : "بدون انقضا"
+      } · ${customer.lastLogin ? relativeTime(customer.lastLogin) : "بدون ورود"}</div></td>
       <td><div class="row-actions"><button class="icon-btn" type="button" data-action="edit-customer" data-id="${customer.id}" title="ویرایش" aria-label="ویرایش مشتری">✎</button><button class="icon-btn" type="button" data-action="delete-customer" data-id="${customer.id}" title="حذف" aria-label="حذف مشتری">✕</button></div></td>
     </tr>`)
     .join("");
 }
 
+const SALE_STATUS_LABELS = { review: "در انتظار تأیید", awaiting_receipt: "در انتظار رسید" };
+
+function renderSales() {
+  const sales = state.sales || [];
+  const badge = $("#salesBadge");
+  if (badge) {
+    badge.textContent = `${formatNumber(sales.length)} درخواست`;
+    badge.className = `badge ${sales.length ? "warn" : ""}`;
+  }
+  const empty = $("#salesEmpty");
+  if (empty) empty.classList.toggle("hidden", sales.length > 0);
+  const body = $("#salesBody");
+  if (!body) return;
+  body.innerHTML = sales
+    .map(
+      (sale) => `<tr>
+        <td><div class="cell-title">${esc(sale.name || sale.username || sale.chatId)}</div><div class="cell-sub" dir="ltr">${sale.username ? "@" + esc(sale.username) : esc(sale.chatId)}</div></td>
+        <td>${esc(sale.planTitle)}<div class="cell-sub">${formatNumber(sale.months)} ماه</div></td>
+        <td>${formatNumber(sale.amount)} ت</td>
+        <td><span class="badge ${sale.status === "review" ? "warn" : ""}">${esc(SALE_STATUS_LABELS[sale.status] || sale.status)}</span></td>
+        <td><div class="row-actions"><button class="icon-btn" type="button" data-action="approve-sale" data-id="${sale.id}" title="تأیید">✓</button><button class="icon-btn" type="button" data-action="reject-sale" data-id="${sale.id}" title="رد">✕</button></div></td>
+      </tr>`
+    )
+    .join("");
+}
+
+function renderBillingSettings() {
+  const data = state.billing;
+  if (!data) return;
+  $("#billingCard").value = data.card || "";
+  $("#billingHolder").value = data.holder || "";
+  $("#billingSupport").value = data.support || "";
+  $("#billingNote").value = data.note || "";
+  $("#billingTrial").value = String(data.trialDays || 7);
+  $("#billingSettingsBadge").textContent = data.gatewayReady ? "درگاه فعال" : "کارت‌به‌کارت";
+  $("#billingSettingsBadge").className = `badge ${data.gatewayReady ? "ok" : ""}`;
+}
+
 async function loadCustomers() {
   const data = await api("/api/admin/customers");
   state.customers = data.customers || [];
+  state.sales = await api("/api/admin/sales").then((result) => result.sales || []).catch(() => []);
+  state.billing = await api("/api/admin/billing").catch(() => null);
+  renderBillingSettings();
   renderCustomers();
+  renderSales();
   const link = $("#customerPortalLink");
   if (link) {
     const path = state.portalPath || "";
@@ -2151,8 +2200,32 @@ $("#customerForm")?.addEventListener("submit", async (event) => {
 });
 
 $("#customerCancel")?.addEventListener("click", resetCustomerForm);
+
+$("#billingSettingsForm")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = event.target.querySelector("button[type=submit]");
+  button.disabled = true;
+  try {
+    state.billing = await api("/api/admin/billing", {
+      method: "PUT",
+      body: {
+        card: $("#billingCard").value.trim(),
+        holder: $("#billingHolder").value.trim(),
+        support: $("#billingSupport").value.trim(),
+        note: $("#billingNote").value.trim(),
+        trialDays: Number($("#billingTrial").value) || 7,
+      },
+    });
+    renderBillingSettings();
+    toast("تنظیمات پرداخت ذخیره شد");
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    button.disabled = false;
+  }
+});
 $("#customerPlan")?.addEventListener("change", () => {
-  const plans = { starter: [0, 1], pro: [490000, 1], business: [990000, 3], agency: [1990000, 10] };
+  const plans = { trial: [0, 1], starter: [0, 1], pro: [490000, 1], business: [990000, 3], agency: [1990000, 10] };
   const [price, limit] = plans[$("#customerPlan").value] || plans.starter;
   if (!$("#customerId").value) {
     $("#customerPrice").value = price;
@@ -2171,6 +2244,16 @@ document.addEventListener("click", async (event) => {
   const chatId = Number(target.dataset.chat);
 
   try {
+    if (action === "approve-sale" || action === "reject-sale") {
+      if (action === "reject-sale" && !confirm("این درخواست رد شود؟")) return;
+      await api(`/api/admin/sales/${target.dataset.id}/${action === "approve-sale" ? "approve" : "reject"}`, {
+        method: "POST",
+      });
+      await loadCustomers();
+      if (action === "approve-sale") await loadOverview();
+      toast(action === "approve-sale" ? "حساب ساخته/تمدید شد و به مشتری اطلاع داده شد." : "درخواست رد شد.");
+      return;
+    }
     if (action === "open-chat") await openChat(chatId);
     else if (action === "edit-rule") openRuleModal(state.rules.find((rule) => Number(rule.id) === Number(target.dataset.id)));
     else if (action === "delete-rule") await deleteRule(Number(target.dataset.id));

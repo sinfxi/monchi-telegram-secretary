@@ -10,6 +10,7 @@ const TITLES = {
   inbox: ["گفتگوها", "پیام‌های مخاطبین ربات‌های شما"],
   rules: ["قواعد پاسخ", "پاسخ‌های خودکار مخصوص هر ربات"],
   settings: ["تنظیمات منشی", "متن‌ها، ساعات کاری و رفتار هر ربات"],
+  billing: ["اشتراک و پرداخت", "تمدید، فاکتور و اعلان‌ها"],
 };
 
 const state = {
@@ -22,6 +23,7 @@ const state = {
   view: "dashboard",
   rules: [],
   settings: null,
+  billing: null,
 };
 
 function esc(value) {
@@ -170,6 +172,7 @@ function switchView(view) {
   if (view === "inbox") loadInbox().catch((error) => toast(error.message, "error"));
   if (view === "rules") loadRules().catch((error) => toast(error.message, "error"));
   if (view === "settings") loadSettings().catch((error) => toast(error.message, "error"));
+  if (view === "billing") loadBilling().catch((error) => toast(error.message, "error"));
 }
 
 $$("[data-view]").forEach((node) => node.addEventListener("click", () => switchView(node.dataset.view)));
@@ -227,7 +230,7 @@ function renderOverview() {
   if (expired || customer.status === "suspended") {
     warning.classList.remove("hidden");
     $("#planWarningText").textContent = expired
-      ? "اشتراک شما به پایان رسیده است. برای تمدید با پشتیبانی تماس بگیرید."
+      ? "اشتراک شما به پایان رسیده است. از دکمهٔ تمدید، فاکتور بسازید."
       : "حساب شما غیرفعال است. برای فعال‌سازی با پشتیبانی تماس بگیرید.";
   } else {
     warning.classList.add("hidden");
@@ -620,5 +623,210 @@ async function sendReply(event) {
     button.disabled = false;
   }
 }
+
+
+/* ------------------------------------------------------------------ */
+/* subscription & billing                                              */
+/* ------------------------------------------------------------------ */
+
+const INVOICE_STATUS = {
+  pending: "در انتظار پرداخت",
+  review: "در انتظار تأیید",
+  paid: "پرداخت‌شده",
+  rejected: "ردشده",
+  canceled: "لغوشده",
+};
+
+function daysLeftOf(expiresAt) {
+  if (!Number(expiresAt)) return null;
+  return Math.ceil((Number(expiresAt) - Date.now()) / 86400_000);
+}
+
+function renderBilling(data) {
+  const customer = data.customer || {};
+  const plan = data.plan || {};
+  const usage = data.usage || {};
+  const days = daysLeftOf(customer.expiresAt);
+  const expired = customer.status === "expired" || (days !== null && days < 0);
+  $("#billingBadge").textContent = expired ? "منقضی" : customer.status === "suspended" ? "غیرفعال" : "فعال";
+  $("#billingBadge").className = `badge ${expired || customer.status === "suspended" ? "warn" : "ok"}`;
+  $("#billingStatus").innerHTML = [
+    ["پلن", esc(plan.title || "—")],
+    ["هزینهٔ ماهانه", `${money.format(Number(data.monthlyPrice) || 0)} تومان`],
+    ["سقف ربات", `${num(customer.botLimit)} ربات`],
+    ["تاریخ تمدید", customer.expiresAt ? date(customer.expiresAt) : "بدون انقضا"],
+    ["روزهای باقی‌مانده", days === null ? "—" : days < 0 ? "منقضی" : `${num(days)} روز`],
+    ["مصرف این ماه", `${num(usage.used)} از ${num(usage.limit)} پاسخ خودکار`],
+  ]
+    .map(([label, value]) => `<div class="status-row"><span>${label}</span><strong>${value}</strong></div>`)
+    .join("");
+  const ratio = Number(usage.limit) > 0 ? Math.min(100, (Number(usage.used) / Number(usage.limit)) * 100) : 0;
+  $("#billingUsageBar").style.width = `${ratio}%`;
+  $("#billingUsageBar").className = ratio >= 90 ? "danger" : ratio >= 70 ? "warn" : "";
+
+  const months = data.months || [1, 3, 6, 12];
+  $("#renewMonths").innerHTML = months
+    .map((count) => `<option value="${count}">${count} ماه · ${money.format((Number(data.monthlyPrice) || 0) * count)} ت</option>`)
+    .join("");
+  updateRenewAmount();
+
+  const billing = data.billing || {};
+  $("#payInfo").innerHTML = [
+    ["شمارهٔ کارت", billing.card ? `<span dir="ltr">${esc(billing.card)}</span>` : "با پشتیبانی تماس بگیرید"],
+    ["به نام", billing.holder ? esc(billing.holder) : "—"],
+    ["پشتیبانی", billing.support ? esc(billing.support) : "—"],
+    ["روش پرداخت", billing.gatewayReady ? "درگاه آنلاین یا کارت‌به‌کارت" : "کارت‌به‌کارت"],
+  ]
+    .map(([label, value]) => `<div class="status-row"><span>${label}</span><strong>${value}</strong></div>`)
+    .join("") + (billing.note ? `<p class="hint-box">${esc(billing.note)}</p>` : "");
+
+  const invoices = data.invoices || [];
+  $("#invoicesEmpty").classList.toggle("hidden", invoices.length > 0);
+  $("#invoicesBody").innerHTML = invoices
+    .map(
+      (invoice) => `<tr>
+        <td><strong>#${invoice.id}</strong><small class="muted-line">${esc(INVOICE_STATUS[invoice.status] || invoice.status)}</small></td>
+        <td>${num(invoice.months)} ماه</td>
+        <td>${money.format(invoice.amount)} ت${invoice.discountAmount ? `<small class="muted-line">تخفیف ${money.format(invoice.discountAmount)}</small>` : ""}</td>
+        <td><span class="badge ${invoice.status === "paid" ? "ok" : invoice.status === "rejected" ? "warn" : ""}">${esc(INVOICE_STATUS[invoice.status] || invoice.status)}</span></td>
+        <td>${invoice.paidAt ? date(invoice.paidAt) : date(invoice.createdAt)}</td>
+      </tr>`
+    )
+    .join("");
+
+  const open = invoices.find((invoice) => invoice.status === "pending" || invoice.status === "review");
+  const proofForm = $("#proofForm");
+  proofForm.classList.toggle("hidden", !open);
+  if (open) {
+    $("#proofInvoiceId").value = open.id;
+    $("#invoiceBox").classList.remove("hidden");
+    $("#invoiceBox").innerHTML = `<strong>فاکتور #${open.id}</strong><span>مبلغ ${money.format(open.amount)} تومان · ${num(open.months)} ماه — بعد از واریز، کد پیگیری را ثبت کنید.</span>`;
+  }
+  $("#gatewayBtn").classList.toggle("hidden", !(open && billing.gatewayReady));
+  if (open && billing.gatewayReady) $("#gatewayBtn").dataset.invoice = String(open.id);
+
+  $("#accountChatId").value = customer.telegramChatId || "";
+  $("#accountNotify").value = customer.notifyTelegram ? "1" : "0";
+
+  const referral = data.referral || {};
+  $("#referralBadge").textContent = referral.code || "—";
+  $("#referralStatus").innerHTML = [
+    ["کد دعوت", `<span dir="ltr">${esc(referral.code || "—")}</span>`],
+    ["دعوت‌شده‌ها", num(referral.invited)],
+    ["هدیهٔ هر خرید", `${num(referral.bonusDays)} روز`],
+  ]
+    .map(([label, value]) => `<div class="status-row"><span>${label}</span><strong>${value}</strong></div>`)
+    .join("");
+  $("#copyReferralBtn").dataset.link = referral.link || "";
+}
+
+function updateRenewAmount() {
+  const months = Number($("#renewMonths")?.value) || 1;
+  const price = Number(state.billing?.monthlyPrice) || 0;
+  $("#renewAmount").textContent = price ? `${money.format(price * months)} تومان` : "مبلغ با پشتیبانی هماهنگ می‌شود";
+}
+
+async function loadBilling() {
+  const data = await api("/api/portal/billing");
+  state.billing = data;
+  state.customer = data.customer || state.customer;
+  renderBilling(data);
+}
+
+$("#renewMonths")?.addEventListener("change", updateRenewAmount);
+
+$("#renewForm")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = event.target.querySelector("button[type=submit]");
+  button.disabled = true;
+  try {
+    const data = await api("/api/portal/billing/invoice", {
+      method: "POST",
+      body: { months: Number($("#renewMonths").value) || 1, code: $("#renewCode").value.trim() },
+    });
+    $("#renewCode").value = "";
+    toast(`فاکتور #${data.invoice.id} ساخته شد`);
+    await loadBilling();
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    button.disabled = false;
+  }
+});
+
+$("#proofForm")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = event.target.querySelector("button[type=submit]");
+  button.disabled = true;
+  try {
+    await api("/api/portal/billing/proof", {
+      method: "POST",
+      body: { id: Number($("#proofInvoiceId").value), reference: $("#proofRef").value.trim() },
+    });
+    $("#proofRef").value = "";
+    toast("رسید ثبت شد؛ منتظر تأیید مدیر بمانید");
+    await loadBilling();
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    button.disabled = false;
+  }
+});
+
+$("#gatewayBtn")?.addEventListener("click", async (event) => {
+  const id = Number(event.target.dataset.invoice || 0);
+  if (!id) return;
+  event.target.disabled = true;
+  try {
+    const data = await api("/api/portal/billing/checkout", { method: "POST", body: { id } });
+    window.location.href = data.payUrl;
+  } catch (error) {
+    toast(error.message, "error");
+    event.target.disabled = false;
+  }
+});
+
+$("#accountForm")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try {
+    await api("/api/portal/account", {
+      method: "PUT",
+      body: {
+        telegram_chat_id: $("#accountChatId").value.trim(),
+        notify_telegram: $("#accountNotify").value === "1",
+      },
+    });
+    toast("حساب ذخیره شد");
+    await loadBilling();
+  } catch (error) {
+    toast(error.message, "error");
+  }
+});
+
+$("#passwordForm")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try {
+    await api("/api/portal/account/password", {
+      method: "PUT",
+      body: { current: $("#passwordCurrent").value, next: $("#passwordNext").value },
+    });
+    $("#passwordCurrent").value = "";
+    $("#passwordNext").value = "";
+    toast("رمز عوض شد");
+  } catch (error) {
+    toast(error.message, "error");
+  }
+});
+
+$("#copyReferralBtn")?.addEventListener("click", async (event) => {
+  const link = event.target.dataset.link || "";
+  if (!link) return;
+  try {
+    await navigator.clipboard.writeText(link);
+    toast("لینک دعوت کپی شد");
+  } catch {
+    toast(link);
+  }
+});
 
 init();

@@ -452,7 +452,7 @@
                   </div>
                   <label class="field"><span>شرکت</span><input id="customerCompany" type="text" maxlength="80" placeholder="اختیاری" /></label>
                   <div class="grid-2">
-                    <label class="field"><span>پلن</span><select id="customerPlan"><option value="starter">شروع</option><option value="pro">حرفه‌ای</option><option value="business">کسب‌وکار</option><option value="agency">آژانس</option></select></label>
+                    <label class="field"><span>پلن</span><select id="customerPlan"><option value="trial">آزمایشی</option><option value="starter">شروع</option><option value="pro">حرفه‌ای</option><option value="business">کسب‌وکار</option><option value="agency">آژانس</option></select></label>
                     <label class="field"><span>وضعیت</span><select id="customerStatus"><option value="active">فعال</option><option value="suspended">غیرفعال</option><option value="expired">منقضی</option></select></label>
                   </div>
                   <div class="grid-2">
@@ -474,6 +474,30 @@
                 </div>
               </article>
             </div>
+
+            <article class="card" style="margin-top:1rem">
+              <div class="card-head"><div><h2>تنظیمات پرداخت</h2><p>همین اطلاعات در منوی خرید ربات و صفحهٔ تمدید مشتری نمایش داده می‌شود.</p></div><span class="badge" id="billingSettingsBadge">—</span></div>
+              <form id="billingSettingsForm" class="stack-sm" autocomplete="off">
+                <div class="grid-2">
+                  <label class="field"><span>شمارهٔ کارت</span><input id="billingCard" type="text" dir="ltr" maxlength="60" placeholder="6037-1234-5678-9012" /></label>
+                  <label class="field"><span>به نام</span><input id="billingHolder" type="text" maxlength="80" placeholder="نام صاحب کارت" /></label>
+                </div>
+                <div class="grid-2">
+                  <label class="field"><span>آیدی پشتیبانی</span><input id="billingSupport" type="text" dir="ltr" maxlength="80" placeholder="@IM_sinafxi" /></label>
+                  <label class="field"><span>روزهای آزمایشی ثبت‌نام</span><input id="billingTrial" type="number" min="1" max="30" /></label>
+                </div>
+                <label class="field"><span>توضیح پرداخت</span><textarea id="billingNote" rows="2" maxlength="400"></textarea></label>
+                <div class="save-bar"><span>کارت‌به‌کارت؛ تأیید رسید از تلگرام یا همین پنل</span><button class="btn btn-primary" type="submit">ذخیرهٔ تنظیمات پرداخت</button></div>
+              </form>
+            </article>
+
+            <article class="card" style="margin-top:1rem">
+              <div class="card-head"><div><h2>درخواست‌های اشتراک (از ربات)</h2><p>رسیدهایی که از ربات آمده‌اند؛ تأیید یعنی ساخت یا تمدید خودکار حساب و ارسال پنل به مشتری.</p></div><span class="badge" id="salesBadge">۰</span></div>
+              <div class="table-wrap">
+                <table class="table"><thead><tr><th>مشتری</th><th>پلن</th><th>مبلغ</th><th>وضعیت</th><th></th></tr></thead><tbody id="salesBody"></tbody></table>
+                <div class="empty hidden" id="salesEmpty"><strong>درخواستی نیست</strong><span>وقتی کسی از ربات رسید بفرستد، همین‌جا ظاهر می‌شود.</span></div>
+              </div>
+            </article>
           </section>
 
           <!-- bot -->

@@ -16,11 +16,67 @@ const PORTAL_MAX_AGE = 7 * 24 * 60 * 60; // seconds
 const PORTAL_COOKIE = "monchi_portal";
 const CUSTOMER_STATUSES = ["active", "suspended", "expired"];
 const CUSTOMER_PLANS = {
-  starter: { title: "شروع", price: 0, botLimit: 1 },
-  pro: { title: "حرفه‌ای", price: 490000, botLimit: 1 },
-  business: { title: "کسب‌وکار", price: 990000, botLimit: 3 },
-  agency: { title: "آژانس", price: 1990000, botLimit: 10 },
+  trial: {
+    title: "آزمایشی",
+    price: 0,
+    botLimit: 1,
+    messageLimit: 300,
+    operators: 1,
+    seats: 0,
+    features: ["۷ روز رایگان", "۱ ربات", "۳۰۰ پاسخ خودکار", "همهٔ قواعد و تنظیمات"],
+  },
+  starter: {
+    title: "شروع",
+    price: 0,
+    botLimit: 1,
+    messageLimit: 1000,
+    operators: 1,
+    seats: 0,
+    features: ["۱ ربات", "۱٬۰۰۰ پاسخ خودکار در ماه", "قواعد و ساعات کاری", "پنل مشتری"],
+  },
+  pro: {
+    title: "حرفه‌ای",
+    price: 490000,
+    botLimit: 1,
+    messageLimit: 5000,
+    operators: 2,
+    seats: 0,
+    features: ["۱ ربات", "۵٬۰۰۰ پاسخ خودکار در ماه", "۲ اپراتور", "گزارش ارزش هفتگی"],
+  },
+  business: {
+    title: "کسب‌وکار",
+    price: 990000,
+    botLimit: 3,
+    messageLimit: 20000,
+    operators: 5,
+    seats: 0,
+    features: ["۳ ربات", "۲۰٬۰۰۰ پاسخ خودکار در ماه", "۵ اپراتور", "پشتیبانی اولویت‌دار"],
+  },
+  agency: {
+    title: "آژانس",
+    price: 1990000,
+    botLimit: 10,
+    messageLimit: 60000,
+    operators: 10,
+    seats: 10,
+    features: ["۱۰ ربات", "۶۰٬۰۰۰ پاسخ خودکار در ماه", "۱۰ اپراتور", "ساخت حساب برای مشتریان (نمایندگی)"],
+  },
 };
+const PLAN_MONTH_DAYS = 30;
+const RENEW_MONTHS = [1, 3, 6, 12];
+
+function planOf(plan) {
+  return CUSTOMER_PLANS[plan] || CUSTOMER_PLANS.starter;
+}
+
+function monthStart(ms = Date.now()) {
+  const date = new Date(ms);
+  return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1);
+}
+
+function monthKey(ms = Date.now()) {
+  return new Date(ms).toISOString().slice(0, 7);
+}
 function primaryOrigin(env) {
   return String(env.PRIMARY_ORIGIN || "").trim().replace(/\/+$/, "");
 }
@@ -105,6 +161,60 @@ const DEFAULTS = {
   site_maintenance: "0",
   site_maintenance_text: "سایت موقتاً در حال به‌روزرسانی است. لطفاً کمی بعد سر بزنید.",
   site_analytics: "1",
+  // Billing and subscription lifecycle. The owner edits these from the panel;
+  // they are never exposed as secrets because they are meant to be paid to.
+  billing_card: "",
+  billing_holder: "",
+  billing_note: "پس از واریز، کد پیگیری یا ۴ رقم آخر کارت را اینجا ثبت کنید تا فاکتور تأیید شود.",
+  billing_support: "@IM_sinafxi",
+  trial_days: "7",
+  referral_bonus_days: "30",
+  billing_checked_at: "0",
+};
+
+// Ready-made Persian rule packs so a new customer sees the bot work in the
+// first minute instead of writing every answer from scratch.
+const RULE_PACKS = {
+  clinic: {
+    title: "کلینیک و مطب",
+    rules: [
+      { name: "ساعت کاری", keywords: "ساعت, ساعت کاری, باز هستید, تعطیل", reply: "ساعات کاری ما: شنبه تا چهارشنبه ۹ تا ۱۷ و پنجشنبه ۹ تا ۱۳. برای مراجعه، لطفاً از قبل هماهنگ کنید." },
+      { name: "آدرس", keywords: "آدرس, کجا, نشانی, موقعیت", reply: "آدرس مطب را اینجا بنویسید و در صورت نیاز لینک موقعیت را بفرستید." },
+      { name: "نوبت", keywords: "نوبت, وقت, رزرو, appointment", reply: "برای گرفتن نوبت، نام و شماره تماس خودتان را بفرستید؛ همکاران ما در اولین فرصت هماهنگ می‌کنند." },
+      { name: "تعرفه", keywords: "قیمت, تعرفه, هزینه, ویزیت", reply: "تعرفهٔ ویزیت را اینجا بنویسید. برای خدمات تخصصی، بعد از بررسی وضعیت، هزینهٔ دقیق اعلام می‌شود." },
+      { name: "بیمه", keywords: "بیمه, دفترچه, تکمیلی", reply: "برای اطلاع از پوشش بیمه‌ای، نوع بیمهٔ خود را بنویسید تا راهنمایی کنیم." },
+    ],
+  },
+  shop: {
+    title: "فروشگاه",
+    rules: [
+      { name: "ارسال", keywords: "ارسال, پست, تیپاکس, چند روز", reply: "سفارش‌ها هر روز کاری ارسال می‌شوند؛ زمان تحویل بین ۲ تا ۴ روز کاری است." },
+      { name: "پرداخت", keywords: "پرداخت, کارت به کارت, درگاه, علی الحساب", reply: "پرداخت پس از تأیید سفارش انجام می‌شود؛ لینک یا شمارهٔ کارت توسط همکاران ارسال می‌شود." },
+      { name: "موجودی", keywords: "موجود, موجودی, رنگ, سایز", reply: "برای بررسی موجودی، نام محصول و رنگ/سایز مورد نظر را بفرستید." },
+      { name: "مرجوعی", keywords: "مرجوع, بازگشت, تعویض, خراب", reply: "تا ۷ روز پس از دریافت، در صورت سالم بودن بسته‌بندی امکان تعویض وجود دارد. عکس محصول را بفرستید." },
+      { name: "تخفیف", keywords: "تخفیف, کد, کوپن, حراج", reply: "تخفیف‌های فعال در کانال ما اعلام می‌شود؛ کد تخفیف را همین‌جا بفرستید تا بررسی شود." },
+    ],
+  },
+  education: {
+    title: "آموزشگاه",
+    rules: [
+      { name: "دوره‌ها", keywords: "دوره, کلاس, آموزش, ثبت نام", reply: "دوره‌های فعال و شروع ترم را اینجا بنویسید؛ برای مشاورهٔ رایگان نام و شماره بفرستید." },
+      { name: "شهریه", keywords: "شهریه, قیمت, هزینه, اقساط", reply: "شهریه هر دوره را اینجا بنویسید. امکان پرداخت اقساطی هم وجود دارد." },
+      { name: "مدرک", keywords: "مدرک, گواهی, Certificate", reply: "در پایان دوره، گواهی معتبر پایان دوره صادر می‌شود." },
+      { name: "کلاس آنلاین", keywords: "آنلاین, حضوری, ضبط", reply: "کلاس‌ها هم حضوری و هم آنلاین برگزار می‌شوند و فایل ضبط‌شده در اختیار شما قرار می‌گیرد." },
+      { name: "مشاوره", keywords: "مشاوره, تعیین سطح, مشاور", reply: "برای مشاوره و تعیین سطح، نام، سن و هدف خود را بنویسید تا همکاران تماس بگیرند." },
+    ],
+  },
+  services: {
+    title: "خدمات و تعمیرات",
+    rules: [
+      { name: "هزینه", keywords: "هزینه, قیمت, نرخ, چند", reply: "هزینه بعد از بررسی و بازدید مشخص می‌شود؛ بازدید اولیه رایگان است." },
+      { name: "زمان انجام", keywords: "چقدر طول, زمان, کی آماده, تحویل", reply: "زمان انجام کار معمولاً ۱ تا ۳ روز کاری است و پس از بررسی دقیق اعلام می‌شود." },
+      { name: "گارانتی", keywords: "گارانتی, ضمانت, تعهد", reply: "خدمات انجام‌شده تا ۳ ماه گارانتی دارند؛ در صورت مشکل همان‌جا پیام بدهید." },
+      { name: "مراجعه", keywords: "مراجعه, آدرس, کجا, حضور", reply: "آدرس کارگاه/دفتر را اینجا بنویسید و برای هماهنگی زمان، نام و شماره بفرستید." },
+      { name: "فوری", keywords: "فوری, اضطراری, امروز", reply: "برای کار فوری، شماره تماس خود را بفرستید؛ در سریع‌ترین زمان هماهنگ می‌کنیم." },
+    ],
+  },
 };
 
 const SCHEMA = [
@@ -244,6 +354,69 @@ const SCHEMA = [
     updated_at INTEGER NOT NULL,
     PRIMARY KEY (bot_id, key)
   )`,
+  `CREATE TABLE IF NOT EXISTS invoices (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    customer_id INTEGER NOT NULL,
+    months INTEGER NOT NULL DEFAULT 1,
+    amount INTEGER NOT NULL DEFAULT 0,
+    discount_code TEXT NOT NULL DEFAULT '',
+    discount_amount INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'pending',
+    method TEXT NOT NULL DEFAULT 'card',
+    reference TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    paid_at INTEGER NOT NULL DEFAULT 0
+  )`,
+  `CREATE TABLE IF NOT EXISTS sales (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    bot_id TEXT NOT NULL DEFAULT 'main',
+    chat_id INTEGER NOT NULL,
+    telegram_user_id INTEGER NOT NULL DEFAULT 0,
+    name TEXT NOT NULL DEFAULT '',
+    username TEXT NOT NULL DEFAULT '',
+    phone TEXT NOT NULL DEFAULT '',
+    plan TEXT NOT NULL DEFAULT 'pro',
+    months INTEGER NOT NULL DEFAULT 1,
+    amount INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'draft',
+    receipt_file_id TEXT NOT NULL DEFAULT '',
+    receipt_type TEXT NOT NULL DEFAULT '',
+    customer_id INTEGER NOT NULL DEFAULT 0,
+    note TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_sales_status ON sales(status, created_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_sales_chat ON sales(chat_id, status)`,
+  `CREATE TABLE IF NOT EXISTS customer_users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    customer_id INTEGER NOT NULL,
+    username TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL DEFAULT '',
+    role TEXT NOT NULL DEFAULT 'agent',
+    pass_hash TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    last_login INTEGER NOT NULL DEFAULT 0
+  )`,
+  `CREATE TABLE IF NOT EXISTS notice_log (
+    customer_id INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    period_key TEXT NOT NULL,
+    sent_at INTEGER NOT NULL,
+    PRIMARY KEY (customer_id, kind, period_key)
+  )`,
+  `CREATE TABLE IF NOT EXISTS discounts (
+    code TEXT PRIMARY KEY,
+    percent INTEGER NOT NULL DEFAULT 10,
+    max_uses INTEGER NOT NULL DEFAULT 0,
+    uses INTEGER NOT NULL DEFAULT 0,
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_invoices_customer ON invoices(customer_id, created_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_invoices_status ON invoices(status, created_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_customer_users_tenant ON customer_users(customer_id)`,
   `CREATE INDEX IF NOT EXISTS idx_messages_chat ON messages(chat_id, id)`,
   `CREATE TABLE IF NOT EXISTS leads (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -290,6 +463,13 @@ async function ensureSchema(env) {
       await ensureColumn(env, "contacts", "tags", "TEXT NOT NULL DEFAULT ''");
       await ensureColumn(env, "contacts", "note", "TEXT NOT NULL DEFAULT ''");
       await ensureColumn(env, "bots", "customer_id", "INTEGER NOT NULL DEFAULT 0");
+      await ensureColumn(env, "customers", "telegram_chat_id", "TEXT NOT NULL DEFAULT ''");
+      await ensureColumn(env, "customers", "notify_telegram", "INTEGER NOT NULL DEFAULT 0");
+      await ensureColumn(env, "customers", "referral_code", "TEXT NOT NULL DEFAULT ''");
+      await ensureColumn(env, "customers", "referred_by", "INTEGER NOT NULL DEFAULT 0");
+      await ensureColumn(env, "customers", "referral_rewarded", "INTEGER NOT NULL DEFAULT 0");
+      await ensureColumn(env, "customers", "message_limit", "INTEGER NOT NULL DEFAULT 0");
+      await ensureColumn(env, "customers", "parent_id", "INTEGER NOT NULL DEFAULT 0");
       await ensureColumn(env, "rules", "bot_id", "TEXT NOT NULL DEFAULT 'main'");
       await ensureColumn(env, "rules", "window_from", "TEXT NOT NULL DEFAULT ''");
       await ensureColumn(env, "rules", "window_to", "TEXT NOT NULL DEFAULT ''");
@@ -503,16 +683,17 @@ async function verifySession(env, token) {
   }
 }
 
-async function createPortalSession(env, customer) {
+async function createPortalSession(env, customer, operator = null) {
   const payload = b64url(
     encoder.encode(
       JSON.stringify({
         exp: Date.now() + PORTAL_MAX_AGE * 1000,
         n: randomHex(8),
         c: Number(customer.id),
-        u: customer.username,
+        u: operator ? operator.username : customer.username,
         e: Number(customer.session_epoch || 0),
         r: "customer",
+        o: operator ? Number(operator.id) : 0,
       })
     )
   );
@@ -540,10 +721,40 @@ async function verifyPortalSession(env, token) {
     const customer = await env.DB.prepare("SELECT * FROM customers WHERE id = ?")
       .bind(Number(data.c) || 0)
       .first();
-    if (!customer || customer.status !== "active") return null;
-    if (Number(customer.expires_at || 0) > 0 && Number(customer.expires_at) < Date.now()) return null;
+    // A suspended account loses access at once. An expired one may still sign in
+    // so it can pay and renew from the portal instead of contacting support.
+    if (!customer || customer.status === "suspended") return null;
     if (Number(data.e) !== Number(customer.session_epoch || 0)) return null;
-    return { customerId: Number(customer.id), username: customer.username, role: "customer", customer };
+    let operator = {
+      id: 0,
+      username: customer.username,
+      name: customer.name || customer.username,
+      role: "owner",
+    };
+    if (Number(data.o) > 0) {
+      const row = await env.DB.prepare(
+        "SELECT * FROM customer_users WHERE id = ? AND customer_id = ?"
+      )
+        .bind(Number(data.o), Number(customer.id))
+        .first();
+      if (!row) return null;
+      operator = {
+        id: Number(row.id),
+        username: row.username,
+        name: row.name || row.username,
+        role: row.role === "viewer" ? "viewer" : "agent",
+      };
+    }
+    const expired =
+      Number(customer.expires_at || 0) > 0 && Number(customer.expires_at) < Date.now();
+    return {
+      customerId: Number(customer.id),
+      username: operator.username,
+      role: operator.role,
+      operator,
+      customer,
+      expired,
+    };
   } catch {
     return null;
   }
@@ -1137,6 +1348,35 @@ async function autoRespond(
   { chatId, from, text, contact, businessConnectionId = null, business = null, botId = "main", token = null }
 ) {
   const now = Date.now();
+  // Customer bots obey the tenant's subscription and monthly fair-use cap; the
+  // owner's own bots are never limited by a customer plan.
+  const tenant = botId === "main" ? null : await tenantOfBot(env, botId);
+  let tenantBlocked = "";
+  if (tenant) {
+    const gate = customerGate(tenant);
+    if (!gate.ok) tenantBlocked = gate.reason;
+    else {
+      const plan = planOf(tenant.plan);
+      const limit = Number(tenant.message_limit || 0) || plan.messageLimit || 0;
+      if (limit > 0 && (await usageForCustomer(env, tenant.id)) >= limit) tenantBlocked = "quota";
+    }
+  }
+  if (tenantBlocked) {
+    if (tenantBlocked !== "quota") {
+      const bucket = Math.floor(now / (12 * 3600_000));
+      if (await onceNotice(env, tenant.id, `blocked-${tenantBlocked}`, String(bucket))) {
+        await notifyCustomer(
+          env,
+          tenant,
+          tenantBlocked === "expired"
+            ? "⛔ اشتراک شما به پایان رسیده و پاسخ خودکار ربات متوقف شده؛ از پنل تمدید کنید."
+            : "⛔ حساب شما غیرفعال است؛ پاسخ خودکار ارسال نمی‌شود."
+        );
+      }
+    }
+    await notifyAdmin(env, settings, from, chatId, text, { business });
+    return;
+  }
   let rules = await env.DB.prepare(
     "SELECT id, keywords, match_type, reply, window_from, window_to FROM rules WHERE enabled = 1 AND bot_id = ? ORDER BY priority ASC, id ASC"
   )
@@ -1427,6 +1667,24 @@ async function handleAdminMessage(env, settings, message, text, ctx = {}) {
     case "/stats":
       reply = await statsForTelegram(env, settings, botId);
       break;
+    case "/sales": {
+      if (botId !== "main") {
+        reply = "فروش اشتراک فقط روی ربات اصلی انجام می‌شود.";
+        break;
+      }
+      const pending = await adminSales(env);
+      reply = pending.sales.length
+        ? "🧾 درخواست‌های منتظر تصمیم:\n\n" +
+          pending.sales
+            .map(
+              (sale) =>
+                `#${sale.id} · ${sale.name || sale.username || sale.chatId}\n${sale.planTitle} · ${sale.months} ماه · ${sale.amount.toLocaleString("fa-IR")} ت`
+            )
+            .join("\n\n") +
+          "\n\nتصمیم را از دکمه‌های همان رسید بزن؛ یا در پنل → مشتریان → درخواست‌های اشتراک."
+        : "درخواستی در انتظار نیست.\nوقتی کسی رسید بفرستد، همین‌جا و در پنل می‌بینی.";
+      break;
+    }
     case "/panel": {
       const origin = ctx.origin || settings.public_origin || "";
       const secret = (env.PANEL_SECRET || "").trim();
@@ -1500,6 +1758,7 @@ async function handleAdminMessage(env, settings, message, text, ctx = {}) {
       reply =
         "دستورهای مدیریتی:\n\n" +
         "/stats — آمار منشی\n" +
+        "/sales — درخواست‌های اشتراک\n" +
         "/on — روشن کردن منشی\n" +
         "/off — خاموش کردن منشی\n" +
         "/away — حالت سکوت ۴ ساعته\n" +
@@ -1508,13 +1767,565 @@ async function handleAdminMessage(env, settings, message, text, ctx = {}) {
         "/bots — فهرست ربات‌ها\n" +
         "/newbot <token> — ساخت ربات جدید\n" +
         "/delbot <@user|id> — حذف ربات\n" +
-        "/id — نمایش شناسه گفتگو";
+        "/id — نمایش شناسه گفتگو\n\n" +
+        "رک بگم: تا «شناسه مدیر» را در پنل ثبت نکنی، این ربات دستورها را نمی‌شناسد و رسیدها هم به تو نمی‌رسند. اول /id بزن، عدد را در پنل → تنظیمات منشی → شناسه مدیر بگذار.";
   }
   await tg(env, "sendMessage", {
     chat_id: chatId,
     text: reply,
     link_preview_options: { is_disabled: true },
   }, ctx.token || (await botToken(env, botId)));
+}
+
+/* ------------------------------------------------------------------ */
+/* in-bot subscription store (plan → receipt → owner approval)          */
+/* ------------------------------------------------------------------ */
+
+const SALE_PLANS = ["starter", "pro", "business", "agency"];
+
+function saleAmount(planId, months) {
+  return Math.max(0, planOf(planId).price || 0) * Math.max(1, Number(months) || 1);
+}
+
+function supportLink(value) {
+  const raw = String(value || "").trim();
+  if (!raw) return "";
+  if (/^https?:\/\//i.test(raw)) return raw;
+  return `https://t.me/${raw.replace(/^@/, "")}`;
+}
+
+function saleMenuKeyboard(settings) {
+  const rows = [
+    [{ text: "🛒 خرید اشتراک", callback_data: "sale:plans" }],
+    [
+      { text: "💳 تعرفه‌ها و روش پرداخت", callback_data: "sale:plans" },
+      { text: "🧾 فرستادن رسید", callback_data: "sale:receipt" },
+    ],
+    [{ text: "🧠 امکانات و قابلیت‌ها", callback_data: "sale:features" }],
+  ];
+  const support = supportLink(settings.billing_support);
+  if (support) rows.push([{ text: "💬 پشتیبانی", url: support }]);
+  return { inline_keyboard: rows };
+}
+
+function featuresText() {
+  return (
+    "🧠 کاری که برات انجام می‌دم:\n\n" +
+    "• خودکار جواب می‌دم — به سوال‌های تکراری، با قواعدی که خودت می‌نویسی\n" +
+    "• ساعت کاری می‌فهمم — داخلش تأیید می‌فرستم، بیرونش محترمانه می‌گم نیستی\n" +
+    "• با هویت خودت جواب می‌دم — از طریق Telegram Business، نه به اسم یک ربات غریبه\n" +
+    "• هیچ پیامی گم نمی‌شه — همه‌چیز در پنل، مرتب و قابل جواب دادن\n" +
+    "• آمار واقعی — چند پیام، چند پاسخ خودکار، چند گفتگوی باز\n" +
+    "• چند ربات و چند اپراتور — اگر کسب‌وکارت بزرگ شد، پلن را بالا ببر\n\n" +
+    "رک بگم: این ربات جای تو را نمی‌گیره؛ فقط کارهای تکراری را برمی‌داره تا وقتی مشتری جدی آمد، خودت جواب بدی."
+  );
+}
+
+async function sendSaleMenu(env, chatId, token, settings, extra = "") {
+  const intro =
+    "سلام 👋\n" +
+    "من منشی‌ام؛ دستیار پاسخگویی تلگرام. کارم اینه که وقتی نیستی، مشتری‌ات بی‌جواب نمونه.\n\n" +
+    "اگر می‌خوای اشتراک بگیری، از دکمهٔ پایین شروع کن. رسیدت را که فرستادی، خودم می‌برم برای مدیر و بعد از تأیید، پنل و رباتت فعال می‌شه.";
+  await tg(
+    env,
+    "sendMessage",
+    {
+      chat_id: chatId,
+      text: `${extra}${extra ? "\n\n" : ""}${intro}`,
+      reply_markup: saleMenuKeyboard(settings),
+      link_preview_options: { is_disabled: true },
+    },
+    token
+  );
+}
+
+async function salePlansText(env) {
+  const settings = await getSettings(env);
+  const lines = ["💳 تعرفه‌ها\n"];
+  for (const id of SALE_PLANS) {
+    const plan = planOf(id);
+    lines.push(
+      `• ${plan.title} — ${plan.price ? `${plan.price.toLocaleString("fa-IR")} تومان / ماه` : "رایگان"}\n` +
+        `   ${plan.botLimit} ربات · ${plan.messageLimit.toLocaleString("fa-IR")} پاسخ خودکار · ${plan.operators} اپراتور`
+    );
+  }
+  lines.push("\nپرداخت کارت‌به‌کارت است. بعد از واریز، عکس رسید را همین‌جا بفرست.");
+  if (settings.billing_card) {
+    lines.push(
+      `\n💳 کارت: ${settings.billing_card}${settings.billing_holder ? `\nبه نام: ${settings.billing_holder}` : ""}`
+    );
+  } else {
+    lines.push("\nشمارهٔ کارت هنوز ثبت نشده؛ برای دریافتش به پشتیبانی پیام بده.");
+  }
+  return lines.join("\n");
+}
+
+function salePlanKeyboard() {
+  return {
+    inline_keyboard: [
+      ...SALE_PLANS.map((id) => {
+        const plan = planOf(id);
+        return [
+          {
+            text: `${plan.title} · ${plan.price ? `${plan.price.toLocaleString("fa-IR")} ت` : "رایگان"}`,
+            callback_data: `sale:plan:${id}`,
+          },
+        ];
+      }),
+      [{ text: "‹ برگشت", callback_data: "sale:menu" }],
+    ],
+  };
+}
+
+function saleMonthKeyboard(planId) {
+  const plan = planOf(planId);
+  const buttons = RENEW_MONTHS.map((months) => ({
+    text: `${months} ماه · ${(plan.price * months).toLocaleString("fa-IR")} ت`,
+    callback_data: `sale:months:${planId}:${months}`,
+  }));
+  const rows = [];
+  for (let i = 0; i < buttons.length; i += 2) rows.push(buttons.slice(i, i + 2));
+  rows.push([{ text: "‹ برگشت", callback_data: "sale:plans" }]);
+  return { inline_keyboard: rows };
+}
+
+async function isSalesBot(env, botId) {
+  if (!botId || botId === "main") return true;
+  const row = await env.DB.prepare("SELECT customer_id FROM bots WHERE id = ?").bind(botId).first();
+  return Number(row?.customer_id || 0) === 0;
+}
+
+async function handleSaleCallback(env, query, ctx) {
+  const data = String(query.data || "");
+  if (!data.startsWith("sale:")) return false;
+  const botId = ctx.botId || "main";
+  const token = ctx.token || (await botToken(env, botId));
+  const chatId = query.message?.chat?.id;
+  if (!chatId) return true;
+  const settings = await getSettingsForBot(env, botId);
+  const adminId = Number(settings.admin_chat_id || 0);
+  const isAdmin = adminId > 0 && Number(query.from?.id) === adminId;
+  const answer = (text, alert = false) =>
+    tg(env, "answerCallbackQuery", { callback_query_id: query.id, text, show_alert: alert }, token);
+
+  if (data.startsWith("sale:ok:") || data.startsWith("sale:no:")) {
+    if (!isAdmin) {
+      await answer("این دکمه فقط برای مدیر است.", true);
+      return true;
+    }
+    const id = Number(data.split(":")[2]);
+    const sale = await env.DB.prepare("SELECT * FROM sales WHERE id = ?").bind(id).first();
+    if (!sale) {
+      await answer("درخواست پیدا نشد.");
+      return true;
+    }
+    if (sale.status === "approved") {
+      await answer("قبلاً تأیید شده.");
+      return true;
+    }
+    if (data.startsWith("sale:no:")) {
+      await env.DB.prepare("UPDATE sales SET status = 'rejected', updated_at = ? WHERE id = ?")
+        .bind(Date.now(), id)
+        .run();
+      await tg(
+        env,
+        "sendMessage",
+        {
+          chat_id: sale.chat_id,
+          text: "❌ رسیدت تأیید نشد.\nدلیلش را از پشتیبانی بپرس یا رسید درست را دوباره بفرست.",
+        },
+        token
+      );
+      await tg(
+        env,
+        "editMessageText",
+        {
+          chat_id: chatId,
+          message_id: query.message.message_id,
+          text: `❌ درخواست #${id} رد شد.`,
+        },
+        token
+      );
+      await answer("رد شد و به مشتری اطلاع داده شد.");
+      return true;
+    }
+    try {
+      const result = await approveSale(env, sale, ctx.origin || "");
+      await tg(
+        env,
+        "editMessageText",
+        {
+          chat_id: chatId,
+          message_id: query.message.message_id,
+          text: `✅ درخواست #${id} تأیید شد.\nمشتری: ${result.customer.name}\nکاربری: @${result.customer.username}`,
+        },
+        token
+      );
+      await answer("تأیید شد؛ پنل و ربات برای مشتری ارسال شد.");
+    } catch (error) {
+      await answer(String(error?.message || "خطا در تأیید").slice(0, 180), true);
+    }
+    return true;
+  }
+
+  if (data === "sale:menu") {
+    await tg(
+      env,
+      "editMessageText",
+      {
+        chat_id: chatId,
+        message_id: query.message.message_id,
+        text: "چی می‌خوای؟",
+        reply_markup: saleMenuKeyboard(settings),
+      },
+      token
+    );
+    await answer("");
+    return true;
+  }
+  if (data === "sale:features") {
+    await tg(
+      env,
+      "sendMessage",
+      { chat_id: chatId, text: featuresText(), link_preview_options: { is_disabled: true } },
+      token
+    );
+    await answer("");
+    return true;
+  }
+  if (data === "sale:plans") {
+    await tg(
+      env,
+      "sendMessage",
+      { chat_id: chatId, text: await salePlansText(env), reply_markup: salePlanKeyboard() },
+      token
+    );
+    await answer("");
+    return true;
+  }
+  if (data.startsWith("sale:plan:")) {
+    const planId = data.split(":")[2];
+    if (!SALE_PLANS.includes(planId)) {
+      await answer("این پلن موجود نیست.", true);
+      return true;
+    }
+    const plan = planOf(planId);
+    await tg(
+      env,
+      "sendMessage",
+      {
+        chat_id: chatId,
+        text: `پلن «${plan.title}» — چند ماه؟`,
+        reply_markup: saleMonthKeyboard(planId),
+      },
+      token
+    );
+    await answer("");
+    return true;
+  }
+  if (data.startsWith("sale:months:")) {
+    const [, , planId, rawMonths] = data.split(":");
+    const months = Number(rawMonths) || 1;
+    if (!SALE_PLANS.includes(planId) || !RENEW_MONTHS.includes(months)) {
+      await answer("انتخاب نامعتبر است.", true);
+      return true;
+    }
+    await env.DB.prepare(
+      "UPDATE sales SET status = 'canceled', updated_at = ? WHERE chat_id = ? AND status = 'awaiting_receipt'"
+    )
+      .bind(Date.now(), chatId)
+      .run();
+    const amount = saleAmount(planId, months);
+    const result = await env.DB.prepare(
+      `INSERT INTO sales(bot_id, chat_id, telegram_user_id, name, username, plan, months, amount, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'awaiting_receipt', ?, ?)`
+    )
+      .bind(
+        botId,
+        chatId,
+        Number(query.from?.id || chatId),
+        [query.from?.first_name, query.from?.last_name].filter(Boolean).join(" ").slice(0, 60),
+        query.from?.username || "",
+        planId,
+        months,
+        amount,
+        Date.now(),
+        Date.now()
+      )
+      .run();
+    const saleId = Number(result.meta?.last_row_id);
+    const settingsNow = await getSettings(env);
+    const pay =
+      `🧾 سفارش #${saleId}\n` +
+      `پلن: ${planOf(planId).title} · ${months} ماه\n` +
+      `مبلغ: ${amount.toLocaleString("fa-IR")} تومان\n\n` +
+      (settingsNow.billing_card
+        ? `کارت: ${settingsNow.billing_card}\n${settingsNow.billing_holder ? `به نام: ${settingsNow.billing_holder}\n` : ""}\n`
+        : "شمارهٔ کارت را از پشتیبانی بگیر.\n\n") +
+      "بعد از واریز، عکس رسید را همین‌جا بفرست. من می‌برم برای مدیر؛ بعد از تأیید، پنل و مشخصات ورودت را همین‌جا می‌فرستم.";
+    await tg(
+      env,
+      "sendMessage",
+      {
+        chat_id: chatId,
+        text: pay,
+        reply_markup: { inline_keyboard: [[{ text: "📤 فرستادن رسید", callback_data: "sale:receipt" }]] },
+      },
+      token
+    );
+    await answer("سفارش ثبت شد.");
+    return true;
+  }
+  if (data === "sale:receipt") {
+    const draft = await env.DB.prepare(
+      "SELECT * FROM sales WHERE chat_id = ? AND status = 'awaiting_receipt' ORDER BY id DESC LIMIT 1"
+    )
+      .bind(chatId)
+      .first();
+    await tg(
+      env,
+      "sendMessage",
+      {
+        chat_id: chatId,
+        text: draft
+          ? `سفارش #${draft.id} · ${draft.amount.toLocaleString("fa-IR")} تومان\nعکس رسید را همین‌جا بفرست.`
+          : "اول یک پلن انتخاب کن؛ بعد رسید را می‌فرستی.",
+        reply_markup: draft ? undefined : salePlanKeyboard(),
+      },
+      token
+    );
+    await answer("");
+    return true;
+  }
+  await answer("");
+  return true;
+}
+
+async function handleSaleReceipt(env, message, { botId = "main", token = null, settings }) {
+  if (!(await isSalesBot(env, botId))) return false;
+  const chatId = message.chat.id;
+  const fileId =
+    (Array.isArray(message.photo) && message.photo[message.photo.length - 1]?.file_id) ||
+    message.document?.file_id ||
+    "";
+  if (!fileId) return false;
+  const draft = await env.DB.prepare(
+    "SELECT * FROM sales WHERE chat_id = ? AND status = 'awaiting_receipt' ORDER BY id DESC LIMIT 1"
+  )
+    .bind(chatId)
+    .first();
+  if (!draft) {
+    await tg(
+      env,
+      "sendMessage",
+      {
+        chat_id: chatId,
+        text: "رسید رسید، ولی سفارشی در جریان نیست. اول پلن را انتخاب کن.",
+        reply_markup: salePlanKeyboard(),
+      },
+      token
+    );
+    return true;
+  }
+  await env.DB.prepare(
+    "UPDATE sales SET status = 'review', receipt_file_id = ?, receipt_type = ?, updated_at = ? WHERE id = ?"
+  )
+    .bind(fileId, message.photo ? "photo" : "document", Date.now(), draft.id)
+    .run();
+  const ownerChat = String(settings.admin_chat_id || "").trim();
+  const details =
+    `🧾 درخواست اشتراک #${draft.id}\n` +
+    `نام: ${[message.from?.first_name, message.from?.last_name].filter(Boolean).join(" ") || "—"}\n` +
+    `یوزرنیم: ${message.from?.username ? `@${message.from.username}` : "—"}\n` +
+    `آیدی: ${chatId}\n` +
+    `پلن: ${planOf(draft.plan).title} · ${draft.months} ماه\n` +
+    `مبلغ: ${draft.amount.toLocaleString("fa-IR")} تومان\n` +
+    `تاریخ: ${new Date().toISOString().slice(0, 16).replace("T", " ")}`;
+  if (ownerChat) {
+    const buttons = {
+      inline_keyboard: [
+        [
+          { text: "✅ تأیید و فعال‌سازی", callback_data: `sale:ok:${draft.id}` },
+          { text: "❌ رد", callback_data: `sale:no:${draft.id}` },
+        ],
+      ],
+    };
+    const copied = await tg(
+      env,
+      "copyMessage",
+      {
+        chat_id: ownerChat,
+        from_chat_id: chatId,
+        message_id: message.message_id,
+        caption: details,
+        reply_markup: buttons,
+      },
+      token
+    );
+    if (!copied.ok) {
+      await tg(
+        env,
+        "sendMessage",
+        { chat_id: ownerChat, text: `${details}\n\n(عکس رسید: ${fileId})`, reply_markup: buttons },
+        token
+      );
+    }
+  } else {
+    await logAudit(env, "sale.receipt_no_owner", `#${draft.id} ${chatId}`, "telegram");
+  }
+  await tg(
+    env,
+    "sendMessage",
+    {
+      chat_id: chatId,
+      text:
+        `✅ رسید سفارش #${draft.id} ثبت شد و برای مدیر رفت.\n` +
+        "بعد از تأیید، همین‌جا خبرت می‌کنم و مشخصات ورود به پنل را می‌فرستم. معمولاً طولی نمی‌کشد.",
+    },
+    token
+  );
+  return true;
+}
+
+async function uniqueCustomerUsername(env, wanted) {
+  const base =
+    String(wanted || "user")
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_.-]/g, "")
+      .slice(0, 30) || "user";
+  let candidate = base;
+  for (let i = 0; i < 6; i += 1) {
+    const clash =
+      (await env.DB.prepare("SELECT 1 AS x FROM customers WHERE username = ?").bind(candidate).first()) ||
+      (await env.DB.prepare("SELECT 1 AS x FROM customer_users WHERE username = ?")
+        .bind(candidate)
+        .first());
+    if (!clash) return candidate;
+    candidate = `${base}${randomHex(1)}`;
+  }
+  return `user${randomHex(3)}`;
+}
+
+async function approveSale(env, sale, origin = "") {
+  if (sale.status === "approved") throw new ApiError(409, "این درخواست قبلاً تأیید شده است.");
+  const planId = Object.hasOwn(CUSTOMER_PLANS, sale.plan) ? sale.plan : "pro";
+  const plan = planOf(planId);
+  const days = Math.max(1, Number(sale.months || 1) * PLAN_MONTH_DAYS);
+  const existing = await env.DB.prepare("SELECT * FROM customers WHERE telegram_chat_id = ?")
+    .bind(String(sale.chat_id))
+    .first();
+  const settings = await getSettings(env);
+  const base = String(origin || settings.public_origin || "").replace(/\/+$/, "");
+  const panelPath = (env.PANEL_SECRET || "").trim()
+    ? `${base}/u/${encodeURIComponent(env.PANEL_SECRET.trim())}`
+    : "";
+  let customer;
+  let password = "";
+  if (existing) {
+    await env.DB.prepare(
+      "UPDATE customers SET plan = ?, price = ?, bot_limit = ?, status = 'active', expires_at = ? WHERE id = ?"
+    )
+      .bind(
+        planId,
+        plan.price,
+        Math.max(Number(existing.bot_limit || 1), plan.botLimit),
+        Math.max(Date.now(), Number(existing.expires_at || 0)) + days * 86400_000,
+        existing.id
+      )
+      .run();
+    customer = await env.DB.prepare("SELECT * FROM customers WHERE id = ?").bind(existing.id).first();
+  } else {
+    const username = await uniqueCustomerUsername(env, `tg${sale.telegram_user_id}`);
+    password = `M-${randomHex(4)}`;
+    await env.DB.prepare(
+      `INSERT INTO customers(username, name, email, phone, company, pass_hash, plan, status, price,
+         bot_limit, expires_at, session_epoch, note, created_at, last_login, telegram_chat_id, notify_telegram, message_limit)
+       VALUES (?, ?, '', '', '', ?, ?, 'active', ?, ?, ?, 0, ?, ?, 0, ?, 1, 0)`
+    )
+      .bind(
+        username,
+        String(sale.name || sale.username || `کاربر ${sale.chat_id}`).slice(0, 60),
+        await hashPassword(password),
+        planId,
+        plan.price,
+        plan.botLimit,
+        Date.now() + days * 86400_000,
+        `خرید از ربات · سفارش #${sale.id} · ${sale.amount} تومان`,
+        Date.now(),
+        String(sale.chat_id)
+      )
+      .run();
+    customer = await env.DB.prepare("SELECT * FROM customers ORDER BY id DESC LIMIT 1").first();
+    if (customer) await ensureReferralCode(env, customer);
+  }
+  await env.DB.prepare("UPDATE sales SET status = 'approved', customer_id = ?, updated_at = ? WHERE id = ?")
+    .bind(customer.id, Date.now(), sale.id)
+    .run();
+  const loginLines = existing
+    ? `اشتراکت تمدید شد ✅\nپلن: ${plan.title} · ${sale.months} ماه\nاعتبار تا: ${new Date(
+        customer.expires_at
+      )
+        .toISOString()
+        .slice(0, 10)}`
+    : `حسابت ساخته شد ✅\n\n👤 نام کاربری: ${customer.username}\n🔑 رمز موقت: ${password}\n\nبعد از اولین ورود، رمز را از بخش «اشتراک» عوض کن.`;
+  const botLink = settings.bot_username ? `https://t.me/${settings.bot_username}` : "";
+  const message =
+    `${loginLines}\n\n` +
+    (panelPath ? `🔐 پنل مدیریتت: ${panelPath}\n` : "") +
+    (botLink ? `🤖 ربات منشی: ${botLink}\n\n` : "\n") +
+    "از پنل می‌تونی رباتت را اضافه کنی، قواعد جواب دادن را بنویسی و ساعت کاری را تنظیم کنی.\n\n" +
+    "برای اضافه کردن ربات: توکنش را از @BotFather بگیر و در «ربات‌های من» بگذار.\n" +
+    "برای اتصال به تلگرام خودت: در تلگرام Settings → Chat Automation ربات را اضافه کن و اجازهٔ پاسخ بده.\n\n" +
+    featuresText();
+  const delivered = await notifyCustomer(env, { ...customer, notify_telegram: 1 }, message);
+  if (!delivered) {
+    await tg(env, "sendMessage", {
+      chat_id: sale.chat_id,
+      text: message,
+      link_preview_options: { is_disabled: true },
+    }).catch(() => {});
+  }
+  await logAudit(env, "sale.approved", `#${sale.id} ${customer.username}`, "telegram");
+  return { customer };
+}
+
+async function adminSales(env) {
+  const { results } = await env.DB.prepare(
+    "SELECT * FROM sales WHERE status IN ('review', 'awaiting_receipt') ORDER BY id DESC LIMIT 100"
+  ).all();
+  return {
+    sales: (results || []).map((row) => ({
+      id: Number(row.id),
+      chatId: Number(row.chat_id),
+      name: row.name || "",
+      username: row.username || "",
+      plan: row.plan,
+      planTitle: planOf(row.plan).title,
+      months: Number(row.months),
+      amount: Number(row.amount),
+      status: row.status,
+      createdAt: Number(row.created_at || 0),
+    })),
+  };
+}
+
+async function adminSaleAction(request, env, id, action) {
+  const sale = await env.DB.prepare("SELECT * FROM sales WHERE id = ?").bind(id).first();
+  if (!sale) throw new ApiError(404, "درخواست پیدا نشد.");
+  if (action === "approve") {
+    const origin = new URL(request.url).origin;
+    const result = await approveSale(env, sale, origin);
+    return { ok: true, customer: customerSummary(result.customer), ...(await adminSales(env)) };
+  }
+  await env.DB.prepare("UPDATE sales SET status = 'rejected', updated_at = ? WHERE id = ?")
+    .bind(Date.now(), id)
+    .run();
+  await tg(env, "sendMessage", {
+    chat_id: sale.chat_id,
+    text: "❌ رسیدت تأیید نشد. برای بررسی بیشتر به پشتیبانی پیام بده.",
+  }).catch(() => {});
+  return { ok: true, ...(await adminSales(env)) };
 }
 
 async function handleTelegramUpdate(env, update, ctx = {}) {
@@ -1548,7 +2359,8 @@ async function handleTelegramUpdate(env, update, ctx = {}) {
   }
 
   if (update.callback_query) {
-    await tg(env, "answerCallbackQuery", { callback_query_id: update.callback_query.id });
+    if (await handleSaleCallback(env, update.callback_query, ctx)) return;
+    await tg(env, "answerCallbackQuery", { callback_query_id: update.callback_query.id }, ctx.token || null);
     return;
   }
 
@@ -1585,6 +2397,11 @@ async function handleTelegramUpdate(env, update, ctx = {}) {
     return;
   }
 
+  // A photo/PDF sent to an owner bot is a payment receipt for the store flow.
+  if ((message.photo || message.document) && (await handleSaleReceipt(env, message, { botId, token, settings }))) {
+    return;
+  }
+
   const contact = await upsertContact(env, chatId, from, true, null, botId);
   await insertMessage(env, chatId, "in", text, "received", { botId });
   if (!contact || Number(contact.blocked) === 1) return;
@@ -1594,6 +2411,10 @@ async function handleTelegramUpdate(env, update, ctx = {}) {
     : "";
 
   if (command === "/start") {
+    if (await isSalesBot(env, botId)) {
+      await sendSaleMenu(env, chatId, token, settings, `سلام ${from.first_name || ""} 👋`);
+      return;
+    }
     const intro = renderTemplate(settings.greeting_message, from);
     const features =
       "\n\n✨ من این کارها را انجام می‌دهم:\n" +
@@ -1606,6 +2427,18 @@ async function handleTelegramUpdate(env, update, ctx = {}) {
     return;
   }
   if (command === "/help") {
+    if (await isSalesBot(env, botId)) {
+      await sendAndStore(
+        env,
+        chatId,
+        featuresText() +
+          "\n\nدستورها:\n/start منو و خرید اشتراک\n/help همین راهنما\n/id شناسهٔ تلگرام تو",
+        "out",
+        null,
+        { botId, token }
+      );
+      return;
+    }
     await sendAndStore(
       env,
       chatId,
@@ -1858,7 +2691,7 @@ async function handleLogin(request, env, url) {
   const username = String(body.username || "admin").trim().toLowerCase().slice(0, 40) || "admin";
   let sessionUser = "admin";
   let role = "admin";
-  if (username === "admin") {
+  if (username === "admin" || username === "1111") {
     if (!safeEqual(body.password, expected)) {
       await logAudit(env, "auth.failed", `user=admin ip=${ip}`, ip);
       return json({ error: "invalid_password", message: "رمز عبور اشتباه است." }, 401);
@@ -1920,6 +2753,10 @@ function customerSummary(row) {
     botLimit: Number(row.bot_limit || plan.botLimit || 1),
     status: expired ? "expired" : row.status || "active",
     expiresAt: Number(row.expires_at || 0),
+    telegramChatId: row.telegram_chat_id || "",
+    notifyTelegram: Number(row.notify_telegram || 0) === 1,
+    referralCode: row.referral_code || "",
+    messageLimit: Number(row.message_limit || 0) || planOf(row.plan).messageLimit || 0,
     note: row.note || "",
     createdAt: Number(row.created_at || 0),
     lastLogin: Number(row.last_login || 0),
@@ -1940,27 +2777,51 @@ async function handlePortalLogin(request, env, url) {
   const username = String(body?.username || "").trim().toLowerCase().slice(0, 40);
   const password = String(body?.password || "");
   if (!username || !password) throw new ApiError(400, "نام کاربری و رمز عبور را وارد کنید.");
-  const customer = await env.DB.prepare("SELECT * FROM customers WHERE username = ?")
+  let customer = await env.DB.prepare("SELECT * FROM customers WHERE username = ?")
     .bind(username)
     .first();
-  if (!customer || !(await verifyPassword(password, customer.pass_hash))) {
+  let operator = null;
+  if (!customer) {
+    const row = await env.DB.prepare(
+      `SELECT u.*, c.id AS tenant_id FROM customer_users u
+       JOIN customers c ON c.id = u.customer_id WHERE u.username = ?`
+    )
+      .bind(username)
+      .first();
+    if (row && (await verifyPassword(password, row.pass_hash))) {
+      customer = await env.DB.prepare("SELECT * FROM customers WHERE id = ?")
+        .bind(row.tenant_id)
+        .first();
+      operator = { id: row.id, username: row.username, name: row.name || row.username, role: row.role };
+      if (customer) {
+        await env.DB.prepare("UPDATE customer_users SET last_login = ? WHERE id = ?")
+          .bind(Date.now(), row.id)
+          .run();
+      }
+    }
+  }
+  if (!customer || (!operator && !(await verifyPassword(password, customer.pass_hash)))) {
     await logAudit(env, "portal.login_failed", `user=${username} ip=${ip}`, ip);
     return json({ error: "invalid_credentials", message: "نام کاربری یا رمز عبور اشتباه است." }, 401);
   }
-  if (customer.status !== "active") {
+  if (customer.status === "suspended") {
     return json({ error: "suspended", message: "حساب شما غیرفعال است؛ با پشتیبانی تماس بگیرید." }, 403);
   }
-  if (Number(customer.expires_at || 0) > 0 && Number(customer.expires_at) < Date.now()) {
-    return json({ error: "expired", message: "اشتراک شما به پایان رسیده است؛ برای تمدید با پشتیبانی تماس بگیرید." }, 403);
-  }
-  const token = await createPortalSession(env, customer);
+  // Expired accounts can still sign in to renew; the portal API keeps them
+  // inside the billing page until the subscription is active again.
+  const token = await createPortalSession(env, customer, operator);
   const secure = url.protocol === "https:" ? "; Secure" : "";
   await env.DB.prepare("UPDATE customers SET last_login = ? WHERE id = ?")
     .bind(Date.now(), customer.id)
     .run();
-  await logAudit(env, "portal.login", `${customer.username}`, ip);
+  await logAudit(env, "portal.login", `${username}`, ip);
   return json(
-    { ok: true, customer: customerSummary(customer), redirect: `/u/${encodeURIComponent((env.PANEL_SECRET || "").trim())}` },
+    {
+      ok: true,
+      customer: customerSummary(customer),
+      operator: operator ? { id: operator.id, name: operator.name, role: operator.role } : { id: 0, role: "owner" },
+      redirect: `/u/${encodeURIComponent((env.PANEL_SECRET || "").trim())}`,
+    },
     200,
     {
       "set-cookie": `${PORTAL_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${PORTAL_MAX_AGE}${secure}`,
@@ -1973,6 +2834,8 @@ async function handlePortalSession(request, env) {
   return json({
     authenticated: Boolean(session),
     customer: session ? customerSummary(session.customer) : null,
+    operator: session?.operator || null,
+    expired: Boolean(session?.expired),
   });
 }
 
@@ -2886,20 +3749,7 @@ async function adminSaveCustomer(request, env) {
 async function adminDeleteCustomer(request, env, id) {
   const customer = await env.DB.prepare("SELECT * FROM customers WHERE id = ?").bind(id).first();
   if (!customer) throw new ApiError(404, "مشتری پیدا نشد.");
-  const { results: bots } = await env.DB.prepare("SELECT * FROM bots WHERE customer_id = ?")
-    .bind(id)
-    .all();
-  const botIds = (bots || []).map((bot) => bot.id);
-  if (botIds.length) {
-    const holes = botIds.map(() => "?").join(", ");
-    await env.DB.batch([
-      env.DB.prepare(`DELETE FROM contacts WHERE bot_id IN (${holes})`).bind(...botIds),
-      env.DB.prepare(`DELETE FROM messages WHERE bot_id IN (${holes})`).bind(...botIds),
-      env.DB.prepare(`DELETE FROM business_connections WHERE bot_id IN (${holes})`).bind(...botIds),
-    ]);
-  }
-  for (const bot of bots || []) await removeBotRow(env, bot);
-  await env.DB.prepare("DELETE FROM customers WHERE id = ?").bind(id).run();
+  await removeCustomerCompletely(env, customer);
   await logAudit(env, "customer.delete", `${customer.username}`, clientIp(request));
   return { ok: true };
 }
@@ -2948,6 +3798,675 @@ async function customerBotHealth(env, customerId, origin = "") {
   return bots;
 }
 
+/* ------------------------------------------------------------------ */
+/* billing, usage limits, lifecycle notices                            */
+/* ------------------------------------------------------------------ */
+
+function customerGate(customer) {
+  if (!customer) return { ok: false, reason: "missing" };
+  if (customer.status === "suspended") return { ok: false, reason: "suspended" };
+  if (Number(customer.expires_at || 0) > 0 && Number(customer.expires_at) < Date.now()) {
+    return { ok: false, reason: "expired" };
+  }
+  return { ok: true, reason: "" };
+}
+
+async function tenantOfBot(env, botId) {
+  if (!botId || botId === "main") return null;
+  const row = await env.DB.prepare(
+    `SELECT b.customer_id, c.id AS tenant_id, c.username, c.name, c.status, c.plan, c.price,
+       c.expires_at, c.bot_limit, c.message_limit, c.telegram_chat_id, c.notify_telegram,
+       c.session_epoch, c.referral_code
+     FROM bots b LEFT JOIN customers c ON c.id = b.customer_id WHERE b.id = ?`
+  )
+    .bind(botId)
+    .first();
+  if (!row || !Number(row.customer_id || 0)) return null;
+  return { ...row, id: Number(row.customer_id) };
+}
+
+async function usageForCustomer(env, customerId, since = monthStart()) {
+  const row = await env.DB.prepare(
+    `SELECT COUNT(*) AS c FROM messages m JOIN bots b ON b.id = m.bot_id
+     WHERE b.customer_id = ? AND m.direction = 'auto' AND m.created_at >= ?`
+  )
+    .bind(customerId, since)
+    .first();
+  return Number(row?.c || 0);
+}
+
+async function valueStatsFor(env, customerId, days = 7) {
+  const since = Date.now() - days * 86400_000;
+  const results = await env.DB.batch([
+    env.DB.prepare(
+      `SELECT COUNT(*) AS c FROM messages m JOIN bots b ON b.id = m.bot_id
+       WHERE b.customer_id = ? AND m.direction = 'auto' AND m.created_at >= ?`
+    ).bind(customerId, since),
+    env.DB.prepare(
+      `SELECT COUNT(*) AS c FROM messages m JOIN bots b ON b.id = m.bot_id
+       WHERE b.customer_id = ? AND m.direction = 'in' AND m.created_at >= ?`
+    ).bind(customerId, since),
+    env.DB.prepare(
+      `SELECT COUNT(DISTINCT c.chat_id) AS c FROM contacts c JOIN bots b ON b.id = c.bot_id
+       WHERE b.customer_id = ? AND c.last_seen >= ?`
+    ).bind(customerId, since),
+  ]);
+  const autoReplies = countOf(results[0]);
+  return {
+    days,
+    autoReplies,
+    incoming: countOf(results[1]),
+    conversations: countOf(results[2]),
+    // A conservative estimate for the value card: two minutes per automatic reply.
+    minutesSaved: autoReplies * 2,
+  };
+}
+
+async function ensureReferralCode(env, customer) {
+  if (customer.referral_code) return customer.referral_code;
+  const base =
+    String(customer.username || "user")
+      .replace(/[^a-zA-Z0-9]/g, "")
+      .toLowerCase()
+      .slice(0, 10) || "user";
+  let code = `${base}${randomHex(2)}`;
+  for (let i = 0; i < 4; i += 1) {
+    const exists = await env.DB.prepare("SELECT 1 AS x FROM customers WHERE referral_code = ?")
+      .bind(code)
+      .first();
+    if (!exists) break;
+    code = `${base}${randomHex(3)}`;
+  }
+  await env.DB.prepare("UPDATE customers SET referral_code = ? WHERE id = ?")
+    .bind(code, customer.id)
+    .run();
+  customer.referral_code = code;
+  return code;
+}
+
+async function onceNotice(env, customerId, kind, periodKey) {
+  const result = await env.DB.prepare(
+    "INSERT OR IGNORE INTO notice_log(customer_id, kind, period_key, sent_at) VALUES (?, ?, ?, ?)"
+  )
+    .bind(customerId, kind, periodKey, Date.now())
+    .run();
+  return Number(result?.meta?.changes || 0) > 0;
+}
+
+async function notifyCustomer(env, customer, text) {
+  if (!customer || !Number(customer.notify_telegram || 0)) return false;
+  const chat = String(customer.telegram_chat_id || "").trim();
+  if (!/^-?\d{3,20}$/.test(chat)) return false;
+  let token = null;
+  const bot = await env.DB.prepare(
+    "SELECT token_enc FROM bots WHERE customer_id = ? ORDER BY created_at ASC LIMIT 1"
+  )
+    .bind(customer.id)
+    .first();
+  if (bot) token = await openToken(env, bot.token_enc);
+  if (!token && String(env.TELEGRAM_BOT_TOKEN || "").trim()) {
+    token = String(env.TELEGRAM_BOT_TOKEN).trim();
+  }
+  if (!token) return false;
+  try {
+    const result = await tg(
+      env,
+      "sendMessage",
+      { chat_id: chat, text: String(text).slice(0, 3900), disable_web_page_preview: true },
+      token
+    );
+    return Boolean(result?.ok);
+  } catch {
+    return false;
+  }
+}
+
+async function notifyOwner(env, text) {
+  const settings = await getSettings(env);
+  if (!settings.admin_chat_id) return false;
+  try {
+    const result = await tg(env, "sendMessage", {
+      chat_id: settings.admin_chat_id,
+      text: String(text).slice(0, 3900),
+      disable_web_page_preview: true,
+    });
+    return Boolean(result?.ok);
+  } catch {
+    return false;
+  }
+}
+
+async function renewCustomer(env, customer, months) {
+  const days = Math.max(1, Math.round(Number(months || 1) * PLAN_MONTH_DAYS));
+  const base = Math.max(Date.now(), Number(customer.expires_at || 0));
+  const expires = base + days * 86400_000;
+  await env.DB.prepare("UPDATE customers SET status = 'active', expires_at = ? WHERE id = ?")
+    .bind(expires, customer.id)
+    .run();
+  await logAudit(env, "billing.renew", `${customer.username} · ${days} روز`, "billing");
+  return expires;
+}
+
+async function settleInvoice(env, invoice, { method = "card", reference = "" } = {}) {
+  const customer = await env.DB.prepare("SELECT * FROM customers WHERE id = ?")
+    .bind(invoice.customer_id)
+    .first();
+  if (!customer) throw new ApiError(404, "مشتری فاکتور پیدا نشد.");
+  const expires = await renewCustomer(env, customer, invoice.months);
+  await env.DB.prepare(
+    "UPDATE invoices SET status = 'paid', method = ?, reference = ?, paid_at = ? WHERE id = ?"
+  )
+    .bind(method, reference || invoice.reference || "", Date.now(), invoice.id)
+    .run();
+  if (invoice.discount_code) {
+    await env.DB.prepare("UPDATE discounts SET uses = uses + 1 WHERE code = ?")
+      .bind(invoice.discount_code)
+      .run();
+  }
+  const settings = await getSettings(env);
+  const bonusDays = Math.max(0, Number(settings.referral_bonus_days || 30) || 30);
+  if (Number(customer.referred_by || 0) > 0 && !Number(customer.referral_rewarded || 0)) {
+    const referrer = await env.DB.prepare("SELECT * FROM customers WHERE id = ?")
+      .bind(Number(customer.referred_by))
+      .first();
+    if (referrer) {
+      const base = Math.max(Date.now(), Number(referrer.expires_at || 0));
+      await env.DB.prepare("UPDATE customers SET expires_at = ? WHERE id = ?")
+        .bind(base + bonusDays * 86400_000, referrer.id)
+        .run();
+      await env.DB.prepare("UPDATE customers SET referral_rewarded = 1 WHERE id = ?")
+        .bind(customer.id)
+        .run();
+      await notifyCustomer(
+        env,
+        referrer,
+        `🎁 یکی از دعوت‌شده‌های شما اشتراک خرید؛ ${bonusDays} روز به اشتراک شما اضافه شد.`
+      );
+    }
+  }
+  await notifyCustomer(
+    env,
+    customer,
+    `✅ پرداخت فاکتور #${invoice.id} ثبت شد و اشتراک شما تا ${new Date(expires)
+      .toISOString()
+      .slice(0, 10)} فعال است.`
+  );
+  return expires;
+}
+
+async function billingSettings(env) {
+  const settings = await getSettings(env);
+  return {
+    card: settings.billing_card || "",
+    holder: settings.billing_holder || "",
+    note: settings.billing_note || "",
+    support: settings.billing_support || "",
+    trialDays: Math.max(1, Math.min(30, Number(settings.trial_days || 7) || 7)),
+    gatewayReady: Boolean(String(env.ZARINPAL_MERCHANT_ID || "").trim()),
+    months: RENEW_MONTHS,
+    plans: Object.fromEntries(
+      Object.entries(CUSTOMER_PLANS).map(([id, plan]) => [
+        id,
+        {
+          title: plan.title,
+          price: plan.price,
+          botLimit: plan.botLimit,
+          messageLimit: plan.messageLimit,
+          operators: plan.operators,
+          seats: plan.seats,
+          features: plan.features,
+        },
+      ])
+    ),
+  };
+}
+
+async function portalBilling(env, session, origin = "") {
+  const customer = session.customer;
+  const plan = planOf(customer.plan);
+  const settings = await billingSettings(env);
+  const used = await usageForCustomer(env, customer.id);
+  const limit = Number(customer.message_limit || 0) || plan.messageLimit || 0;
+  const { results: invoices } = await env.DB.prepare(
+    "SELECT * FROM invoices WHERE customer_id = ? ORDER BY id DESC LIMIT 24"
+  )
+    .bind(customer.id)
+    .all();
+  const { results: operators } = await env.DB.prepare(
+    "SELECT id, username, name, role, created_at, last_login FROM customer_users WHERE customer_id = ? ORDER BY id ASC"
+  )
+    .bind(customer.id)
+    .all();
+  const referralCode = await ensureReferralCode(env, customer);
+  const invited = await env.DB.prepare(
+    "SELECT COUNT(*) AS c FROM customers WHERE referred_by = ?"
+  )
+    .bind(customer.id)
+    .first();
+  const value = await valueStatsFor(env, customer.id);
+  const clients = Number(customer.parent_id || 0)
+    ? []
+    : (
+        await env.DB.prepare(
+          `SELECT id, username, name, plan, status, expires_at, created_at FROM customers
+           WHERE parent_id = ? ORDER BY created_at DESC LIMIT 50`
+        )
+          .bind(customer.id)
+          .all()
+      ).results || [];
+  return {
+    customer: customerSummary(customer),
+    plan: { id: customer.plan, ...plan },
+    usage: { used, limit, remaining: Math.max(0, limit - used), period: monthKey() },
+    monthlyPrice: Number(customer.price || 0) || plan.price || 0,
+    invoices: (invoices || []).map((row) => ({
+      id: Number(row.id),
+      months: Number(row.months),
+      amount: Number(row.amount),
+      discountCode: row.discount_code || "",
+      discountAmount: Number(row.discount_amount || 0),
+      status: row.status,
+      method: row.method,
+      reference: row.reference || "",
+      createdAt: Number(row.created_at || 0),
+      paidAt: Number(row.paid_at || 0),
+    })),
+    billing: {
+      card: settings.card,
+      holder: settings.holder,
+      note: settings.note,
+      support: settings.support,
+      gatewayReady: settings.gatewayReady,
+    },
+    months: settings.months,
+    referral: {
+      code: referralCode,
+      link: `${String(origin || "").replace(/\/+$/, "")}/?ref=${encodeURIComponent(referralCode)}#pricing`,
+      invited: Number(invited?.c || 0),
+      bonusDays: Math.max(0, Number((await getSettings(env)).referral_bonus_days || 30) || 30),
+    },
+    operators: operators || [],
+    operator: session.operator || null,
+    value,
+    clients,
+    canManage: (session.operator?.role || "owner") === "owner",
+  };
+}
+
+async function portalInvoiceCreate(request, env, session) {
+  const customer = session.customer;
+  const body = (await readJson(request)) || {};
+  const months = Number(body.months) || 1;
+  if (!RENEW_MONTHS.includes(months)) throw new ApiError(400, "دورهٔ تمدید نامعتبر است.");
+  const monthly = Number(customer.price || 0) || planOf(customer.plan).price;
+  if (monthly <= 0) {
+    throw new ApiError(409, "برای این پلن مبلغی ثبت نشده است؛ برای تعیین پلن با پشتیبانی تماس بگیرید.");
+  }
+  const base = monthly * months;
+  const code = String(body.code || "")
+    .trim()
+    .toUpperCase()
+    .slice(0, 24);
+  let discount = 0;
+  if (code) {
+    const row = await env.DB.prepare("SELECT * FROM discounts WHERE code = ? AND active = 1")
+      .bind(code)
+      .first();
+    if (!row) throw new ApiError(400, "کد تخفیف معتبر نیست.");
+    if (Number(row.max_uses || 0) > 0 && Number(row.uses || 0) >= Number(row.max_uses)) {
+      throw new ApiError(400, "ظرفیت این کد تخفیف پر شده است.");
+    }
+    discount = Math.round((base * Math.min(100, Math.max(0, Number(row.percent || 0)))) / 100);
+  }
+  const amount = Math.max(0, base - discount);
+  const result = await env.DB.prepare(
+    `INSERT INTO invoices(customer_id, months, amount, discount_code, discount_amount, status, method, created_at)
+     VALUES (?, ?, ?, ?, ?, 'pending', 'card', ?)`
+  )
+    .bind(customer.id, months, amount, code, discount, Date.now())
+    .run();
+  await logAudit(
+    env,
+    "billing.invoice",
+    `${customer.username} · ${months} ماه · ${amount}`,
+    clientIp(request)
+  );
+  return {
+    ok: true,
+    invoice: {
+      id: Number(result.meta?.last_row_id),
+      months,
+      amount,
+      discountAmount: discount,
+      status: "pending",
+    },
+    billing: (await billingSettings(env)),
+  };
+}
+
+async function portalInvoiceProof(request, env, session) {
+  const body = (await readJson(request)) || {};
+  const id = Number(body.id || 0);
+  const reference = String(body.reference || "")
+    .trim()
+    .slice(0, 120);
+  if (reference.length < 3) {
+    throw new ApiError(400, "کد پیگیری یا چهار رقم آخر کارت را وارد کنید.");
+  }
+  const invoice = await env.DB.prepare("SELECT * FROM invoices WHERE id = ? AND customer_id = ?")
+    .bind(id, session.customerId)
+    .first();
+  if (!invoice) throw new ApiError(404, "فاکتور پیدا نشد.");
+  if (invoice.status === "paid") return { ok: true, invoice: { id, status: "paid" } };
+  await env.DB.prepare("UPDATE invoices SET status = 'review', reference = ?, note = ? WHERE id = ?")
+    .bind(reference, String(body.note || "").slice(0, 300), id)
+    .run();
+  await notifyOwner(
+    env,
+    `🧾 فاکتور #${id} در انتظار تأیید\nمشتری: ${session.customer.name || session.customer.username}\nمبلغ: ${invoice.amount} تومان\nپیگیری: ${reference}`
+  );
+  await logAudit(env, "billing.proof", `${session.customer.username} · #${id}`, clientIp(request));
+  return { ok: true, invoice: { id, status: "review" } };
+}
+
+async function zarinpalRequest(env, { amount, description, callback, mobile, email }) {
+  const merchantId = String(env.ZARINPAL_MERCHANT_ID || "").trim();
+  if (!merchantId) throw new ApiError(409, "درگاه پرداخت تنظیم نشده است.");
+  const response = await fetch("https://payment.zarinpal.com/pg/v4/payment/request.json", {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json" },
+    body: JSON.stringify({
+      merchant_id: merchantId,
+      amount: Math.max(1000, Math.round(Number(amount) * 10)),
+      description: String(description).slice(0, 200),
+      callback_url: callback,
+      metadata: { mobile: mobile || undefined, email: email || undefined },
+    }),
+  });
+  const data = await response.json().catch(() => ({}));
+  const authority = data?.data?.authority;
+  if (!response.ok || !authority) {
+    throw new ApiError(502, String(data?.errors?.message || "درگاه پرداخت پاسخ نداد.").slice(0, 200));
+  }
+  return authority;
+}
+
+async function zarinpalVerify(env, amount, authority) {
+  const merchantId = String(env.ZARINPAL_MERCHANT_ID || "").trim();
+  if (!merchantId) return { ok: false };
+  const response = await fetch("https://payment.zarinpal.com/pg/v4/payment/verify.json", {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json" },
+    body: JSON.stringify({
+      merchant_id: merchantId,
+      amount: Math.max(1000, Math.round(Number(amount) * 10)),
+      authority,
+    }),
+  });
+  const data = await response.json().catch(() => ({}));
+  return { ok: response.ok && Number(data?.data?.code || 0) === 100, ref: data?.data?.ref_id || "" };
+}
+
+async function portalCheckout(request, env, session, url) {
+  const body = (await readJson(request)) || {};
+  const invoice = await env.DB.prepare("SELECT * FROM invoices WHERE id = ? AND customer_id = ?")
+    .bind(Number(body.id || 0), session.customerId)
+    .first();
+  if (!invoice) throw new ApiError(404, "فاکتور پیدا نشد.");
+  if (invoice.status === "paid") throw new ApiError(409, "این فاکتور قبلاً پرداخت شده است.");
+  const callback = `${url.origin}/api/billing/callback?invoice=${invoice.id}`;
+  const authority = await zarinpalRequest(env, {
+    amount: invoice.amount,
+    description: `تمدید اشتراک ${session.customer.name || session.customer.username} · ${invoice.months} ماه`,
+    callback,
+    mobile: session.customer.phone || "",
+    email: session.customer.email || "",
+  });
+  await env.DB.prepare("UPDATE invoices SET method = 'gateway', reference = ? WHERE id = ?")
+    .bind(authority, invoice.id)
+    .run();
+  return { ok: true, payUrl: `https://payment.zarinpal.com/pg/StartPay/${authority}` };
+}
+
+async function billingCallback(request, env, url) {
+  const invoiceId = Number(url.searchParams.get("invoice") || 0);
+  const authority = String(url.searchParams.get("Authority") || "").trim();
+  const status = String(url.searchParams.get("Status") || "").toUpperCase();
+  const portalPath = `/u/${encodeURIComponent((env.PANEL_SECRET || "").trim())}`;
+  const back = (state) =>
+    new Response(null, {
+      status: 302,
+      headers: { location: `${url.origin}${portalPath}?pay=${state}` },
+    });
+  const invoice = await env.DB.prepare("SELECT * FROM invoices WHERE id = ?").bind(invoiceId).first();
+  if (!invoice || !authority || authority !== invoice.reference) return back("failed");
+  if (status !== "OK") {
+    await env.DB.prepare("UPDATE invoices SET status = 'canceled' WHERE id = ?").bind(invoice.id).run();
+    return back("canceled");
+  }
+  const verified = await zarinpalVerify(env, invoice.amount, authority).catch(() => ({ ok: false }));
+  if (!verified.ok) return back("failed");
+  try {
+    await settleInvoice(env, invoice, { method: "gateway", reference: verified.ref || authority });
+  } catch {
+    return back("failed");
+  }
+  return back("ok");
+}
+
+async function adminInvoices(env, url) {
+  const status = String(url?.searchParams.get("status") || "open").trim();
+  const where = status === "all" ? "" : status === "paid" ? "WHERE i.status = 'paid'" : "WHERE i.status IN ('pending', 'review')";
+  const { results } = await env.DB.prepare(
+    `SELECT i.*, c.username, c.name, c.plan FROM invoices i JOIN customers c ON c.id = i.customer_id
+     ${where} ORDER BY i.id DESC LIMIT 100`
+  ).all();
+  const summary = await env.DB.prepare(
+    `SELECT
+       (SELECT COUNT(*) FROM invoices WHERE status IN ('pending','review')) AS open_count,
+       (SELECT COALESCE(SUM(amount), 0) FROM invoices WHERE status = 'paid' AND paid_at >= ?) AS paid_30d`
+  )
+    .bind(Date.now() - 30 * 86400_000)
+    .first();
+  return {
+    invoices: (results || []).map((row) => ({
+      id: Number(row.id),
+      customerId: Number(row.customer_id),
+      customer: row.name || row.username,
+      username: row.username,
+      plan: row.plan,
+      months: Number(row.months),
+      amount: Number(row.amount),
+      discountCode: row.discount_code || "",
+      status: row.status,
+      method: row.method,
+      reference: row.reference || "",
+      note: row.note || "",
+      createdAt: Number(row.created_at || 0),
+      paidAt: Number(row.paid_at || 0),
+    })),
+    openCount: Number(summary?.open_count || 0),
+    paid30d: Number(summary?.paid_30d || 0),
+  };
+}
+
+async function adminInvoiceAction(request, env, id, action) {
+  const invoice = await env.DB.prepare("SELECT * FROM invoices WHERE id = ?").bind(id).first();
+  if (!invoice) throw new ApiError(404, "فاکتور پیدا نشد.");
+  if (invoice.status === "paid") throw new ApiError(409, "این فاکتور قبلاً تسویه شده است.");
+  const body = (await readJson(request).catch(() => ({}))) || {};
+  if (action === "approve") {
+    const expires = await settleInvoice(env, invoice, { method: invoice.method === "gateway" ? "gateway" : "card" });
+    await logAudit(env, "billing.approve", `#${id} · ${invoice.amount}`, clientIp(request));
+    return { ok: true, expiresAt: expires, ...(await adminInvoices(env)) };
+  }
+  if (action === "reject") {
+    await env.DB.prepare("UPDATE invoices SET status = 'rejected', note = ? WHERE id = ?")
+      .bind(String(body.note || "تأیید نشد").slice(0, 300), id)
+      .run();
+    const customer = await env.DB.prepare("SELECT * FROM customers WHERE id = ?")
+      .bind(invoice.customer_id)
+      .first();
+    if (customer) {
+      await notifyCustomer(
+        env,
+        customer,
+        `⚠️ فاکتور #${id} تأیید نشد: ${String(body.note || "اطلاعات پرداخت نامشخص بود.").slice(0, 200)}`
+      );
+    }
+    await logAudit(env, "billing.reject", `#${id}`, clientIp(request));
+    return { ok: true, ...(await adminInvoices(env)) };
+  }
+  throw new ApiError(400, "عملیات فاکتور نامعتبر است.");
+}
+
+async function adminBilling(env) {
+  return billingSettings(env);
+}
+
+async function adminSaveBilling(request, env) {
+  const body = (await readJson(request)) || {};
+  const patch = {};
+  for (const [key, max] of [
+    ["billing_card", 60],
+    ["billing_holder", 80],
+    ["billing_note", 400],
+    ["billing_support", 80],
+  ]) {
+    if (body[key.replace("billing_", "")] !== undefined) {
+      patch[key] = String(body[key.replace("billing_", "")] ?? "")
+        .trim()
+        .slice(0, max);
+    }
+  }
+  if (body.trialDays !== undefined) {
+    patch.trial_days = String(Math.max(1, Math.min(30, Number(body.trialDays) || 7)));
+  }
+  if (body.referralBonusDays !== undefined) {
+    patch.referral_bonus_days = String(Math.max(0, Math.min(180, Number(body.referralBonusDays) || 0)));
+  }
+  if (Object.keys(patch).length) await saveSettings(env, patch);
+  await logAudit(env, "billing.settings", Object.keys(patch).join(","), clientIp(request));
+  return { ok: true, ...(await billingSettings(env)) };
+}
+
+async function adminDiscounts(env) {
+  const { results } = await env.DB.prepare("SELECT * FROM discounts ORDER BY created_at DESC LIMIT 100").all();
+  return {
+    discounts: (results || []).map((row) => ({
+      code: row.code,
+      percent: Number(row.percent),
+      maxUses: Number(row.max_uses),
+      uses: Number(row.uses),
+      active: Number(row.active) === 1,
+      createdAt: Number(row.created_at || 0),
+    })),
+  };
+}
+
+async function adminSaveDiscount(request, env) {
+  const body = (await readJson(request)) || {};
+  const code = String(body.code || "")
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_-]/g, "")
+    .slice(0, 24);
+  if (code.length < 3) throw new ApiError(400, "کد تخفیف حداقل ۳ نویسه باشد.");
+  const percent = Math.max(1, Math.min(100, Number(body.percent) || 10));
+  const maxUses = Math.max(0, Math.min(10000, Number(body.maxUses) || 0));
+  await env.DB.prepare(
+    `INSERT INTO discounts(code, percent, max_uses, uses, active, created_at) VALUES (?, ?, ?, 0, 1, ?)
+     ON CONFLICT(code) DO UPDATE SET percent = excluded.percent, max_uses = excluded.max_uses, active = 1`
+  )
+    .bind(code, percent, maxUses, Date.now())
+    .run();
+  await logAudit(env, "discount.save", code, clientIp(request));
+  return { ok: true, ...(await adminDiscounts(env)) };
+}
+
+async function adminDeleteDiscount(request, env, code) {
+  await env.DB.prepare("DELETE FROM discounts WHERE code = ?")
+    .bind(String(code || "").toUpperCase())
+    .run();
+  await logAudit(env, "discount.delete", code, clientIp(request));
+  return { ok: true, ...(await adminDiscounts(env)) };
+}
+
+async function runBillingJobs(env) {
+  const settings = await getSettings(env);
+  const now = Date.now();
+  if (now - Number(settings.billing_checked_at || 0) < 3600_000) return;
+  await saveSettings(env, { billing_checked_at: String(now) });
+  const { results: customers } = await env.DB.prepare(
+    "SELECT * FROM customers WHERE status = 'active' AND expires_at > 0 AND expires_at < ?"
+  )
+    .bind(now + 8 * 86400_000)
+    .all();
+  for (const customer of customers || []) {
+    const daysLeft = Math.ceil((Number(customer.expires_at) - now) / 86400_000);
+    if (![7, 3, 1, 0].includes(daysLeft)) continue;
+    if (!Number(customer.notify_telegram || 0) || !customer.telegram_chat_id) continue;
+    const stamp = new Date(Number(customer.expires_at)).toISOString().slice(0, 10);
+    if (!(await onceNotice(env, customer.id, "expiry", `${stamp}|${daysLeft}`))) continue;
+    const text =
+      daysLeft > 0
+        ? `⏳ ${daysLeft} روز تا پایان اشتراک شما باقی مانده است.\nبرای جلوگیری از قطع پاسخ خودکار، از پنل تمدید کنید.`
+        : "⛔ اشتراک شما به پایان رسید و پاسخ خودکار ربات متوقف شد.\nاز پنل، اشتراک را تمدید کنید تا ربات دوباره فعال شود.";
+    await notifyCustomer(env, customer, text);
+  }
+  const { results: active } = await env.DB.prepare(
+    "SELECT * FROM customers WHERE status = 'active' AND notify_telegram = 1 AND telegram_chat_id != ''"
+  ).all();
+  for (const customer of active || []) {
+    const plan = planOf(customer.plan);
+    const limit = Number(customer.message_limit || 0) || plan.messageLimit || 0;
+    if (!limit) continue;
+    const used = await usageForCustomer(env, customer.id);
+    if (used >= limit && (await onceNotice(env, customer.id, "usage", `${monthKey()}|full`))) {
+      await notifyCustomer(
+        env,
+        customer,
+        `⚠️ سقف پاسخ خودکار این ماه (${limit}) پر شد. پاسخ دستی از پنل همچنان کار می‌کند؛ برای افزایش سقف با پشتیبانی تماس بگیرید.`
+      );
+    } else if (used >= Math.floor(limit * 0.8) && (await onceNotice(env, customer.id, "usage", `${monthKey()}|80`))) {
+      await notifyCustomer(
+        env,
+        customer,
+        `📊 ${used} از ${limit} پاسخ خودکار این ماه استفاده شده است.`
+      );
+    }
+    const stamp = dayKey(now);
+    if (new Date(now).getUTCDay() === 6 && (await onceNotice(env, customer.id, "weekly", stamp))) {
+      const value = await valueStatsFor(env, customer.id, 7);
+      if (value.autoReplies > 0) {
+        await notifyCustomer(
+          env,
+          customer,
+          `📈 گزارش هفتهٔ گذشته\n${value.autoReplies} پاسخ خودکار\n${value.incoming} پیام دریافتی\n${value.conversations} گفتگوی فعال\nحدود ${value.minutesSaved} دقیقه صرفه‌جویی در پاسخ‌دهی.`
+        );
+      }
+    }
+  }
+  const { results: bots } = await env.DB.prepare(
+    `SELECT b.*, c.name, c.telegram_chat_id, c.notify_telegram FROM bots b
+     JOIN customers c ON c.id = b.customer_id
+     WHERE c.status = 'active' AND c.notify_telegram = 1 AND c.telegram_chat_id != ''`
+  ).all();
+  for (const bot of bots || []) {
+    const token = await openToken(env, bot.token_enc);
+    if (!token) continue;
+    const health = await webhookHealth(env, token, bot.hook_secret);
+    if (!health.tokenInvalid && health.configured && !health.stale) continue;
+    const bucket = Math.floor(now / (12 * 3600_000));
+    if (!(await onceNotice(env, bot.customer_id, "bot-issue", `${bot.id}|${bucket}`))) continue;
+    await notifyCustomer(
+      env,
+      { id: bot.customer_id, telegram_chat_id: bot.telegram_chat_id, notify_telegram: 1 },
+      `🔌 اتصال ربات @${bot.username || bot.id} به تلگرام مشکل دارد.\nاز پنل، «ربات‌های من» را باز کنید و «اتصال دوباره» را بزنید.`
+    );
+  }
+}
+
 async function portalOverview(env, session, origin = "") {
   const customer = session.customer;
   const bots = await customerBotHealth(env, customer.id, origin);
@@ -2965,6 +4484,9 @@ async function portalOverview(env, session, origin = "") {
        WHERE m.bot_id IN ${scope} ORDER BY m.id DESC LIMIT 8`
     ).bind(customer.id),
   ]);
+  const value = await valueStatsFor(env, customer.id);
+  const used = await usageForCustomer(env, customer.id);
+  const limit = Number(customer.message_limit || 0) || planOf(customer.plan).messageLimit || 0;
   return {
     customer: customerSummary(customer),
     stats: {
@@ -2975,6 +4497,8 @@ async function portalOverview(env, session, origin = "") {
       bots: bots.length,
       online: bots.filter((bot) => bot.status === "online" && !bot.tokenInvalid).length,
     },
+    usage: { used, limit, remaining: Math.max(0, limit - used), period: monthKey() },
+    value,
     recent: results[4]?.results || [],
     bots,
   };
@@ -3263,6 +4787,590 @@ async function portalRuleDelete(request, env, session, id) {
   const returnUrl = new URL(request.url);
   returnUrl.searchParams.set("botId", bot.id);
   return { ok: true, ...(await portalRules(env, session, returnUrl)), id };
+}
+
+/* ------------------------------------------------------------------ */
+/* portal account, team, reseller, setup helper, export                */
+/* ------------------------------------------------------------------ */
+
+function portalIsOwner(session) {
+  return (session.operator?.role || "owner") === "owner";
+}
+
+function requirePortalOwner(session) {
+  if (!portalIsOwner(session)) {
+    throw new ApiError(403, "این بخش فقط برای مالک حساب مجاز است.");
+  }
+}
+
+async function portalSaveAccount(request, env, session) {
+  requirePortalOwner(session);
+  const body = (await readJson(request)) || {};
+  const chatId = String(body.telegram_chat_id ?? "")
+    .trim()
+    .slice(0, 24);
+  if (chatId && !/^-?\d{3,20}$/.test(chatId)) {
+    throw new ApiError(400, "شناسه تلگرام باید عددی باشد (مثلاً 123456789).");
+  }
+  const notify = body.notify_telegram ? 1 : 0;
+  await env.DB.prepare(
+    `UPDATE customers SET telegram_chat_id = ?, notify_telegram = ?, name = ?, company = ?, phone = ?
+     WHERE id = ?`
+  )
+    .bind(
+      chatId,
+      notify,
+      String(body.name ?? session.customer.name ?? "")
+        .trim()
+        .slice(0, 60),
+      String(body.company ?? session.customer.company ?? "")
+        .trim()
+        .slice(0, 80),
+      String(body.phone ?? session.customer.phone ?? "")
+        .trim()
+        .slice(0, 40),
+      session.customerId
+    )
+    .run();
+  await ensureReferralCode(env, session.customer);
+  await logAudit(env, "portal.account", session.customer.username, clientIp(request));
+  return { ok: true, customer: customerSummary(session.customer) };
+}
+
+async function portalChangePassword(request, env, session) {
+  const body = (await readJson(request)) || {};
+  const current = String(body.current || "");
+  const next = String(body.next || "");
+  if (next.length < 6) throw new ApiError(400, "رمز جدید باید حداقل ۶ نویسه باشد.");
+  if (session.operator?.id) {
+    const row = await env.DB.prepare("SELECT * FROM customer_users WHERE id = ?")
+      .bind(session.operator.id)
+      .first();
+    if (!row || !(await verifyPassword(current, row.pass_hash))) {
+      throw new ApiError(401, "رمز فعلی درست نیست.");
+    }
+    await env.DB.prepare("UPDATE customer_users SET pass_hash = ? WHERE id = ?")
+      .bind(await hashPassword(next), row.id)
+      .run();
+  } else {
+    if (!(await verifyPassword(current, session.customer.pass_hash))) {
+      throw new ApiError(401, "رمز فعلی درست نیست.");
+    }
+    await env.DB.prepare("UPDATE customers SET pass_hash = ? WHERE id = ?")
+      .bind(await hashPassword(next), session.customerId)
+      .run();
+  }
+  await logAudit(env, "portal.password", session.username, clientIp(request));
+  return { ok: true };
+}
+
+async function portalOperators(env, session) {
+  requirePortalOwner(session);
+  const { results } = await env.DB.prepare(
+    "SELECT id, username, name, role, created_at, last_login FROM customer_users WHERE customer_id = ? ORDER BY id ASC"
+  )
+    .bind(session.customerId)
+    .all();
+  return {
+    operators: results || [],
+    limit: planOf(session.customer.plan).operators || 1,
+  };
+}
+
+async function portalOperatorSave(request, env, session) {
+  requirePortalOwner(session);
+  const body = (await readJson(request)) || {};
+  const id = Number(body.id || 0);
+  const role = body.role === "viewer" ? "viewer" : "agent";
+  const username = String(body.username || "")
+    .trim()
+    .toLowerCase()
+    .slice(0, 40);
+  if (!/^[a-z0-9_.-]{2,40}$/.test(username)) {
+    throw new ApiError(400, "نام کاربری باید انگلیسی/عدد و حداقل ۲ نویسه باشد.");
+  }
+  if (username === session.customer.username) {
+    throw new ApiError(409, "این نام کاربری متعلق به مالک حساب است.");
+  }
+  const existing = id
+    ? await env.DB.prepare("SELECT * FROM customer_users WHERE id = ? AND customer_id = ?")
+        .bind(id, session.customerId)
+        .first()
+    : null;
+  if (id && !existing) throw new ApiError(404, "اپراتور پیدا نشد.");
+  const limit = planOf(session.customer.plan).operators || 1;
+  if (!existing) {
+    const count = await env.DB.prepare("SELECT COUNT(*) AS c FROM customer_users WHERE customer_id = ?")
+      .bind(session.customerId)
+      .first();
+    if (Number(count?.c || 0) + 1 >= limit) {
+      throw new ApiError(409, `سقف اپراتورهای پلن شما ${limit} نفر است.`);
+    }
+  }
+  const password = String(body.password || "");
+  if (!existing && password.length < 6) {
+    throw new ApiError(400, "برای اپراتور جدید رمز حداقل ۶ نویسه لازم است.");
+  }
+  if (password && password.length < 6) throw new ApiError(400, "رمز باید حداقل ۶ نویسه باشد.");
+  const clash = await env.DB.prepare("SELECT 1 AS x FROM customers WHERE username = ?")
+    .bind(username)
+    .first();
+  if (clash) throw new ApiError(409, "این نام کاربری قبلاً استفاده شده است.");
+  if (existing) {
+    await env.DB.prepare(
+      "UPDATE customer_users SET username = ?, name = ?, role = ?, pass_hash = ? WHERE id = ?"
+    )
+      .bind(
+        username,
+        String(body.name || existing.name || "")
+          .trim()
+          .slice(0, 60),
+        role,
+        password ? await hashPassword(password) : existing.pass_hash,
+        existing.id
+      )
+      .run();
+  } else {
+    await env.DB.prepare(
+      "INSERT INTO customer_users(customer_id, username, name, role, pass_hash, created_at) VALUES (?, ?, ?, ?, ?, ?)"
+    )
+      .bind(
+        session.customerId,
+        username,
+        String(body.name || "")
+          .trim()
+          .slice(0, 60),
+        role,
+        await hashPassword(password),
+        Date.now()
+      )
+      .run();
+  }
+  await logAudit(env, existing ? "portal.operator_update" : "portal.operator_create", username, clientIp(request));
+  return { ok: true, ...(await portalOperators(env, session)) };
+}
+
+async function portalOperatorDelete(request, env, session, id) {
+  requirePortalOwner(session);
+  await env.DB.prepare("DELETE FROM customer_users WHERE id = ? AND customer_id = ?")
+    .bind(id, session.customerId)
+    .run();
+  await logAudit(env, "portal.operator_delete", String(id), clientIp(request));
+  return { ok: true, ...(await portalOperators(env, session)) };
+}
+
+async function removeCustomerCompletely(env, customer) {
+  const { results: bots } = await env.DB.prepare("SELECT * FROM bots WHERE customer_id = ?")
+    .bind(customer.id)
+    .all();
+  const botIds = (bots || []).map((bot) => bot.id);
+  if (botIds.length) {
+    const holes = botIds.map(() => "?").join(", ");
+    await env.DB.batch([
+      env.DB.prepare(`DELETE FROM contacts WHERE bot_id IN (${holes})`).bind(...botIds),
+      env.DB.prepare(`DELETE FROM messages WHERE bot_id IN (${holes})`).bind(...botIds),
+      env.DB.prepare(`DELETE FROM business_connections WHERE bot_id IN (${holes})`).bind(...botIds),
+      env.DB.prepare(`DELETE FROM rules WHERE bot_id IN (${holes})`).bind(...botIds),
+      env.DB.prepare(`DELETE FROM bot_settings WHERE bot_id IN (${holes})`).bind(...botIds),
+    ]);
+  }
+  for (const bot of bots || []) await removeBotRow(env, bot);
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM invoices WHERE customer_id = ?").bind(customer.id),
+    env.DB.prepare("DELETE FROM notice_log WHERE customer_id = ?").bind(customer.id),
+    env.DB.prepare("DELETE FROM customer_users WHERE customer_id = ?").bind(customer.id),
+    env.DB.prepare("UPDATE customers SET parent_id = 0 WHERE parent_id = ?").bind(customer.id),
+    env.DB.prepare("UPDATE customers SET referred_by = 0 WHERE referred_by = ?").bind(customer.id),
+    env.DB.prepare("DELETE FROM customers WHERE id = ?").bind(customer.id),
+  ]);
+}
+
+async function portalExport(request, env, session, url) {
+  requirePortalOwner(session);
+  const format = (url.searchParams.get("format") || "json").toLowerCase();
+  if (!["csv", "json"].includes(format)) throw new ApiError(400, "فرمت خروجی پشتیبانی نمی‌شود.");
+  const contacts = await env.DB.prepare(
+    `SELECT c.* FROM contacts c JOIN bots b ON b.id = c.bot_id WHERE b.customer_id = ? ORDER BY c.last_seen DESC`
+  )
+    .bind(session.customerId)
+    .all();
+  const messages = await env.DB.prepare(
+    `SELECT m.* FROM messages m JOIN bots b ON b.id = m.bot_id WHERE b.customer_id = ? ORDER BY m.id ASC`
+  )
+    .bind(session.customerId)
+    .all();
+  const stamp = new Date().toISOString().slice(0, 10);
+  await logAudit(env, "portal.export", `${session.customer.username} · ${format}`, clientIp(request));
+  if (format === "json") {
+    return new Response(
+      JSON.stringify(
+        {
+          customer: customerSummary(session.customer),
+          exportedAt: new Date().toISOString(),
+          contacts: contacts.results || [],
+          messages: messages.results || [],
+        },
+        null,
+        2
+      ),
+      {
+        headers: {
+          "content-type": "application/json; charset=utf-8",
+          "content-disposition": `attachment; filename="monchi-${session.customer.username}-${stamp}.json"`,
+          "cache-control": "no-store",
+        },
+      }
+    );
+  }
+  const header = ["chat_id", "name", "username", "direction", "text", "status", "created_at"];
+  const lines = [header.join(",")];
+  const byChat = new Map();
+  for (const row of contacts.results || []) byChat.set(String(row.chat_id), row);
+  for (const message of messages.results || []) {
+    const contact = byChat.get(String(message.chat_id)) || {};
+    lines.push(
+      [
+        message.chat_id,
+        contact.first_name || "",
+        contact.username || "",
+        message.direction,
+        message.text,
+        message.status || "",
+        new Date(Number(message.created_at)).toISOString(),
+      ]
+        .map(csvCell)
+        .join(",")
+    );
+  }
+  return new Response(`\uFEFF${lines.join("\r\n")}`, {
+    headers: {
+      "content-type": "text/csv; charset=utf-8",
+      "content-disposition": `attachment; filename="monchi-${session.customer.username}-${stamp}.csv"`,
+      "cache-control": "no-store",
+    },
+  });
+}
+
+async function portalDeleteAccount(request, env, session) {
+  requirePortalOwner(session);
+  const body = (await readJson(request)) || {};
+  if (!(await verifyPassword(String(body.password || ""), session.customer.pass_hash))) {
+    throw new ApiError(401, "رمز عبور درست نیست.");
+  }
+  const username = session.customer.username;
+  await removeCustomerCompletely(env, session.customer);
+  await logAudit(env, "portal.account_delete", username, clientIp(request));
+  return json(
+    { ok: true },
+    200,
+    {
+      "set-cookie": `${PORTAL_COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`,
+    }
+  );
+}
+
+async function portalRulePack(request, env, session) {
+  const body = (await readJson(request)) || {};
+  const bot = await portalPickBot(env, session, body.botId);
+  const pack = RULE_PACKS[String(body.pack || "")];
+  if (!pack) throw new ApiError(400, "بستهٔ آماده پیدا نشد.");
+  const { results: existing } = await env.DB.prepare("SELECT name FROM rules WHERE bot_id = ?")
+    .bind(bot.id)
+    .all();
+  const names = new Set((existing || []).map((row) => String(row.name)));
+  const missing = pack.rules.filter((rule) => !names.has(rule.name));
+  if (missing.length) {
+    await env.DB.batch(
+      missing.map((rule, index) =>
+        env.DB.prepare(
+          `INSERT INTO rules(name, keywords, match_type, reply, enabled, priority, window_from, window_to, hits, bot_id, created_at)
+           VALUES (?, ?, 'contains', ?, 1, ?, '', '', 0, ?, ?)`
+        ).bind(rule.name, rule.keywords, rule.reply, 50 + index, bot.id, Date.now())
+      )
+    );
+  }
+  await logAudit(env, "portal.rule_pack", `${bot.id} · ${body.pack}`, clientIp(request));
+  const returnUrl = new URL(request.url);
+  returnUrl.searchParams.set("botId", bot.id);
+  return {
+    ok: true,
+    added: missing.length,
+    pack: { id: String(body.pack), title: pack.title },
+    ...(await portalRules(env, session, returnUrl)),
+  };
+}
+
+async function portalBotSetup(env, session, id, origin) {
+  const row = await env.DB.prepare("SELECT * FROM bots WHERE id = ? AND customer_id = ?")
+    .bind(id, session.customerId)
+    .first();
+  if (!row) throw new ApiError(404, "ربات پیدا نشد.");
+  const customer = session.customer;
+  const token = await openToken(env, row.token_enc);
+  const health = token
+    ? await webhookHealth(env, token, row.hook_secret)
+    : { checked: false, configured: false, stale: false, tokenInvalid: true, issue: "token_unreadable" };
+  const connection = await env.DB.prepare(
+    "SELECT * FROM business_connections WHERE bot_id = ? ORDER BY updated_at DESC LIMIT 1"
+  )
+    .bind(id)
+    .first();
+  const rules = await env.DB.prepare("SELECT COUNT(*) AS c FROM rules WHERE bot_id = ?")
+    .bind(id)
+    .first();
+  const primary = isPrimaryDeployment(env, origin);
+  const steps = [
+    {
+      key: "token",
+      title: "توکن ربات از BotFather گرفته شد",
+      done: Boolean(token) && !health.tokenInvalid,
+      hint: health.tokenInvalid ? "توکن نامعتبر است؛ ربات را حذف و دوباره با توکن تازه اضافه کنید." : "",
+    },
+    {
+      key: "webhook",
+      title: "وبهوک روی این نسخه ثبت شد",
+      done: primary && Boolean(health.configured) && !health.stale,
+      hint: primary ? "اگر نیاز است، «اتصال دوباره» را بزنید." : "وبهوک فقط از نسخهٔ اصلی ثبت می‌شود.",
+    },
+    {
+      key: "business",
+      title: "حساب تلگرام به ربات وصل شد",
+      done: Boolean(connection && Number(connection.is_enabled) && Number(connection.can_reply)),
+      hint: connection
+        ? Number(connection.can_reply)
+          ? "اتصال برقرار است."
+          : "در تلگرام، اجازهٔ «پاسخ به پیام‌ها» را روشن کنید."
+        : "در تلگرام: Settings → Chat Automation → ربات را اضافه کنید.",
+    },
+    {
+      key: "notify",
+      title: "اعلان تلگرامی برای هشدارها ثبت شد",
+      done: /^-?\d{3,20}$/.test(String(customer.telegram_chat_id || "")),
+      hint: "شناسهٔ عددی خود را در بخش «اشتراک» ثبت کنید؛ با دستور /id در ربات قابل دریافت است.",
+    },
+    {
+      key: "rules",
+      title: "حداقل یک قاعدهٔ پاسخ ساخته شد",
+      done: Number(rules?.c || 0) > 0,
+      hint: "از بخش «قواعد پاسخ» شروع کنید یا یک بستهٔ آماده نصب کنید.",
+    },
+  ];
+  return {
+    ok: true,
+    bot: { id: row.id, username: row.username || "", label: row.label || "" },
+    steps,
+    done: steps.filter((step) => step.done).length,
+    total: steps.length,
+  };
+}
+
+async function portalBotTest(request, env, session) {
+  const body = (await readJson(request)) || {};
+  const row = await env.DB.prepare("SELECT * FROM bots WHERE id = ? AND customer_id = ?")
+    .bind(String(body.botId || ""), session.customerId)
+    .first();
+  if (!row) throw new ApiError(404, "ربات پیدا نشد.");
+  const chat = String(session.customer.telegram_chat_id || "").trim();
+  if (!/^-?\d{3,20}$/.test(chat)) {
+    throw new ApiError(409, "اول شناسهٔ تلگرام خود را در بخش «اشتراک» ثبت کنید.");
+  }
+  const token = await openToken(env, row.token_enc);
+  if (!token) throw new ApiError(409, "توکن ربات قابل خواندن نیست.");
+  const result = await tg(
+    env,
+    "sendMessage",
+    {
+      chat_id: chat,
+      text: `✅ پیام آزمایشی منشی\nربات @${row.username || row.id} آماده است. اگر این پیام را می‌بینید، اتصال درست کار می‌کند.`,
+    },
+    token
+  );
+  if (!result.ok) {
+    throw new ApiError(
+      502,
+      `ارسال نشد: ${String(result.description || result.status).slice(0, 160)}. اول در تلگرام به ربات /start بدهید.`
+    );
+  }
+  await logAudit(env, "portal.bot_test", row.id, clientIp(request));
+  return { ok: true };
+}
+
+async function portalClients(env, session) {
+  requirePortalOwner(session);
+  const plan = planOf(session.customer.plan);
+  const { results } = await env.DB.prepare(
+    `SELECT id, username, name, plan, status, expires_at, created_at FROM customers
+     WHERE parent_id = ? ORDER BY created_at DESC LIMIT 100`
+  )
+    .bind(session.customerId)
+    .all();
+  return {
+    clients: (results || []).map((row) => ({
+      id: Number(row.id),
+      username: row.username,
+      name: row.name || row.username,
+      plan: row.plan,
+      planTitle: planOf(row.plan).title,
+      status: Number(row.expires_at || 0) > 0 && Number(row.expires_at) < Date.now() ? "expired" : row.status,
+      expiresAt: Number(row.expires_at || 0),
+      createdAt: Number(row.created_at || 0),
+    })),
+    seats: plan.seats || 0,
+  };
+}
+
+async function portalClientSave(request, env, session) {
+  requirePortalOwner(session);
+  const plan = planOf(session.customer.plan);
+  if (!plan.seats) throw new ApiError(403, "ساخت حساب برای مشتریان فقط در پلن آژانس فعال است.");
+  const body = (await readJson(request)) || {};
+  const count = await env.DB.prepare("SELECT COUNT(*) AS c FROM customers WHERE parent_id = ?")
+    .bind(session.customerId)
+    .first();
+  if (Number(count?.c || 0) >= plan.seats) {
+    throw new ApiError(409, `سقف ${plan.seats} حساب نمایندگی پر شده است.`);
+  }
+  const username = String(body.username || "")
+    .trim()
+    .toLowerCase()
+    .slice(0, 40);
+  if (!/^[a-z0-9_.-]{2,40}$/.test(username)) {
+    throw new ApiError(400, "نام کاربری باید انگلیسی/عدد و حداقل ۲ نویسه باشد.");
+  }
+  const password = String(body.password || "");
+  if (password.length < 6) throw new ApiError(400, "رمز عبور حداقل ۶ نویسه باشد.");
+  const exists =
+    (await env.DB.prepare("SELECT 1 AS x FROM customers WHERE username = ?").bind(username).first()) ||
+    (await env.DB.prepare("SELECT 1 AS x FROM customer_users WHERE username = ?").bind(username).first());
+  if (exists) throw new ApiError(409, "این نام کاربری قبلاً استفاده شده است.");
+  const months = Math.max(1, Math.min(12, Number(body.months) || 1));
+  const clientPlan = Object.hasOwn(CUSTOMER_PLANS, body.plan) && body.plan !== "trial" ? body.plan : "pro";
+  const info = planOf(clientPlan);
+  await env.DB.prepare(
+    `INSERT INTO customers(username, name, email, phone, company, pass_hash, plan, status, price,
+       bot_limit, expires_at, session_epoch, note, created_at, last_login, parent_id, message_limit)
+     VALUES (?, ?, '', '', '', ?, ?, 'active', 0, ?, ?, 0, ?, ?, 0, ?, 0)`
+  )
+    .bind(
+      username,
+      String(body.name || username)
+        .trim()
+        .slice(0, 60),
+      await hashPassword(password),
+      clientPlan,
+      info.botLimit,
+      Date.now() + months * PLAN_MONTH_DAYS * 86400_000,
+      `نمایندگی ${session.customer.username}`,
+      Date.now(),
+      session.customerId
+    )
+    .run();
+  await logAudit(env, "portal.client_create", `${session.customer.username} · ${username}`, clientIp(request));
+  return { ok: true, ...(await portalClients(env, session)) };
+}
+
+async function portalClientDelete(request, env, session, id) {
+  requirePortalOwner(session);
+  const client = await env.DB.prepare("SELECT * FROM customers WHERE id = ? AND parent_id = ?")
+    .bind(id, session.customerId)
+    .first();
+  if (!client) throw new ApiError(404, "حساب مشتری پیدا نشد.");
+  await removeCustomerCompletely(env, client);
+  await logAudit(env, "portal.client_delete", `${session.customer.username} · ${client.username}`, clientIp(request));
+  return { ok: true, ...(await portalClients(env, session)) };
+}
+
+async function publicPlans(env) {
+  const settings = await billingSettings(env);
+  return {
+    plans: Object.entries(settings.plans)
+      .filter(([id]) => id !== "trial")
+      .map(([id, plan]) => ({ id, ...plan })),
+    trialDays: settings.trialDays,
+    support: settings.support,
+    gatewayReady: settings.gatewayReady,
+  };
+}
+
+async function siteSignup(request, env, url) {
+  const ip = clientIp(request);
+  const gate = await bumpThrottle(env, `signup:${ip}`, 6, 60 * 60_000);
+  if (!gate.allowed) {
+    return json(
+      { error: "rate_limited", message: "تعداد ثبت‌نام از این شبکه زیاد بود؛ بعداً تلاش کنید." },
+      429
+    );
+  }
+  const body = (await readJson(request)) || {};
+  const name = String(body.name || "")
+    .trim()
+    .slice(0, 60);
+  if (name.length < 2) throw new ApiError(400, "نام را کامل وارد کنید.");
+  const username = String(body.username || "")
+    .trim()
+    .toLowerCase()
+    .slice(0, 40);
+  if (!/^[a-z0-9_.-]{2,40}$/.test(username)) {
+    throw new ApiError(400, "نام کاربری باید انگلیسی/عدد و حداقل ۲ نویسه باشد.");
+  }
+  const password = String(body.password || "");
+  if (password.length < 6) throw new ApiError(400, "رمز عبور باید حداقل ۶ نویسه باشد.");
+  const planId = Object.hasOwn(CUSTOMER_PLANS, body.plan) ? body.plan : "starter";
+  const plan = planOf(planId);
+  const phone = String(body.phone || "")
+    .trim()
+    .slice(0, 40);
+  const refCode = String(body.ref || "")
+    .trim()
+    .toUpperCase()
+    .slice(0, 24);
+  const clash =
+    (await env.DB.prepare("SELECT 1 AS x FROM customers WHERE username = ?").bind(username).first()) ||
+    (await env.DB.prepare("SELECT 1 AS x FROM customer_users WHERE username = ?").bind(username).first());
+  if (clash) throw new ApiError(409, "این نام کاربری قبلاً استفاده شده است؛ یکی دیگر انتخاب کنید.");
+  const settings = await getSettings(env);
+  const trialDays = Math.max(1, Math.min(30, Number(settings.trial_days || 7) || 7));
+  const referrer = refCode
+    ? await env.DB.prepare("SELECT * FROM customers WHERE referral_code = ?")
+        .bind(refCode)
+        .first()
+    : null;
+  const bonusDays = referrer ? 3 : 0;
+  const result = await env.DB.prepare(
+    `INSERT INTO customers(username, name, email, phone, company, pass_hash, plan, status, price,
+       bot_limit, expires_at, session_epoch, note, created_at, last_login, referred_by, message_limit)
+     VALUES (?, ?, '', ?, '', ?, ?, 'active', ?, ?, ?, 0, ?, ?, 0, ?, 0)`
+  )
+    .bind(
+      username,
+      name,
+      phone,
+      await hashPassword(password),
+      planId,
+      plan.price,
+      plan.botLimit,
+      Date.now() + (trialDays + bonusDays) * 86400_000,
+      "ثبت‌نام از سایت",
+      Date.now(),
+      referrer ? Number(referrer.id) : 0
+    )
+    .run();
+  const customer = await env.DB.prepare("SELECT * FROM customers WHERE id = ?")
+    .bind(Number(result.meta?.last_row_id))
+    .first();
+  if (customer) await ensureReferralCode(env, customer);
+  await logAudit(env, "site.signup", `${username} · ${planId}`, ip);
+  await notifyOwner(
+    env,
+    `🎉 ثبت‌نام جدید از سایت\n${name} · @${username}\nپلن: ${plan.title}\n${phone || "بدون شماره"}${referrer ? `\nمعرف: ${referrer.username}` : ""}`
+  );
+  return {
+    ok: true,
+    username,
+    trialDays: trialDays + bonusDays,
+    plan: { id: planId, title: plan.title, price: plan.price },
+    portalPath: `${(env.PANEL_SECRET || "").trim() ? `/u/${encodeURIComponent(env.PANEL_SECRET.trim())}` : ""}`,
+  };
 }
 
 async function adminAudit(env, url) {
@@ -4249,6 +6357,36 @@ async function handleAdminApi(request, env, url, session = null) {
     if (!isAdmin) throw new ApiError(403, "مدیریت مشتریان فقط برای نقش مدیر مجاز است.");
     if (method === "DELETE") return json(await adminDeleteCustomer(request, env, Number(match[1])));
   }
+  if (path === "/api/admin/billing") {
+    if (!isAdmin) throw new ApiError(403, "تنظیمات پرداخت فقط برای نقش مدیر مجاز است.");
+    if (method === "GET") return json(await adminBilling(env));
+    if (method === "PUT") return json(await adminSaveBilling(request, env));
+  }
+  if (path === "/api/admin/sales") {
+    if (!isAdmin) throw new ApiError(403, "مدیریت فروش فقط برای نقش مدیر مجاز است.");
+    if (method === "GET") return json(await adminSales(env));
+  }
+  if ((match = path.match(/^\/api\/admin\/sales\/(\d+)\/(approve|reject)$/)) && method === "POST") {
+    if (!isAdmin) throw new ApiError(403, "مدیریت فروش فقط برای نقش مدیر مجاز است.");
+    return json(await adminSaleAction(request, env, Number(match[1]), match[2]));
+  }
+  if (path === "/api/admin/invoices" && method === "GET") {
+    if (!isAdmin) throw new ApiError(403, "مدیریت فاکتورها فقط برای نقش مدیر مجاز است.");
+    return json(await adminInvoices(env, url));
+  }
+  if ((match = path.match(/^\/api\/admin\/invoices\/(\d+)\/(approve|reject)$/)) && method === "POST") {
+    if (!isAdmin) throw new ApiError(403, "مدیریت فاکتورها فقط برای نقش مدیر مجاز است.");
+    return json(await adminInvoiceAction(request, env, Number(match[1]), match[2]));
+  }
+  if (path === "/api/admin/discounts") {
+    if (!isAdmin) throw new ApiError(403, "مدیریت تخفیف‌ها فقط برای نقش مدیر مجاز است.");
+    if (method === "GET") return json(await adminDiscounts(env));
+    if (method === "POST") return json(await adminSaveDiscount(request, env));
+  }
+  if ((match = path.match(/^\/api\/admin\/discounts\/([A-Za-z0-9_-]{2,24})$/))) {
+    if (!isAdmin) throw new ApiError(403, "مدیریت تخفیف‌ها فقط برای نقش مدیر مجاز است.");
+    if (method === "DELETE") return json(await adminDeleteDiscount(request, env, match[1]));
+  }
   if (path === "/api/admin/site" || path === "/api/admin/site/stats") {
     if (!isAdmin) throw new ApiError(403, "مدیریت سایت فقط برای مدیر سایت مجاز است.");
     if (method === "GET") return json(await adminSite(env));
@@ -4290,11 +6428,78 @@ async function handleAdminApi(request, env, url, session = null) {
   throw new ApiError(404, "مسیر پیدا نشد.");
 }
 
+const EXPIRED_PORTAL_PATHS = [
+  "/api/portal/overview",
+  "/api/portal/billing",
+  "/api/portal/account",
+  "/api/portal/export",
+  "/api/portal/logout",
+];
+
+function portalPathAllowed(path) {
+  return EXPIRED_PORTAL_PATHS.some((allowed) => path === allowed || path.startsWith(`${allowed}/`));
+}
+
 async function handlePortalApi(request, env, url, session) {
   const method = request.method.toUpperCase();
   const path = url.pathname;
   let match;
+  const role = session.operator?.role || "owner";
+  if (role === "viewer" && method !== "GET" && method !== "HEAD") {
+    throw new ApiError(403, "این حساب فقط اجازهٔ مشاهده دارد.");
+  }
+  if (session.expired && !portalPathAllowed(path)) {
+    throw new ApiError(402, "اشتراک شما به پایان رسیده است؛ برای ادامه، از بخش «اشتراک و پرداخت» تمدید کنید.");
+  }
   if (path === "/api/portal/overview" && method === "GET") return json(await portalOverview(env, session, url.origin));
+  if (path === "/api/portal/billing" && method === "GET") return json(await portalBilling(env, session, url.origin));
+  if (path === "/api/portal/billing/invoice" && method === "POST") {
+    requirePortalOwner(session);
+    return json(await portalInvoiceCreate(request, env, session));
+  }
+  if (path === "/api/portal/billing/proof" && method === "POST") {
+    requirePortalOwner(session);
+    return json(await portalInvoiceProof(request, env, session));
+  }
+  if (path === "/api/portal/billing/checkout" && method === "POST") {
+    requirePortalOwner(session);
+    return json(await portalCheckout(request, env, session, url));
+  }
+  if (path === "/api/portal/account" && method === "PUT") {
+    return json(await portalSaveAccount(request, env, session));
+  }
+  if (path === "/api/portal/account/password" && method === "PUT") {
+    return json(await portalChangePassword(request, env, session));
+  }
+  if (path === "/api/portal/account/delete" && method === "POST") {
+    return portalDeleteAccount(request, env, session);
+  }
+  if (path === "/api/portal/export" && method === "GET") {
+    return portalExport(request, env, session, url);
+  }
+  if (path === "/api/portal/operators") {
+    if (method === "GET") return json(await portalOperators(env, session));
+    if (method === "POST") return json(await portalOperatorSave(request, env, session));
+  }
+  if ((match = path.match(/^\/api\/portal\/operators\/(\d+)$/)) && method === "DELETE") {
+    return json(await portalOperatorDelete(request, env, session, Number(match[1])));
+  }
+  if (path === "/api/portal/clients") {
+    if (method === "GET") return json(await portalClients(env, session));
+    if (method === "POST") return json(await portalClientSave(request, env, session));
+  }
+  if ((match = path.match(/^\/api\/portal\/clients\/(\d+)$/)) && method === "DELETE") {
+    return json(await portalClientDelete(request, env, session, Number(match[1])));
+  }
+  if (path === "/api/portal/bots/test" && method === "POST") {
+    return json(await portalBotTest(request, env, session));
+  }
+  if ((match = path.match(/^\/api\/portal\/bots\/([A-Za-z0-9_-]{3,40})\/setup$/)) && method === "GET") {
+    return json(await portalBotSetup(env, session, match[1], url.origin));
+  }
+  if (path === "/api/portal/rules/pack" && method === "POST") {
+    return json(await portalRulePack(request, env, session));
+  }
   if (path === "/api/portal/bots") {
     if (method === "GET") return json({ bots: await customerBotHealth(env, session.customerId, url.origin) });
     if (method === "POST") return json(await portalBotAdd(request, env, session));
@@ -4402,8 +6607,15 @@ async function handleApi(request, env, url, ctx) {
     );
   }
 
+  if (path === "/api/public/plans" && method === "GET") {
+    return json(await publicPlans(env), 200, { "cache-control": "public, max-age=60" });
+  }
+  if (path === "/api/billing/callback" && method === "GET") {
+    return billingCallback(request, env, url);
+  }
   if (path === "/api/site/hit" && method === "POST") return trackSiteHit(request, env, url);
   if (path === "/api/site/lead" && method === "POST") return createSiteLead(request, env, url);
+  if (path === "/api/site/signup" && method === "POST") return json(await siteSignup(request, env, url));
 
   if (path === "/api/auth/login" && method === "POST") return handleLogin(request, env, url);
   if (path === "/api/auth/session" && method === "GET") return handleSession(request, env);
@@ -4436,6 +6648,13 @@ async function handleApi(request, env, url, ctx) {
       const origin = request.headers.get("origin");
       if (origin && origin !== url.origin) return json({ error: "forbidden_origin" }, 403);
     }
+    // Sites preview has no cron, so reminders and weekly reports also run while a
+    // customer has the portal open (the job itself is throttled to once/hour).
+    if (method === "GET") {
+      const billing = runBillingJobs(env).catch(() => {});
+      if (ctx?.waitUntil) ctx.waitUntil(billing);
+      else await billing;
+    }
     return handlePortalApi(request, env, url, session);
   }
 
@@ -4461,6 +6680,11 @@ async function handleApi(request, env, url, ctx) {
     const sweep = processDueBroadcastsLazily(env).catch(() => {});
     if (ctx?.waitUntil) ctx.waitUntil(sweep);
     else await sweep;
+    if (method === "GET") {
+      const billing = runBillingJobs(env).catch(() => {});
+      if (ctx?.waitUntil) ctx.waitUntil(billing);
+      else await billing;
+    }
     return handleAdminApi(request, env, url, session);
   }
 
@@ -4533,6 +6757,7 @@ export default {
     try {
       await ensureSchema(env);
       await processPendingBroadcasts(env);
+      await runBillingJobs(env);
       await refreshBusinessConnections(env, { notify: true });
       await saveSettings(env, { business_checked_at: String(Date.now()) });
     } catch (error) {

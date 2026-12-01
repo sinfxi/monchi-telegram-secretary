@@ -2690,3 +2690,25 @@ code {
     grid-template-columns: 78px 32px minmax(0, 1fr) minmax(0, 1fr);
   }
 }
+
+.usage-track {
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(63, 107, 82, 0.14);
+  overflow: hidden;
+  margin: 0.6rem 0 1rem;
+}
+.usage-track span {
+  display: block;
+  height: 100%;
+  width: 0;
+  border-radius: inherit;
+  background: #3f6b52;
+  transition: width 0.3s ease;
+}
+.usage-track span.warn {
+  background: #b8862b;
+}
+.usage-track span.danger {
+  background: #b4453a;
+}

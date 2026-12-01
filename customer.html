@@ -61,6 +61,10 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m13 2-9 12h6l-1 8 9-12h-6l1-8Z" /></svg>
             <span>قواعد پاسخ</span>
           </button>
+          <button class="nav-item" data-view="billing" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="5" width="19" height="14" rx="3" /><path d="M2.5 10h19M6 15h4" /></svg>
+            <span>اشتراک و پرداخت</span>
+          </button>
           <button class="nav-item" data-view="settings" type="button">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a7.8 7.8 0 0 0 .1-1 7.8 7.8 0 0 0-.1-1l2-1.5-2-3.4-2.3 1a8 8 0 0 0-1.7-1L15 4.7h-4l-.4 2.4a8 8 0 0 0-1.7 1l-2.3-1-2 3.4L6.6 13a7.8 7.8 0 0 0-.1 1 7.8 7.8 0 0 0 .1 1l-2 1.5 2 3.4 2.3-1a8 8 0 0 0 1.7 1l.4 2.4h4l.4-2.4a8 8 0 0 0 1.7-1l2.3 1 2-3.4Z" /></svg>
             <span>تنظیمات منشی</span>
@@ -86,7 +90,7 @@
         </header>
 
         <main class="content">
-          <div class="demo-warning hidden" id="planWarning"><strong>اشتراک شما نیازمند توجه است</strong><span id="planWarningText"></span></div>
+          <div class="demo-warning hidden" id="planWarning"><strong>اشتراک شما نیازمند توجه است</strong><span id="planWarningText"></span><button class="btn btn-soft btn-sm" type="button" data-view="billing">تمدید اشتراک</button></div>
 
           <section class="page is-active" data-page="dashboard">
             <div class="stat-grid">
@@ -189,6 +193,67 @@
                 <div class="save-bar"><span>فقط برای ربات انتخاب‌شده</span><button class="btn btn-primary" type="submit">ذخیره تنظیمات</button></div>
               </form>
             </article>
+          </section>
+          <section class="page" data-page="billing">
+            <div class="grid-2">
+              <article class="card glass">
+                <div class="card-head"><div><h2>وضعیت اشتراک</h2><p>پلن، مصرف ماه و روزهای باقی‌مانده</p></div><span class="badge" id="billingBadge">—</span></div>
+                <div class="status-list" id="billingStatus"></div>
+                <div class="usage-track"><span id="billingUsageBar"></span></div>
+                <form id="renewForm" class="stack-sm" autocomplete="off">
+                  <div class="grid-2">
+                    <label class="field"><span>دورهٔ تمدید</span><select id="renewMonths"></select></label>
+                    <label class="field"><span>کد تخفیف (اختیاری)</span><input id="renewCode" type="text" dir="ltr" maxlength="24" placeholder="OFF10" /></label>
+                  </div>
+                  <div class="save-bar"><span id="renewAmount">—</span><button class="btn btn-primary" type="submit">ساخت فاکتور</button></div>
+                </form>
+                <div class="notice hidden" id="invoiceBox" role="status"></div>
+              </article>
+              <article class="card glass">
+                <div class="card-head"><div><h2>پرداخت</h2><p>کارت‌به‌کارت یا درگاه آنلاین</p></div></div>
+                <div class="status-list" id="payInfo"></div>
+                <form id="proofForm" class="stack-sm hidden" autocomplete="off">
+                  <input id="proofInvoiceId" type="hidden" />
+                  <label class="field"><span>کد پیگیری / ۴ رقم آخر کارت</span><input id="proofRef" type="text" dir="ltr" maxlength="120" required placeholder="123456" /></label>
+                  <button class="btn btn-primary" type="submit">ثبت رسید برای تأیید</button>
+                </form>
+                <button class="btn btn-soft hidden" id="gatewayBtn" type="button">پرداخت آنلاین</button>
+              </article>
+            </div>
+
+            <article class="card glass">
+              <div class="card-head"><div><h2>فاکتورها</h2><p>تاریخچهٔ تمدید و وضعیت تأیید</p></div></div>
+              <div class="table-wrap"><table class="table"><thead><tr><th>فاکتور</th><th>دوره</th><th>مبلغ</th><th>وضعیت</th><th>تاریخ</th></tr></thead><tbody id="invoicesBody"></tbody></table><div class="empty hidden" id="invoicesEmpty"><strong>فاکتوری نیست</strong><span>اولین تمدید را از فرم بالا بسازید.</span></div></div>
+            </article>
+
+            <div class="grid-2">
+              <article class="card glass">
+                <div class="card-head"><div><h2>حساب من</h2><p>اعلان تلگرام و رمز عبور</p></div></div>
+                <form id="accountForm" class="stack-sm" autocomplete="off">
+                  <div class="grid-2">
+                    <label class="field"><span>شناسهٔ عددی تلگرام</span><input id="accountChatId" type="text" dir="ltr" maxlength="24" placeholder="123456789" /></label>
+                    <label class="field"><span>اعلان‌ها در تلگرام</span><select id="accountNotify"><option value="1">روشن</option><option value="0">خاموش</option></select></label>
+                  </div>
+                  <p class="hint-box">شناسه را با دستور <code dir="ltr">/id</code> در ربات بگیرید. یادآوری تمدید و هشدار قطع اتصال به همین آیدی می‌رود.</p>
+                  <button class="btn btn-primary" type="submit">ذخیرهٔ حساب</button>
+                </form>
+                <form id="passwordForm" class="stack-sm" autocomplete="off">
+                  <div class="grid-2">
+                    <label class="field"><span>رمز فعلی</span><input id="passwordCurrent" type="password" autocomplete="current-password" /></label>
+                    <label class="field"><span>رمز جدید</span><input id="passwordNext" type="password" minlength="6" autocomplete="new-password" /></label>
+                  </div>
+                  <button class="btn btn-soft" type="submit">تغییر رمز</button>
+                </form>
+              </article>
+              <article class="card glass">
+                <div class="card-head"><div><h2>دعوت دوستان</h2><p>با هر خرید، روز هدیه بگیرید</p></div><span class="badge" id="referralBadge">—</span></div>
+                <div class="status-list" id="referralStatus"></div>
+                <div class="inline-actions">
+                  <button class="btn btn-soft" id="copyReferralBtn" type="button">کپی لینک دعوت</button>
+                  <a class="btn btn-ghost" id="exportBtn" href="/api/portal/export?format=json" rel="noopener">خروجی داده‌ها</a>
+                </div>
+              </article>
+            </div>
           </section>
         </main>
       </div>
