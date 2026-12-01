@@ -1413,7 +1413,10 @@ async function handleAdminMessage(env, settings, message, text, ctx = {}) {
       if (botId === "main") await saveSettings(env, { away_until: String(Date.now() + 4 * 3600_000) });
       else await saveForBot({ secretary_enabled: "0" });
       await logAudit(env, "bot.command", "/away 4h", "telegram");
-      reply = "🌙 حالت سکوت برای ۴ ساعت فعال شد.";
+      reply =
+        botId === "main"
+          ? "🌙 حالت سکوت برای ۴ ساعت فعال شد."
+          : "⛔️ منشی این ربات خاموش شد؛ با /back دوباره روشنش کنید.";
       break;
     case "/back":
       if (botId === "main") await saveSettings(env, { away_until: "0" });
@@ -1591,10 +1594,15 @@ async function handleTelegramUpdate(env, update, ctx = {}) {
     : "";
 
   if (command === "/start") {
-    await sendAndStore(env, chatId, renderTemplate(settings.greeting_message, from), "out", null, {
-      botId,
-      token,
-    });
+    const intro = renderTemplate(settings.greeting_message, from);
+    const features =
+      "\n\n✨ من این کارها را انجام می‌دهم:\n" +
+      "• پاسخ خودکار با قواعد کلیدواژه‌ای\n" +
+      "• پاسخ در ساعات کاری و پیام سکوت خارج از آن\n" +
+      "• ثبت همهٔ گفتگوها برای پیگیری در پنل\n" +
+      "• اعلان پیام جدید به مدیر\n\n" +
+      "دستورها: /help راهنما · /id شناسهٔ گفتگو";
+    await sendAndStore(env, chatId, `${intro}${features}`, "out", null, { botId, token });
     return;
   }
   if (command === "/help") {
