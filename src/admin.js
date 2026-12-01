@@ -456,7 +456,9 @@ function renderDashboard() {
     ],
     [
       "وبهوک",
-      status.tokenInvalid
+      status.webhookRemote
+        ? "روی نسخهٔ اصلی"
+        : status.tokenInvalid
         ? "بررسی نشد · توکن نامعتبر"
         : status.webhookStale
           ? "ثبت شده · نیازمند به‌روزرسانی"
@@ -491,7 +493,13 @@ function renderDashboard() {
   const alertBox = $("#dashboardAlert");
   if (alertBox) {
     const blocks = [];
-    if (status.tokenInvalid) {
+    if (status.webhookRemote) {
+      blocks.push(`<div class="notice-block">
+        <strong>وبهوک روی نسخهٔ اصلی ثبت شده است</strong>
+        <span>این نسخه پشتیبان است و عمداً وبهوک را جابه‌جا نمی‌کند؛ فقط نسخهٔ اصلی پیام‌های تلگرام را دریافت می‌کند. برای مدیریت وبهوک از آدرس اصلی استفاده کنید.</span>
+        <span class="notice-meta"><code dir="ltr">${esc(status.primaryOrigin || "PRIMARY_ORIGIN")}</code></span>
+      </div>`);
+    } else if (status.tokenInvalid) {
       blocks.push(`<div class="notice-block">
         <strong>توکن ربات معتبر نیست · Unauthorized</strong>
         <span>تلگرام درخواست‌های این ربات را رد می‌کند؛ تا توکن عوض نشود هیچ پیامی دریافت یا پاسخ داده نمی‌شود و ثبت وبهوک هم شکست می‌خورد.</span>
@@ -1229,6 +1237,9 @@ async function renewBotWebhook(id) {
 }
 
 function webhookIssueReason(status) {
+  if (status.webhookIssue === "remote_primary") {
+    return "وبهوک روی نسخهٔ اصلی ثبت شده است؛ این نسخه پشتیبان عمداً آن را تغییر نمی‌دهد.";
+  }
   if (status.webhookIssue === "invalid_token") {
     return "تلگرام توکن این ربات را رد می‌کند (Unauthorized)؛ تا توکن عوض نشود هیچ وبهوکی ثبت نمی‌شود.";
   }
@@ -1281,7 +1292,9 @@ function renderBotStatus() {
     ["یوزرنیم ربات", status.botUsername ? `@${esc(status.botUsername)}` : "—"],
     [
       "وبهوک",
-      status.tokenInvalid
+      status.webhookRemote
+        ? `روی نسخهٔ اصلی · ${esc(status.primaryOrigin || "")}`
+        : status.tokenInvalid
         ? "بررسی نشد · توکن نامعتبر"
         : status.webhookConfigured
           ? "ثبت شده"
@@ -1311,7 +1324,13 @@ function renderBotStatus() {
 
   const webhookAlert = $("#webhookAlert");
   if (webhookAlert) {
-    if (status.tokenInvalid) {
+    if (status.webhookRemote) {
+      webhookAlert.innerHTML =
+        `<strong>وبهوک این نسخه غیرفعال است</strong>` +
+        `<span>این استقرار، نسخهٔ پشتیبان است. وبهوک تلگرام روی نسخهٔ اصلی ثبت شده و همان نسخه تنها دریافت‌کنندهٔ پیام‌هاست؛ اینجا وضعیت گمراه‌کننده نشان داده نمی‌شود و عملیات وبهوک بسته است.</span>` +
+        `<span class="notice-meta"><code dir="ltr">${esc(status.primaryOrigin || "PRIMARY_ORIGIN")}</code></span>`;
+      webhookAlert.classList.remove("hidden");
+    } else if (status.tokenInvalid) {
       webhookAlert.innerHTML =
         `<strong>توکن ربات معتبر نیست · Unauthorized</strong>` +
         `<span>تلگرام این توکن را رد می‌کند؛ بنابراین هیچ وبهوکی ثبت نمی‌شود و پیام‌ها به ربات نمی‌رسند. توکن را در BotFather دوباره بسازید و در Secrets به نام <code dir="ltr">TELEGRAM_BOT_TOKEN</code> جایگزین کنید.</span>` +
@@ -1343,7 +1362,9 @@ function renderBotStatus() {
   }
 
   $("#webhookUrl").value = state.webhookUrl || "";
-  $("#webhookUrl").placeholder = status.webhookConfigured
+  $("#webhookUrl").placeholder = status.webhookRemote
+    ? "این نسخه پشتیبان است؛ وبهوک روی نسخهٔ اصلی است"
+    : status.webhookConfigured
     ? "برای دریافت آدرس کامل، دکمه اتصال را بزنید."
     : "پس از اتصال نمایش داده می‌شود";
 

@@ -179,6 +179,67 @@ result = await call("/api/portal/conversations/9002/reply", {
 });
 check("پاسخ مشتری با توکن ربات خودش ارسال می‌شود", result.response.status === 200 && sent.some((item) => item.token === "111111:customer-token-aaaaaaaaaaaaaaaa"));
 
+result = await call("/api/portal/settings", {
+  method: "PUT",
+  cookie: portalCookie,
+  body: {
+    botId: customerBot.id,
+    settings: { greeting_message: "سلام از فروشگاه یک", secretary_enabled: true },
+  },
+});
+check("مشتری تنظیمات ربات خودش را ذخیره می‌کند", result.response.status === 200 && result.data.settings?.greeting_message === "سلام از فروشگاه یک", JSON.stringify(result.data));
+
+result = await call(`/api/portal/settings?botId=${encodeURIComponent(customerBot.id)}`, { cookie: portalCookie });
+check("تنظیمات ذخیره‌شده برای همان ربات برمی‌گردد", result.data.settings?.greeting_message === "سلام از فروشگاه یک");
+
+result = await call("/api/portal/rules", {
+  method: "POST",
+  cookie: portalCookie,
+  body: {
+    botId: customerBot.id,
+    name: "قیمت",
+    keywords: "قیمت",
+    match_type: "contains",
+    reply: "تعرفه ۲۵۰ هزار تومان",
+    priority: 1,
+    enabled: true,
+  },
+});
+check("مشتری قاعدهٔ ربات خودش را می‌سازد", result.response.status === 200 && (result.data.rules || []).length === 1, JSON.stringify(result.data));
+
+const hook = await env.DB.prepare("SELECT hook_secret FROM bots WHERE id = ?").bind(customerBot.id).first();
+await worker.fetch(
+  new Request(`${base}/api/tg/${hook.hook_secret}`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": hook.hook_secret },
+    body: JSON.stringify({
+      update_id: 777,
+      message: {
+        message_id: 778,
+        from: { id: 9002, is_bot: false, first_name: "مشتری" },
+        chat: { id: 9002, type: "private" },
+        date: Math.floor(Date.now() / 1000),
+        text: "قیمت چنده؟",
+      },
+    }),
+  }),
+  env
+);
+check(
+  "قاعدهٔ مشتری با توکن ربات خودش پاسخ می‌دهد",
+  sent.some((item) => item.token === "111111:customer-token-aaaaaaaaaaaaaaaa" && String(item.payload.text).includes("۲۵۰"))
+);
+
+env.PRIMARY_ORIGIN = "https://primary.example";
+result = await call("/api/portal/overview", { cookie: portalCookie });
+check(
+  "نسخهٔ پشتیبان وضعیت وبهوک را گمراه‌کننده نشان نمی‌دهد",
+  result.data.bots?.[0]?.webhookRemote === true && result.data.bots?.[0]?.webhookConfigured === false
+);
+result = await call(`/api/portal/bots/${customerBot.id}/connect`, { method: "POST", cookie: portalCookie });
+check("اتصال ربات روی نسخهٔ پشتیبان مسدود است", result.response.status === 409);
+env.PRIMARY_ORIGIN = "";
+
 result = await call("/api/admin/customers", {
   method: "POST",
   cookie: adminCookie,

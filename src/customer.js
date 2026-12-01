@@ -8,6 +8,8 @@ const TITLES = {
   dashboard: ["داشبورد", "نمای کلی ربات‌های شما"],
   bots: ["ربات‌های من", "افزودن، اتصال و وضعیت وبهوک"],
   inbox: ["گفتگوها", "پیام‌های مخاطبین ربات‌های شما"],
+  rules: ["قواعد پاسخ", "پاسخ‌های خودکار مخصوص هر ربات"],
+  settings: ["تنظیمات منشی", "متن‌ها، ساعات کاری و رفتار هر ربات"],
 };
 
 const state = {
@@ -18,6 +20,8 @@ const state = {
   activeConversation: null,
   activeBotId: "",
   view: "dashboard",
+  rules: [],
+  settings: null,
 };
 
 function esc(value) {
@@ -164,6 +168,8 @@ function switchView(view) {
   if (view === "dashboard") loadOverview().catch((error) => toast(error.message, "error"));
   if (view === "bots") loadBots().catch((error) => toast(error.message, "error"));
   if (view === "inbox") loadInbox().catch((error) => toast(error.message, "error"));
+  if (view === "rules") loadRules().catch((error) => toast(error.message, "error"));
+  if (view === "settings") loadSettings().catch((error) => toast(error.message, "error"));
 }
 
 $$("[data-view]").forEach((node) => node.addEventListener("click", () => switchView(node.dataset.view)));
@@ -228,7 +234,7 @@ function renderOverview() {
   }
 
   $("#dashboardBots").innerHTML = state.bots.length
-    ? state.bots.map((bot) => `<div class="status-row"><span dir="ltr">@${esc(bot.username || bot.label || bot.id)}</span><strong>${bot.tokenInvalid ? "توکن نامعتبر" : bot.webhookStale ? "وبهوک قدیمی" : bot.webhookConfigured ? "متصل" : bot.status === "disabled" ? "خاموش" : "نیازمند اتصال"}</strong></div>`).join("")
+    ? state.bots.map((bot) => `<div class="status-row"><span dir="ltr">@${esc(bot.username || bot.label || bot.id)}</span><strong>${bot.webhookRemote ? "روی نسخهٔ اصلی" : bot.tokenInvalid ? "توکن نامعتبر" : bot.webhookStale ? "وبهوک قدیمی" : bot.webhookConfigured ? "متصل" : bot.status === "disabled" ? "خاموش" : "نیازمند اتصال"}</strong></div>`).join("")
     : `<div class="empty"><strong>هنوز رباتی اضافه نشده</strong><span>از بخش «ربات‌های من» توکن ربات را وارد کنید.</span></div>`;
 
   const recent = data.recent || [];
@@ -252,7 +258,9 @@ function renderBots() {
   $("#botsBadge").className = `badge ${state.bots.length ? "ok" : "warn"}`;
   $("#botsList").innerHTML = state.bots.length
     ? state.bots.map((bot) => {
-        const stateText = bot.tokenInvalid
+        const stateText = bot.webhookRemote
+          ? `وبهوک روی نسخهٔ اصلی است · ${bot.primaryOrigin || ""}`
+          : bot.tokenInvalid
           ? "توکن نامعتبر · Unauthorized"
           : bot.webhookStale
             ? "وبهوک نیازمند به‌روزرسانی"
@@ -263,7 +271,7 @@ function renderBots() {
                 : "نیازمند اتصال";
         return `<div class="bot-row">
           <div class="bot-body"><strong dir="ltr">${esc(botLabel(bot))}</strong><small>${bot.tokenInvalid ? "توکن را از BotFather دوباره بگیرید و ربات را حذف/دوباره اضافه کنید." : stateText}${bot.status === "online" ? " · آنلاین" : ""}</small></div>
-          <span class="badge ${bot.tokenInvalid || bot.webhookStale ? "warn" : bot.webhookConfigured ? "ok" : ""}">${bot.tokenInvalid ? "نامعتبر" : bot.webhookConfigured ? "متصل" : "بررسی"}</span>
+          <span class="badge ${bot.webhookRemote ? "ok" : bot.tokenInvalid || bot.webhookStale ? "warn" : bot.webhookConfigured ? "ok" : ""}">${bot.webhookRemote ? "نسخهٔ اصلی" : bot.tokenInvalid ? "نامعتبر" : bot.webhookConfigured ? "متصل" : "بررسی"}</span>
           <div class="inline-actions">
             <button class="btn btn-soft" type="button" data-bot-action="connect" data-bot-id="${esc(bot.id)}">اتصال دوباره</button>
             <button class="btn btn-ghost" type="button" data-bot-action="disable" data-bot-id="${esc(bot.id)}">خاموش</button>
@@ -284,7 +292,210 @@ async function loadBots() {
     filter.innerHTML = `<option value="">همهٔ ربات‌ها</option>` + state.bots.map((bot) => `<option value="${esc(bot.id)}">${esc(botLabel(bot))}</option>`).join("");
     filter.value = state.bots.some((bot) => bot.id === current) ? current : "";
   }
+  syncBotSelects();
 }
+
+function syncBotSelects() {
+  for (const id of ["#ruleBotSelect", "#settingsBotSelect"]) {
+    const select = $(id);
+    if (!select) continue;
+    const current = select.value;
+    select.innerHTML = state.bots.length
+      ? state.bots.map((bot) => `<option value="${esc(bot.id)}">${esc(botLabel(bot))}</option>`).join("")
+      : `<option value="">رباتی ثبت نشده</option>`;
+    select.value = state.bots.some((bot) => bot.id === current) ? current : state.bots[0]?.id || "";
+  }
+}
+
+const DAYS = [
+  [6, "شنبه"],
+  [0, "یکشنبه"],
+  [1, "دوشنبه"],
+  [2, "سه‌شنبه"],
+  [3, "چهارشنبه"],
+  [4, "پنجشنبه"],
+  [5, "جمعه"],
+];
+
+function renderHours(hours) {
+  const map = new Map();
+  try {
+    for (const item of JSON.parse(hours || "[]")) map.set(Number(item.d), item);
+  } catch {
+    /* fall back to defaults */
+  }
+  $("#hoursGrid").innerHTML = DAYS.map(([day, label]) => {
+    const item = map.get(day) || { on: day !== 5, from: "09:00", to: "18:00" };
+    return `<div class="hours-row" data-day="${day}"><strong>${label}</strong><input type="checkbox" data-hour-on ${item.on ? "checked" : ""} /><input type="time" data-hour-from value="${esc(item.from || "09:00")}" /><input type="time" data-hour-to value="${esc(item.to || "18:00")}" /></div>`;
+  }).join("");
+}
+
+function collectHours() {
+  return $$("#hoursGrid .hours-row").map((row) => ({
+    d: Number(row.dataset.day),
+    on: $("[data-hour-on]", row).checked,
+    from: $("[data-hour-from]", row).value || "09:00",
+    to: $("[data-hour-to]", row).value || "18:00",
+  }));
+}
+
+async function loadSettings() {
+  if (!state.bots.length) await loadBots();
+  const botId = $("#settingsBotSelect").value;
+  if (!botId) {
+    $("#settingsBotBadge").textContent = "بدون ربات";
+    return;
+  }
+  const data = await api(`/api/portal/settings?botId=${encodeURIComponent(botId)}`);
+  state.settings = data.settings || {};
+  const settings = state.settings;
+  $("#settingsBotBadge").textContent = data.bot?.username ? `@${data.bot.username}` : botId;
+  $("#setSecretary").value = settings.secretary_enabled ? "1" : "0";
+  $("#setNotify").value = settings.notify_admin ? "1" : "0";
+  $("#setTimezone").value = settings.timezone || "Asia/Tehran";
+  $("#setAdminChat").value = settings.admin_chat_id || "";
+  $("#setGreeting").value = settings.greeting_message || "";
+  $("#setAck").value = settings.ack_message || "";
+  $("#setAway").value = settings.away_message || "";
+  renderHours(settings.work_hours);
+}
+
+$("#settingsBotSelect").addEventListener("change", () => loadSettings().catch((error) => toast(error.message, "error")));
+$("#settingsForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = event.target.querySelector("button[type=submit]");
+  button.disabled = true;
+  button.textContent = "در حال ذخیره…";
+  try {
+    const botId = $("#settingsBotSelect").value;
+    await api("/api/portal/settings", {
+      method: "PUT",
+      body: {
+        botId,
+        settings: {
+          secretary_enabled: $("#setSecretary").value === "1",
+          notify_admin: $("#setNotify").value === "1",
+          timezone: $("#setTimezone").value.trim(),
+          admin_chat_id: $("#setAdminChat").value.trim(),
+          greeting_message: $("#setGreeting").value,
+          ack_message: $("#setAck").value,
+          away_message: $("#setAway").value,
+          work_hours: collectHours(),
+        },
+      },
+    });
+    toast("تنظیمات این ربات ذخیره شد");
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    button.disabled = false;
+    button.textContent = "ذخیره تنظیمات";
+  }
+});
+
+async function loadRules() {
+  if (!state.bots.length) await loadBots();
+  const botId = $("#ruleBotSelect").value;
+  if (!botId) {
+    state.rules = [];
+    renderRules();
+    return;
+  }
+  const data = await api(`/api/portal/rules?botId=${encodeURIComponent(botId)}`);
+  state.rules = data.rules || [];
+  renderRules();
+}
+
+function renderRules() {
+  $("#rulesBadge").textContent = `${num(state.rules.length)} قاعده`;
+  $("#rulesEmpty").classList.toggle("hidden", state.rules.length > 0);
+  $("#rulesBody").innerHTML = state.rules
+    .map(
+      (rule) => `<tr>
+        <td><strong>${esc(rule.name)}</strong><small class="muted-line">${esc(rule.match_type)} · ${num(rule.hits)} اجرا</small></td>
+        <td><span class="chip" dir="auto">${esc(rule.keywords)}</span></td>
+        <td><span class="badge ${Number(rule.enabled) ? "ok" : "warn"}">${Number(rule.enabled) ? "فعال" : "خاموش"}</span></td>
+        <td><div class="inline-actions"><button class="btn btn-ghost" type="button" data-rule-edit="${rule.id}">ویرایش</button><button class="btn btn-ghost" type="button" data-rule-del="${rule.id}">حذف</button></div></td>
+      </tr>`
+    )
+    .join("");
+}
+
+function resetRuleForm() {
+  $("#ruleId").value = "";
+  $("#ruleName").value = "";
+  $("#ruleKeywords").value = "";
+  $("#ruleReply").value = "";
+  $("#rulePriority").value = "100";
+  $("#ruleEnabled").value = "1";
+  $("#ruleMatchType").value = "contains";
+  $("#ruleFormMode").textContent = "جدید";
+}
+
+$("#ruleBotSelect").addEventListener("change", () => {
+  resetRuleForm();
+  loadRules().catch((error) => toast(error.message, "error"));
+});
+$("#ruleCancel").addEventListener("click", resetRuleForm);
+$("#ruleForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = event.target.querySelector("button[type=submit]");
+  button.disabled = true;
+  try {
+    const id = $("#ruleId").value;
+    await api(id ? `/api/portal/rules/${id}` : "/api/portal/rules", {
+      method: id ? "PUT" : "POST",
+      body: {
+        botId: $("#ruleBotSelect").value,
+        name: $("#ruleName").value.trim(),
+        keywords: $("#ruleKeywords").value.trim(),
+        match_type: $("#ruleMatchType").value,
+        reply: $("#ruleReply").value.trim(),
+        priority: Number($("#rulePriority").value) || 100,
+        enabled: $("#ruleEnabled").value === "1",
+      },
+    });
+    resetRuleForm();
+    await loadRules();
+    toast(id ? "قاعده به‌روز شد" : "قاعده ساخته شد");
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    button.disabled = false;
+  }
+});
+
+$("#rulesBody").addEventListener("click", async (event) => {
+  const edit = event.target.closest("[data-rule-edit]");
+  const remove = event.target.closest("[data-rule-del]");
+  if (edit) {
+    const rule = state.rules.find((item) => String(item.id) === edit.dataset.ruleEdit);
+    if (!rule) return;
+    $("#ruleId").value = rule.id;
+    $("#ruleName").value = rule.name || "";
+    $("#ruleKeywords").value = rule.keywords || "";
+    $("#ruleMatchType").value = rule.match_type || "contains";
+    $("#ruleReply").value = rule.reply || "";
+    $("#rulePriority").value = String(rule.priority ?? 100);
+    $("#ruleEnabled").value = Number(rule.enabled) ? "1" : "0";
+    $("#ruleFormMode").textContent = "ویرایش";
+    $("#ruleName").focus();
+    return;
+  }
+  if (remove) {
+    if (!confirm("این قاعده حذف شود؟")) return;
+    try {
+      await api(`/api/portal/rules/${remove.dataset.ruleDel}`, {
+        method: "DELETE",
+        body: { botId: $("#ruleBotSelect").value },
+      });
+      await loadRules();
+      toast("قاعده حذف شد");
+    } catch (error) {
+      toast(error.message, "error");
+    }
+  }
+});
 
 $("#botForm").addEventListener("submit", async (event) => {
   event.preventDefault();

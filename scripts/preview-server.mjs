@@ -14,7 +14,7 @@ if (!existsSync("dist/index.html")) {
 
 // A fresh copy/clone has no .dev.vars (secrets are never committed). Generate
 // strong secrets instead of copying a known demo password: an install that keeps
-// `sinafxi` on a public server leaves the panel open to anyone.
+// A short or sample password on a public server leaves the panel open to anyone.
 const random = (bytes) => randomBytes(bytes).toString("base64url");
 
 if (!existsSync(".dev.vars") && existsSync(".env.example")) {
@@ -41,8 +41,8 @@ if (!existsSync(".dev.vars") && existsSync(".env.example")) {
 }
 
 const vars = loadVars();
-if (vars.ADMIN_PASSWORD === "sinafxi") {
-  console.log("هشدار: رمز دمو (sinafxi) هنوز فعال است؛ پیش از استفادهٔ واقعی آن را در .dev.vars عوض کنید.");
+if (!vars.ADMIN_PASSWORD || vars.ADMIN_PASSWORD.length < 12) {
+  console.log("هشدار: رمز پنل کوتاه است؛ پیش از استفادهٔ واقعی یک رمز بلند در .dev.vars بگذارید.");
 }
 const { env, db } = createEnv({ dbPath: ".wrangler/local/preview.sqlite", vars });
 const panelPath = vars.PANEL_SECRET ? `/p/${vars.PANEL_SECRET}` : "";

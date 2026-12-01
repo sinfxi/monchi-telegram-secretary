@@ -57,6 +57,14 @@
             <span>گفتگوها</span>
             <span class="nav-badge hidden" id="navUnread">۰</span>
           </button>
+          <button class="nav-item" data-view="rules" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m13 2-9 12h6l-1 8 9-12h-6l1-8Z" /></svg>
+            <span>قواعد پاسخ</span>
+          </button>
+          <button class="nav-item" data-view="settings" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a7.8 7.8 0 0 0 .1-1 7.8 7.8 0 0 0-.1-1l2-1.5-2-3.4-2.3 1a8 8 0 0 0-1.7-1L15 4.7h-4l-.4 2.4a8 8 0 0 0-1.7 1l-2.3-1-2 3.4L6.6 13a7.8 7.8 0 0 0-.1 1 7.8 7.8 0 0 0 .1 1l-2 1.5 2 3.4 2.3-1a8 8 0 0 0 1.7 1l.4 2.4h4l.4-2.4a8 8 0 0 0 1.7-1l2.3 1 2-3.4Z" /></svg>
+            <span>تنظیمات منشی</span>
+          </button>
         </nav>
         <div class="sidebar-foot">
           <div class="secure-note"><span class="mini-lock">🛡</span><div><strong id="sideCustomer">حساب من</strong><span id="sidePlan">پلن</span></div></div>
@@ -134,6 +142,53 @@
                 <div class="thread-empty"><div class="empty-orb">💬</div><strong>یک گفتگو انتخاب کنید</strong><span>پیام‌های مخاطبین ربات‌های شما اینجا نمایش داده می‌شود.</span></div>
               </div>
             </div>
+          </section>
+
+          <section class="page" data-page="rules">
+            <div class="grid-2">
+              <article class="card glass">
+                <div class="card-head"><div><h2>قاعدهٔ پاسخ جدید</h2><p>کلمهٔ کلیدی را تعریف کنید تا ربات خودش جواب بدهد.</p></div><span class="badge" id="ruleFormMode">جدید</span></div>
+                <form id="ruleForm" class="stack-sm" autocomplete="off">
+                  <input id="ruleId" type="hidden" />
+                  <label class="field"><span>ربات</span><select id="ruleBotSelect"></select></label>
+                  <label class="field"><span>نام قاعده</span><input id="ruleName" type="text" maxlength="60" placeholder="مثلاً: قیمت و تعرفه" required /></label>
+                  <label class="field"><span>کلیدواژه‌ها (با کاما جدا کنید)</span><input id="ruleKeywords" type="text" placeholder="قیمت, تعرفه, هزینه" required /></label>
+                  <label class="field"><span>نوع تطبیق</span><select id="ruleMatchType"><option value="contains">شامل باشد</option><option value="exact">دقیقاً برابر</option><option value="starts">شروع شود با</option><option value="regex">عبارت منظم (Regex)</option></select></label>
+                  <label class="field"><span>پاسخ خودکار</span><textarea id="ruleReply" rows="4" maxlength="2000" placeholder="پاسخی که ربات می‌فرستد…" required></textarea></label>
+                  <div class="grid-2">
+                    <label class="field"><span>اولویت (کمتر = زودتر)</span><input id="rulePriority" type="number" min="0" max="1000" value="100" /></label>
+                    <label class="field"><span>وضعیت</span><select id="ruleEnabled"><option value="1">فعال</option><option value="0">خاموش</option></select></label>
+                  </div>
+                  <div class="save-bar"><span>فقط برای ربات انتخاب‌شده</span><div class="inline-actions"><button class="btn btn-ghost" id="ruleCancel" type="button">پاک کردن</button><button class="btn btn-primary" type="submit">ذخیره قاعده</button></div></div>
+                </form>
+              </article>
+              <article class="card glass">
+                <div class="card-head"><div><h2>قواعد من</h2><p>قواعد هر ربات جداگانه اجرا می‌شوند.</p></div><span class="badge" id="rulesBadge">۰ قاعده</span></div>
+                <div class="table-wrap"><table class="table"><thead><tr><th>قاعده</th><th>کلیدواژه</th><th>وضعیت</th><th></th></tr></thead><tbody id="rulesBody"></tbody></table><div class="empty hidden" id="rulesEmpty"><strong>قاعده‌ای نیست</strong><span>اولین قاعده را از فرم کنار بسازید.</span></div></div>
+              </article>
+            </div>
+          </section>
+
+          <section class="page" data-page="settings">
+            <article class="card glass">
+              <div class="card-head"><div><h2>تنظیمات منشی</h2><p>هر ربات تنظیمات، متن‌ها و ساعات کاری خودش را دارد.</p></div><span class="badge" id="settingsBotBadge">—</span></div>
+              <form id="settingsForm" class="stack-sm" autocomplete="off">
+                <label class="field"><span>ربات</span><select id="settingsBotSelect"></select></label>
+                <div class="grid-2">
+                  <label class="field"><span>حالت منشی</span><select id="setSecretary"><option value="1">روشن</option><option value="0">خاموش</option></select></label>
+                  <label class="field"><span>اعلان پیام جدید</span><select id="setNotify"><option value="1">روشن</option><option value="0">خاموش</option></select></label>
+                </div>
+                <div class="grid-2">
+                  <label class="field"><span>منطقه زمانی</span><input id="setTimezone" type="text" dir="ltr" placeholder="Asia/Tehran" /></label>
+                  <label class="field"><span>شناسه گفتگوی مدیر</span><input id="setAdminChat" type="text" dir="ltr" placeholder="با /id بگیرید" /></label>
+                </div>
+                <label class="field"><span>پیام خوش‌آمد (/start)</span><textarea id="setGreeting" rows="3" maxlength="1200"></textarea></label>
+                <label class="field"><span>پیام تأیید دریافت</span><textarea id="setAck" rows="2" maxlength="1000"></textarea></label>
+                <label class="field"><span>پیام خارج از ساعت کاری / سکوت</span><textarea id="setAway" rows="2" maxlength="1000"></textarea></label>
+                <div class="field"><span>ساعات کاری</span><div class="hours-grid" id="hoursGrid"></div></div>
+                <div class="save-bar"><span>فقط برای ربات انتخاب‌شده</span><button class="btn btn-primary" type="submit">ذخیره تنظیمات</button></div>
+              </form>
+            </article>
           </section>
         </main>
       </div>

@@ -250,6 +250,20 @@ check(
   (await call(botB.webhook, { method: "POST", body: messageUpdate(2002, "قیمت؟") })).status === 200
 );
 
+/* the backup deployment must never claim the webhook */
+env.PRIMARY_ORIGIN = "https://primary.example";
+result = await json("/api/admin/overview");
+check(
+  "نسخهٔ پشتیبان وبهوک را از نسخهٔ اصلی اعلام می‌کند",
+  result.data.status?.webhookRemote === true &&
+    result.data.status?.webhookConfigured === false &&
+    result.data.status?.webhookIssue === "remote_primary" &&
+    result.data.status?.primaryOrigin === "https://primary.example",
+  JSON.stringify(result.data.status)
+);
+result = await json("/api/admin/bots", { method: "POST", body: { token: TOKEN_A, label: "secondary" } });
+check("افزودن ربات روی نسخهٔ پشتیبان مسدود است", result.response.status === 409);
+
 globalThis.fetch = originalFetch;
 db.close();
 console.log(`\n${failures ? `${failures} تست ناموفق` : "همه تست‌های چندرباتی موفق"}`);

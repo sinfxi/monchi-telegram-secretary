@@ -2637,3 +2637,56 @@ code {
     max-width: 160px;
   }
 }
+
+/* customer portal: glass settings and rule editor */
+.card.glass {
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.86), rgba(238, 244, 238, 0.68));
+  border-color: rgba(255, 255, 255, 0.72);
+  box-shadow: 0 18px 45px rgba(47, 78, 58, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.82);
+  backdrop-filter: blur(16px);
+}
+
+.hours-grid {
+  display: grid;
+  gap: 8px;
+}
+
+.hours-row {
+  display: grid;
+  grid-template-columns: 92px 38px minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+  align-items: center;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: rgba(253, 254, 252, 0.72);
+}
+
+.hours-row strong {
+  font-size: 0.78rem;
+  font-weight: 500;
+}
+
+.hours-row input[type="time"] {
+  width: 100%;
+  min-width: 0;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: #fdfefc;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.78rem;
+}
+
+.hours-row input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--mint);
+}
+
+@media (max-width: 640px) {
+  .hours-row {
+    grid-template-columns: 78px 32px minmax(0, 1fr) minmax(0, 1fr);
+  }
+}

@@ -21,6 +21,20 @@ const CUSTOMER_PLANS = {
   business: { title: "کسب‌وکار", price: 990000, botLimit: 3 },
   agency: { title: "آژانس", price: 1990000, botLimit: 10 },
 };
+function primaryOrigin(env) {
+  return String(env.PRIMARY_ORIGIN || "").trim().replace(/\/+$/, "");
+}
+
+function isPrimaryDeployment(env, origin) {
+  const primary = primaryOrigin(env);
+  return !primary || primary === String(origin || "").replace(/\/+$/, "");
+}
+
+function assertPrimary(env, origin) {
+  if (!isPrimaryDeployment(env, origin)) {
+    throw new ApiError(409, "این نسخهٔ پشتیبان است؛ مدیریت وبهوک و ربات فقط روی نسخهٔ اصلی انجام می‌شود.");
+  }
+}
 const PANEL_CSP =
   "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; " +
   "script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
@@ -223,6 +237,13 @@ const SCHEMA = [
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS bot_settings (
+    bot_id TEXT NOT NULL,
+    key TEXT NOT NULL,
+    value TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (bot_id, key)
+  )`,
   `CREATE INDEX IF NOT EXISTS idx_messages_chat ON messages(chat_id, id)`,
   `CREATE TABLE IF NOT EXISTS leads (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -269,6 +290,7 @@ async function ensureSchema(env) {
       await ensureColumn(env, "contacts", "tags", "TEXT NOT NULL DEFAULT ''");
       await ensureColumn(env, "contacts", "note", "TEXT NOT NULL DEFAULT ''");
       await ensureColumn(env, "bots", "customer_id", "INTEGER NOT NULL DEFAULT 0");
+      await ensureColumn(env, "rules", "bot_id", "TEXT NOT NULL DEFAULT 'main'");
       await ensureColumn(env, "rules", "window_from", "TEXT NOT NULL DEFAULT ''");
       await ensureColumn(env, "rules", "window_to", "TEXT NOT NULL DEFAULT ''");
       await ensureColumn(env, "rules", "regex_flags", "TEXT NOT NULL DEFAULT 'i'");
@@ -288,6 +310,9 @@ async function ensureSchema(env) {
         ),
         env.DB.prepare(
           "CREATE INDEX IF NOT EXISTS idx_messages_bot_chat ON messages(bot_id, chat_id, id)"
+        ),
+        env.DB.prepare(
+          "CREATE INDEX IF NOT EXISTS idx_rules_bot ON rules(bot_id, enabled, priority)"
         ),
       ]);
       const seed = Object.entries(DEFAULTS).map(([key, value]) =>
@@ -628,6 +653,55 @@ async function saveSettings(env, patch) {
   );
   if (statements.length) await env.DB.batch(statements);
   return getSettings(env);
+}
+
+// Settings that a customer may override for their own bot. Anything not in
+// this list (site content, panel secrets, webhook key) stays owner-only.
+const CUSTOMER_SETTING_KEYS = [
+  "secretary_enabled",
+  "away_message",
+  "ack_message",
+  "greeting_message",
+  "timezone",
+  "notify_admin",
+  "admin_chat_id",
+  "work_hours",
+  "bot_name",
+  "bot_about",
+  "bot_description",
+  "bot_commands",
+];
+
+async function getSettingsForBot(env, botId = "main") {
+  const settings = await getSettings(env);
+  if (!botId || botId === "main") return settings;
+  const { results } = await env.DB.prepare(
+    "SELECT key, value FROM bot_settings WHERE bot_id = ?"
+  )
+    .bind(botId)
+    .all();
+  const merged = { ...settings, admin_chat_id: "", webhook_secret: "" };
+  for (const row of results || []) {
+    if (CUSTOMER_SETTING_KEYS.includes(row.key)) merged[row.key] = row.value;
+  }
+  return merged;
+}
+
+async function saveBotSettings(env, botId, patch) {
+  const allowed = Object.fromEntries(
+    Object.entries(patch || {}).filter(([key]) => CUSTOMER_SETTING_KEYS.includes(key))
+  );
+  if (!Object.keys(allowed).length) return getSettingsForBot(env, botId);
+  const now = Date.now();
+  await env.DB.batch(
+    Object.entries(allowed).map(([key, value]) =>
+      env.DB.prepare(
+        `INSERT INTO bot_settings(bot_id, key, value, updated_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT(bot_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+      ).bind(botId, key, String(value), now)
+    )
+  );
+  return getSettingsForBot(env, botId);
 }
 
 async function logAudit(env, action, detail, ip = "") {
@@ -1063,9 +1137,21 @@ async function autoRespond(
   { chatId, from, text, contact, businessConnectionId = null, business = null, botId = "main", token = null }
 ) {
   const now = Date.now();
-  const rules = await env.DB.prepare(
-    "SELECT id, keywords, match_type, reply, window_from, window_to FROM rules WHERE enabled = 1 ORDER BY priority ASC, id ASC"
-  ).all();
+  let rules = await env.DB.prepare(
+    "SELECT id, keywords, match_type, reply, window_from, window_to FROM rules WHERE enabled = 1 AND bot_id = ? ORDER BY priority ASC, id ASC"
+  )
+    .bind(botId)
+    .all();
+  if (!(rules.results || []).length && botId !== "main") {
+    // Owner-owned helper bots inherit the owner's main rules until they get
+    // their own. Customer bots never read another tenant's rules.
+    const row = await env.DB.prepare("SELECT customer_id FROM bots WHERE id = ?").bind(botId).first();
+    if (Number(row?.customer_id || 0) === 0) {
+      rules = await env.DB.prepare(
+        "SELECT id, keywords, match_type, reply, window_from, window_to FROM rules WHERE enabled = 1 AND bot_id = 'main' ORDER BY priority ASC, id ASC"
+      ).all();
+    }
+  }
   const hit = (rules.results || []).find((rule) =>
     ruleMatches(text, rule, settings.timezone || "Asia/Tehran")
   );
@@ -1278,11 +1364,11 @@ async function refreshBusinessConnections(env, { notify = false } = {}) {
   return { ok: true, changed, errors, ...(await adminBusiness(env)) };
 }
 
-async function statsForTelegram(env, settings) {
+async function statsForTelegram(env, settings, botId = "main") {
   const rows = await env.DB.batch([
-    env.DB.prepare("SELECT COUNT(*) AS c FROM contacts"),
-    env.DB.prepare("SELECT COUNT(*) AS c FROM messages WHERE direction = 'in'"),
-    env.DB.prepare("SELECT COUNT(*) AS c FROM rules WHERE enabled = 1"),
+    env.DB.prepare("SELECT COUNT(*) AS c FROM contacts WHERE bot_id = ?").bind(botId),
+    env.DB.prepare("SELECT COUNT(*) AS c FROM messages WHERE direction = 'in' AND bot_id = ?").bind(botId),
+    env.DB.prepare("SELECT COUNT(*) AS c FROM rules WHERE enabled = 1 AND bot_id = ?").bind(botId),
   ]);
   const count = (row) => Number(row?.results?.[0]?.c || 0);
   const open = isWithinWorkHours(settings.work_hours, settings.timezone);
@@ -1299,6 +1385,9 @@ async function statsForTelegram(env, settings) {
 
 async function handleAdminMessage(env, settings, message, text, ctx = {}) {
   const chatId = message.chat.id;
+  const botId = ctx.botId || "main";
+  const saveForBot = (patch) =>
+    botId === "main" ? saveSettings(env, patch) : saveBotSettings(env, botId, patch);
   const command = text.startsWith("/")
     ? text.split(/\s+/)[0].split("@")[0].toLowerCase()
     : "";
@@ -1311,41 +1400,51 @@ async function handleAdminMessage(env, settings, message, text, ctx = {}) {
         `این عدد را در پنل → منشی → شناسه مدیر ثبت کنید تا اعلان‌ها فعال شود.`;
       break;
     case "/on":
-      await saveSettings(env, { secretary_enabled: "1" });
+      await saveForBot({ secretary_enabled: "1" });
       await logAudit(env, "bot.command", "/on", "telegram");
       reply = "✅ حالت منشی روشن شد.";
       break;
     case "/off":
-      await saveSettings(env, { secretary_enabled: "0" });
+      await saveForBot({ secretary_enabled: "0" });
       await logAudit(env, "bot.command", "/off", "telegram");
       reply = "⛔️ حالت منشی خاموش شد.";
       break;
     case "/away":
-      await saveSettings(env, { away_until: String(Date.now() + 4 * 3600_000) });
+      if (botId === "main") await saveSettings(env, { away_until: String(Date.now() + 4 * 3600_000) });
+      else await saveForBot({ secretary_enabled: "0" });
       await logAudit(env, "bot.command", "/away 4h", "telegram");
       reply = "🌙 حالت سکوت برای ۴ ساعت فعال شد.";
       break;
     case "/back":
-      await saveSettings(env, { away_until: "0" });
+      if (botId === "main") await saveSettings(env, { away_until: "0" });
+      else await saveForBot({ secretary_enabled: "1" });
       await logAudit(env, "bot.command", "/back", "telegram");
       reply = "☀️ حالت سکوت غیرفعال شد.";
       break;
     case "/stats":
-      reply = await statsForTelegram(env, await getSettings(env));
+      reply = await statsForTelegram(env, settings, botId);
       break;
     case "/panel": {
       const origin = ctx.origin || settings.public_origin || "";
       const secret = (env.PANEL_SECRET || "").trim();
       reply =
         origin && secret
-          ? `🔐 پنل خصوصی:\n${origin}/p/${encodeURIComponent(secret)}`
+          ? `🔐 ${botId === "main" ? "پنل مدیریت" : "پنل مشتری"}:\n${origin}/${botId === "main" ? "p" : "u"}/${encodeURIComponent(secret)}`
           : "آدرس عمومی پنل مشخص نیست؛ یک بار در پنل روی «اتصال ربات» بزنید.";
       break;
     }
     case "/bots":
+      if (botId !== "main") {
+        reply = "فهرست همهٔ ربات‌ها فقط در پنل اصلی در دسترس است.";
+        break;
+      }
       reply = await botSummaryForTelegram(env);
       break;
     case "/newbot": {
+      if (botId !== "main") {
+        reply = "ساخت ربات جدید از پنل مشتری انجام می‌شود، نه از داخل ربات.";
+        break;
+      }
       const rest = text.slice(command.length).trim();
       const [rawToken, ...labelParts] = rest.split(/\s+/);
       if (!rawToken) {
@@ -1376,6 +1475,10 @@ async function handleAdminMessage(env, settings, message, text, ctx = {}) {
       break;
     }
     case "/delbot": {
+      if (botId !== "main") {
+        reply = "حذف ربات از پنل مشتری انجام می‌شود.";
+        break;
+      }
       const target = text.slice(command.length).trim();
       if (!target) {
         reply = "شناسه یا یوزرنیم ربات را بدهید:\n/delbot @my_bot";
@@ -1408,7 +1511,7 @@ async function handleAdminMessage(env, settings, message, text, ctx = {}) {
     chat_id: chatId,
     text: reply,
     link_preview_options: { is_disabled: true },
-  });
+  }, ctx.token || (await botToken(env, botId)));
 }
 
 async function handleTelegramUpdate(env, update, ctx = {}) {
@@ -1431,7 +1534,7 @@ async function handleTelegramUpdate(env, update, ctx = {}) {
   }
 
   if (update.business_message) {
-    const settings = await getSettings(env);
+    const settings = await getSettingsForBot(env, botId);
     await handleBusinessMessage(env, update.business_message, settings, { botId, token });
     return;
   }
@@ -1450,13 +1553,13 @@ async function handleTelegramUpdate(env, update, ctx = {}) {
   if (!message || !message.chat || message.chat.type !== "private") return;
   if (message.from?.is_bot) return;
 
-  const settings = await getSettings(env);
+  const settings = await getSettingsForBot(env, botId);
   const chatId = message.chat.id;
   const from = message.from || {};
   const adminId = Number(settings.admin_chat_id || 0);
   const text = extractText(message);
 
-  if (adminId && chatId === adminId && botId === "main") {
+  if (adminId && chatId === adminId) {
     await handleAdminMessage(env, settings, message, text, ctx);
     return;
   }
@@ -1498,8 +1601,15 @@ async function handleTelegramUpdate(env, update, ctx = {}) {
     await sendAndStore(
       env,
       chatId,
-      "راهنما 📘\n\nهر پیامی بفرستید ثبت می‌شود و در سریع‌ترین زمان پاسخ داده می‌شود.\n" +
-        "برای شروع دستور /start را بزنید.",
+      "راهنمای منشی 📘\n\n" +
+        "من این کارها را انجام می‌دهم:\n" +
+        "• پاسخ خودکار به پیام‌ها با قواعد کلیدواژه‌ای\n" +
+        "• رعایت ساعات کاری و حالت سکوت\n" +
+        "• ثبت همهٔ گفتگوها در پنل\n" +
+        "• اعلان پیام جدید به مدیر\n" +
+        "• گزارش آمار با /stats\n\n" +
+        "دستورها: /start شروع، /help همین راهنما، /id شناسهٔ گفتگو.\n" +
+        "برای تنظیم متن‌ها، قواعد و ساعات کاری از پنل استفاده کنید.",
       "out",
       null,
       { botId, token }
@@ -1866,7 +1976,7 @@ function countOf(result) {
   return Number(result?.results?.[0]?.c || 0);
 }
 
-async function adminOverview(env) {
+async function adminOverview(env, origin = "") {
   const settings = await getSettings(env);
   const now = Date.now();
   const dayAgo = now - 86400_000;
@@ -1986,6 +2096,8 @@ async function adminOverview(env) {
         ? "check_failed"
         : hook.issue;
   const tokenInvalid = hook.tokenInvalid;
+  const primary = primaryOrigin(env);
+  const primaryDeployment = isPrimaryDeployment(env, origin);
   const customerStats = await env.DB.prepare(
     `SELECT COUNT(*) AS total,
        SUM(CASE WHEN status = 'active' AND (expires_at = 0 OR expires_at > ?) THEN 1 ELSE 0 END) AS active,
@@ -2020,17 +2132,20 @@ async function adminOverview(env) {
     status: {
       tokenConfigured,
       botUsername: settings.bot_username || "",
-      demoMode: (env.ADMIN_PASSWORD || "").trim() === "sinafxi",
-      webhookConfigured,
-      webhookChecked: hook.checked,
-      webhookError: hook.error,
+      demoMode: String(env.DEMO_MODE || "").trim() === "1",
+      webhookConfigured: primaryDeployment ? webhookConfigured : false,
+      webhookChecked: primaryDeployment ? hook.checked : false,
+      webhookError: primaryDeployment ? hook.error : "",
       webhookSimulated,
-      webhookPending: hook.pending,
-      webhookLastError,
+      webhookPending: primaryDeployment ? hook.pending : 0,
+      webhookLastError: primaryDeployment ? webhookLastError : "",
       webhookUrlMatches,
-      webhookStale,
-      webhookIssue,
-      tokenInvalid,
+      webhookStale: primaryDeployment ? webhookStale : false,
+      webhookIssue: primaryDeployment ? webhookIssue : "remote_primary",
+      tokenInvalid: primaryDeployment ? tokenInvalid : false,
+      isPrimaryDeployment: primaryDeployment,
+      primaryOrigin: primary,
+      webhookRemote: !primaryDeployment,
       portalPath: (env.PANEL_SECRET || "").trim() ? `/u/${encodeURIComponent(env.PANEL_SECRET.trim())}` : "",
       botIssues: botHealth
         .filter((bot) => bot.webhookStale || bot.tokenInvalid || bot.status === "error")
@@ -2088,7 +2203,7 @@ async function adminSaveSettings(request, env) {
 
 async function adminRules(env) {
   const { results } = await env.DB.prepare(
-    "SELECT * FROM rules ORDER BY priority ASC, id ASC"
+    "SELECT * FROM rules WHERE bot_id = 'main' ORDER BY priority ASC, id ASC"
   ).all();
   return { rules: results || [] };
 }
@@ -2097,8 +2212,8 @@ async function adminCreateRule(request, env) {
   const body = await readJson(request);
   const rule = sanitizeRule(body || {});
   const result = await env.DB.prepare(
-    `INSERT INTO rules(name, keywords, match_type, reply, enabled, priority, window_from, window_to, hits, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`
+    `INSERT INTO rules(name, keywords, match_type, reply, enabled, priority, window_from, window_to, hits, bot_id, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 'main', ?)`
   )
     .bind(
       rule.name,
@@ -2117,7 +2232,7 @@ async function adminCreateRule(request, env) {
 }
 
 async function adminUpdateRule(request, env, id) {
-  const existing = await env.DB.prepare("SELECT * FROM rules WHERE id = ?").bind(id).first();
+  const existing = await env.DB.prepare("SELECT * FROM rules WHERE id = ? AND bot_id = 'main'").bind(id).first();
   if (!existing) throw new ApiError(404, "قاعده پیدا نشد.");
   const body = await readJson(request);
   const rule = sanitizeRule(body || {}, existing);
@@ -2143,8 +2258,8 @@ async function adminUpdateRule(request, env, id) {
 }
 
 async function adminDeleteRule(request, env, id) {
-  const existing = await env.DB.prepare("SELECT name FROM rules WHERE id = ?").bind(id).first();
-  await env.DB.prepare("DELETE FROM rules WHERE id = ?").bind(id).run();
+  const existing = await env.DB.prepare("SELECT name FROM rules WHERE id = ? AND bot_id = 'main'").bind(id).first();
+  await env.DB.prepare("DELETE FROM rules WHERE id = ? AND bot_id = 'main'").bind(id).run();
   await logAudit(env, "rule.delete", existing?.name || `#${id}`, clientIp(request));
   return { ok: true };
 }
@@ -2781,7 +2896,7 @@ async function adminDeleteCustomer(request, env, id) {
   return { ok: true };
 }
 
-async function customerBotHealth(env, customerId) {
+async function customerBotHealth(env, customerId, origin = "") {
   const { results } = await env.DB.prepare(
     "SELECT * FROM bots WHERE customer_id = ? ORDER BY created_at DESC"
   )
@@ -2809,7 +2924,10 @@ async function customerBotHealth(env, customerId) {
       status: row.status || "offline",
       createdAt: Number(row.created_at || 0),
       updatedAt: Number(row.updated_at || 0),
-      webhookConfigured: Boolean(health.configured && health.checked),
+      webhookConfigured: isPrimaryDeployment(env, origin) && Boolean(health.configured && health.checked),
+      webhookRemote: !isPrimaryDeployment(env, origin),
+      isPrimaryDeployment: isPrimaryDeployment(env, origin),
+      primaryOrigin: primaryOrigin(env),
       webhookChecked: health.checked,
       webhookStale: health.stale,
       webhookIssue: health.issue,
@@ -2822,9 +2940,9 @@ async function customerBotHealth(env, customerId) {
   return bots;
 }
 
-async function portalOverview(env, session) {
+async function portalOverview(env, session, origin = "") {
   const customer = session.customer;
-  const bots = await customerBotHealth(env, customer.id);
+  const bots = await customerBotHealth(env, customer.id, origin);
   const scope = "(SELECT id FROM bots WHERE customer_id = ?)";
   const now = Date.now();
   const results = await env.DB.batch([
@@ -2856,6 +2974,7 @@ async function portalOverview(env, session) {
 
 async function portalBotAdd(request, env, session) {
   const customer = session.customer;
+  assertPrimary(env, new URL(request.url).origin);
   if (Number(customer.expires_at || 0) > 0 && Number(customer.expires_at) < Date.now()) {
     throw new ApiError(403, "اشتراک شما به پایان رسیده است؛ برای تمدید با پشتیبانی تماس بگیرید.");
   }
@@ -2874,10 +2993,11 @@ async function portalBotAdd(request, env, session) {
     customerId: customer.id,
   });
   await logAudit(env, "portal.bot_add", `${customer.username} · ${created.id}`, clientIp(request));
-  return { ok: true, ...created, bots: await customerBotHealth(env, customer.id) };
+  return { ok: true, ...created, bots: await customerBotHealth(env, customer.id, new URL(request.url).origin) };
 }
 
 async function portalBotAction(request, env, session, id, action) {
+  assertPrimary(env, new URL(request.url).origin);
   const row = await env.DB.prepare("SELECT * FROM bots WHERE id = ? AND customer_id = ?")
     .bind(id, session.customerId)
     .first();
@@ -2894,17 +3014,18 @@ async function portalBotAction(request, env, session, id, action) {
     await connectBot(env, { id, hook: row.hook_secret, token, origin });
   }
   await logAudit(env, `portal.bot_${action}`, `${session.customer.username} · ${id}`, clientIp(request));
-  return { ok: true, bots: await customerBotHealth(env, session.customerId) };
+  return { ok: true, bots: await customerBotHealth(env, session.customerId, new URL(request.url).origin) };
 }
 
 async function portalBotRemove(request, env, session, id) {
+  assertPrimary(env, new URL(request.url).origin);
   const row = await env.DB.prepare("SELECT * FROM bots WHERE id = ? AND customer_id = ?")
     .bind(id, session.customerId)
     .first();
   if (!row) throw new ApiError(404, "ربات پیدا نشد.");
   await removeBotRow(env, row);
   await logAudit(env, "portal.bot_remove", `${session.customer.username} · ${id}`, clientIp(request));
-  return { ok: true, bots: await customerBotHealth(env, session.customerId) };
+  return { ok: true, bots: await customerBotHealth(env, session.customerId, new URL(request.url).origin) };
 }
 
 async function portalConversations(env, session, url) {
@@ -3010,6 +3131,132 @@ async function portalReply(request, env, session, chatId) {
   return { ok: true, status: result.status, simulated: Boolean(result.simulated) };
 }
 
+async function portalPickBot(env, session, wanted) {
+  const id = String(wanted || "").trim();
+  const row = id
+    ? await env.DB.prepare("SELECT * FROM bots WHERE id = ? AND customer_id = ?")
+        .bind(id, session.customerId)
+        .first()
+    : await env.DB.prepare("SELECT * FROM bots WHERE customer_id = ? ORDER BY created_at ASC LIMIT 1")
+        .bind(session.customerId)
+        .first();
+  if (!row) throw new ApiError(404, "اول یک ربات اضافه کنید.");
+  return row;
+}
+
+async function portalSettings(env, session, url) {
+  const bot = await portalPickBot(env, session, url.searchParams.get("botId"));
+  const settings = await getSettingsForBot(env, bot.id);
+  return {
+    bot: { id: bot.id, username: bot.username || "", label: bot.label || "" },
+    settings: {
+      secretary_enabled: settings.secretary_enabled === "1",
+      away_message: settings.away_message || "",
+      ack_message: settings.ack_message || "",
+      greeting_message: settings.greeting_message || "",
+      timezone: settings.timezone || "Asia/Tehran",
+      notify_admin: settings.notify_admin === "1",
+      admin_chat_id: settings.admin_chat_id || "",
+      work_hours: settings.work_hours || "[]",
+      bot_name: settings.bot_name || "",
+      bot_about: settings.bot_about || "",
+      bot_description: settings.bot_description || "",
+    },
+  };
+}
+
+async function portalSaveSettings(request, env, session) {
+  const body = (await readJson(request)) || {};
+  const bot = await portalPickBot(env, session, body.botId);
+  const patch = sanitizeSettings(body.settings ?? body);
+  const filtered = Object.fromEntries(
+    Object.entries(patch).filter(([key]) => CUSTOMER_SETTING_KEYS.includes(key))
+  );
+  if (!Object.keys(filtered).length) throw new ApiError(400, "تغییری برای ذخیره ارسال نشد.");
+  await saveBotSettings(env, bot.id, filtered);
+  await logAudit(env, "portal.settings", `${session.customer.username} · ${bot.id}`, clientIp(request));
+  const returnUrl = new URL(request.url);
+  returnUrl.searchParams.set("botId", bot.id);
+  return { ok: true, ...(await portalSettings(env, session, returnUrl)) };
+}
+
+async function portalRules(env, session, url) {
+  const bot = await portalPickBot(
+    env,
+    session,
+    url?.searchParams?.get("botId")
+  );
+  const { results } = await env.DB.prepare(
+    "SELECT * FROM rules WHERE bot_id = ? ORDER BY priority ASC, id ASC"
+  )
+    .bind(bot.id)
+    .all();
+  return { bot: { id: bot.id, username: bot.username || "", label: bot.label || "" }, rules: results || [] };
+}
+
+async function portalRuleSave(request, env, session, id = 0) {
+  const body = (await readJson(request)) || {};
+  const bot = await portalPickBot(env, session, body.botId);
+  const existing = id
+    ? await env.DB.prepare("SELECT * FROM rules WHERE id = ? AND bot_id = ?")
+        .bind(id, bot.id)
+        .first()
+    : null;
+  if (id && !existing) throw new ApiError(404, "قاعده پیدا نشد.");
+  const rule = sanitizeRule(body, existing || {});
+  if (existing) {
+    await env.DB.prepare(
+      `UPDATE rules SET name = ?, keywords = ?, match_type = ?, reply = ?, enabled = ?, priority = ?,
+         window_from = ?, window_to = ? WHERE id = ? AND bot_id = ?`
+    )
+      .bind(
+        rule.name,
+        rule.keywords,
+        rule.match_type,
+        rule.reply,
+        rule.enabled,
+        rule.priority,
+        rule.window_from,
+        rule.window_to,
+        id,
+        bot.id
+      )
+      .run();
+  } else {
+    await env.DB.prepare(
+      `INSERT INTO rules(name, keywords, match_type, reply, enabled, priority, window_from, window_to, hits, bot_id, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`
+    )
+      .bind(
+        rule.name,
+        rule.keywords,
+        rule.match_type,
+        rule.reply,
+        rule.enabled,
+        rule.priority,
+        rule.window_from,
+        rule.window_to,
+        bot.id,
+        Date.now()
+      )
+      .run();
+  }
+  await logAudit(env, id ? "portal.rule_update" : "portal.rule_create", `${session.customer.username} · ${bot.id}`, clientIp(request));
+  const returnUrl = new URL(request.url);
+  returnUrl.searchParams.set("botId", bot.id);
+  return { ok: true, ...(await portalRules(env, session, returnUrl)), id: id || undefined };
+}
+
+async function portalRuleDelete(request, env, session, id) {
+  const body = (await readJson(request).catch(() => ({}))) || {};
+  const bot = await portalPickBot(env, session, body.botId || new URL(request.url).searchParams.get("botId"));
+  await env.DB.prepare("DELETE FROM rules WHERE id = ? AND bot_id = ?").bind(id, bot.id).run();
+  await logAudit(env, "portal.rule_delete", `${session.customer.username} · ${bot.id}`, clientIp(request));
+  const returnUrl = new URL(request.url);
+  returnUrl.searchParams.set("botId", bot.id);
+  return { ok: true, ...(await portalRules(env, session, returnUrl)), id };
+}
+
 async function adminAudit(env, url) {
   const query = String(url?.searchParams.get("q") || "").trim().slice(0, 60);
   const action = String(url?.searchParams.get("action") || "").trim().slice(0, 60);
@@ -3111,6 +3358,7 @@ async function adminExport(request, env, url) {
 
 async function adminBotConnect(request, env) {
   const origin = new URL(request.url).origin;
+  assertPrimary(env, origin);
   const settings = await getSettings(env);
   const secret = settings.webhook_secret || randomHex(24);
   const webhookUrl = `${origin}/api/tg/${secret}`;
@@ -3220,6 +3468,10 @@ async function findBotByTarget(env, target) {
 async function removeBotRow(env, row) {
   const token = await openToken(env, row.token_enc);
   if (token) await tg(env, "deleteWebhook", {}, token);
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM rules WHERE bot_id = ?").bind(row.id),
+    env.DB.prepare("DELETE FROM bot_settings WHERE bot_id = ?").bind(row.id),
+  ]);
   await env.DB.prepare("DELETE FROM bots WHERE id = ?").bind(row.id).run();
 }
 
@@ -3256,7 +3508,7 @@ async function connectBot(env, { id, hook, token, origin }) {
       .run();
     return { id, online: false, webhookUrl, error: webhook.description || "setWebhook ناموفق بود." };
   }
-  const settings = await getSettings(env);
+  const settings = await getSettingsForBot(env, id);
   let commands = [];
   try {
     commands = JSON.parse(settings.bot_commands || "[]");
@@ -3343,7 +3595,7 @@ async function collectBotHealth(env) {
   return bots;
 }
 
-async function botList(env) {
+async function botList(env, origin = "") {
   const settings = await getSettings(env);
   const tokenConfigured = Boolean(String(env.TELEGRAM_BOT_TOKEN || "").trim());
   const hook = tokenConfigured
@@ -3366,14 +3618,17 @@ async function botList(env) {
       // A stored webhook secret only means this panel once tried to connect. It
       // is not proof that Telegram accepted the token or keeps a webhook, so the
       // panel reports the live getWebhookInfo result instead.
-      webhookConfigured: hook.checked && hook.configured,
-      webhookChecked: hook.checked,
-      webhookStale: hook.stale,
-      webhookIssue: hook.issue,
-      tokenInvalid: Boolean(hook.tokenInvalid),
-      webhookError: hook.error || "",
-      webhookLastError: hook.lastError || "",
-      webhookPending: hook.pending,
+      webhookConfigured: isPrimaryDeployment(env, origin) && hook.checked && hook.configured,
+      webhookChecked: isPrimaryDeployment(env, origin) ? hook.checked : false,
+      webhookStale: isPrimaryDeployment(env, origin) ? hook.stale : false,
+      webhookIssue: isPrimaryDeployment(env, origin) ? hook.issue : "remote_primary",
+      tokenInvalid: isPrimaryDeployment(env, origin) ? Boolean(hook.tokenInvalid) : false,
+      webhookError: isPrimaryDeployment(env, origin) ? hook.error || "" : "",
+      webhookLastError: isPrimaryDeployment(env, origin) ? hook.lastError || "" : "",
+      webhookPending: isPrimaryDeployment(env, origin) ? hook.pending : 0,
+      isPrimaryDeployment: isPrimaryDeployment(env, origin),
+      primaryOrigin: primaryOrigin(env),
+      webhookRemote: !isPrimaryDeployment(env, origin),
     },
     bots: await collectBotHealth(env),
   };
@@ -3382,6 +3637,7 @@ async function botList(env) {
 async function botAdd(request, env) {
   const body = await readJson(request);
   const origin = new URL(request.url).origin;
+  assertPrimary(env, origin);
   const created = await provisionBot(env, {
     token: body?.token,
     label: body?.label,
@@ -3389,10 +3645,11 @@ async function botAdd(request, env) {
   });
   await saveSettings(env, { public_origin: origin });
   await logAudit(env, "bot.add", `${created.id} @${created.username || ""}`, clientIp(request));
-  return { ok: true, ...created, ...(await botList(env)) };
+  return { ok: true, ...created, ...(await botList(env, origin)) };
 }
 
 async function botAction(request, env, id, action) {
+  assertPrimary(env, new URL(request.url).origin);
   const row = await env.DB.prepare("SELECT * FROM bots WHERE id = ?").bind(id).first();
   if (!row) throw new ApiError(404, "ربات پیدا نشد.");
   const token = await openToken(env, row.token_enc);
@@ -3409,15 +3666,16 @@ async function botAction(request, env, id, action) {
     await saveSettings(env, { public_origin: origin });
     await logAudit(env, "bot.connect", id, clientIp(request));
   }
-  return { ok: true, ...(await botList(env)) };
+  return { ok: true, ...(await botList(env, origin)) };
 }
 
 async function botRemove(request, env, id) {
+  assertPrimary(env, new URL(request.url).origin);
   const row = await env.DB.prepare("SELECT * FROM bots WHERE id = ?").bind(id).first();
   if (!row) throw new ApiError(404, "ربات پیدا نشد.");
   await removeBotRow(env, row);
   await logAudit(env, "bot.remove", `${id} @${row.username || ""}`, clientIp(request));
-  return { ok: true, ...(await botList(env)) };
+  return { ok: true, ...(await botList(env, new URL(request.url).origin)) };
 }
 
 /* ------------------------------------------------------------------ */
@@ -3901,7 +4159,7 @@ async function handleAdminApi(request, env, url, session = null) {
   const isAdmin = session?.role === "admin";
   let match;
 
-  if (path === "/api/admin/overview" && method === "GET") return json(await adminOverview(env));
+  if (path === "/api/admin/overview" && method === "GET") return json(await adminOverview(env, url.origin));
   if (path === "/api/admin/settings" && method === "GET") return json(await adminSettings(env));
   if (path === "/api/admin/settings" && method === "PUT") return json(await adminSaveSettings(request, env));
   if (path === "/api/admin/rules" && method === "GET") return json(await adminRules(env));
@@ -3990,7 +4248,7 @@ async function handleAdminApi(request, env, url, session = null) {
   if (path === "/api/admin/business/refresh" && method === "POST") {
     return json(await refreshBusinessConnections(env));
   }
-  if (path === "/api/admin/bots" && method === "GET") return json(await botList(env));
+  if (path === "/api/admin/bots" && method === "GET") return json(await botList(env, url.origin));
   if (path === "/api/admin/bots" && method === "POST") return json(await botAdd(request, env));
   if ((match = path.match(/^\/api\/admin\/bots\/([A-Za-z0-9_-]{3,40})\/(connect|disable)$/))) {
     if (method === "POST") return json(await botAction(request, env, match[1], match[2]));
@@ -4006,9 +4264,9 @@ async function handlePortalApi(request, env, url, session) {
   const method = request.method.toUpperCase();
   const path = url.pathname;
   let match;
-  if (path === "/api/portal/overview" && method === "GET") return json(await portalOverview(env, session));
+  if (path === "/api/portal/overview" && method === "GET") return json(await portalOverview(env, session, url.origin));
   if (path === "/api/portal/bots") {
-    if (method === "GET") return json({ bots: await customerBotHealth(env, session.customerId) });
+    if (method === "GET") return json({ bots: await customerBotHealth(env, session.customerId, url.origin) });
     if (method === "POST") return json(await portalBotAdd(request, env, session));
   }
   if ((match = path.match(/^\/api\/portal\/bots\/([A-Za-z0-9_-]{3,40})\/(connect|disable)$/))) {
@@ -4016,6 +4274,18 @@ async function handlePortalApi(request, env, url, session) {
   }
   if ((match = path.match(/^\/api\/portal\/bots\/([A-Za-z0-9_-]{3,40})$/))) {
     if (method === "DELETE") return json(await portalBotRemove(request, env, session, match[1]));
+  }
+  if (path === "/api/portal/settings") {
+    if (method === "GET") return json(await portalSettings(env, session, url));
+    if (method === "PUT") return json(await portalSaveSettings(request, env, session));
+  }
+  if (path === "/api/portal/rules") {
+    if (method === "GET") return json(await portalRules(env, session, url));
+    if (method === "POST") return json(await portalRuleSave(request, env, session));
+  }
+  if ((match = path.match(/^\/api\/portal\/rules\/(\d+)$/))) {
+    if (method === "PUT") return json(await portalRuleSave(request, env, session, Number(match[1])));
+    if (method === "DELETE") return json(await portalRuleDelete(request, env, session, Number(match[1])));
   }
   if (path === "/api/portal/conversations" && method === "GET") {
     return json(await portalConversations(env, session, url));
@@ -4092,7 +4362,7 @@ async function handleApi(request, env, url, ctx) {
         businessConnected: tokenConfigured && Boolean(business),
         botsOnline: Number(botsOnline?.c || 0),
         secretary: settings.secretary_enabled === "1",
-        demoMode: (env.ADMIN_PASSWORD || "").trim() === "sinafxi",
+        demoMode: String(env.DEMO_MODE || "").trim() === "1",
         site: sitePublicSettings(settings),
       },
       200,
@@ -4292,6 +4562,7 @@ export default {
       if (error instanceof ApiError) {
         return json({ error: "request_failed", message: error.message }, error.status);
       }
+      console.error("worker error:", error?.stack || error?.message || error);
       return json(
         { error: "server_error", message: "خطای داخلی سرور. دوباره تلاش کنید." },
         500
