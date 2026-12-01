@@ -12,6 +12,15 @@
 
 const SESSION_MAX_AGE = 12 * 60 * 60; // seconds
 const SESSION_COOKIE = "monchi_session";
+const PORTAL_MAX_AGE = 7 * 24 * 60 * 60; // seconds
+const PORTAL_COOKIE = "monchi_portal";
+const CUSTOMER_STATUSES = ["active", "suspended", "expired"];
+const CUSTOMER_PLANS = {
+  starter: { title: "شروع", price: 0, botLimit: 1 },
+  pro: { title: "حرفه‌ای", price: 490000, botLimit: 1 },
+  business: { title: "کسب‌وکار", price: 990000, botLimit: 3 },
+  agency: { title: "آژانس", price: 1990000, botLimit: 10 },
+};
 const PANEL_CSP =
   "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; " +
   "script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
@@ -176,6 +185,24 @@ const SCHEMA = [
     created_at INTEGER NOT NULL,
     last_login INTEGER NOT NULL DEFAULT 0
   )`,
+  `CREATE TABLE IF NOT EXISTS customers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL DEFAULT '',
+    email TEXT NOT NULL DEFAULT '',
+    phone TEXT NOT NULL DEFAULT '',
+    company TEXT NOT NULL DEFAULT '',
+    pass_hash TEXT NOT NULL,
+    plan TEXT NOT NULL DEFAULT 'starter',
+    status TEXT NOT NULL DEFAULT 'active',
+    price INTEGER NOT NULL DEFAULT 0,
+    bot_limit INTEGER NOT NULL DEFAULT 1,
+    expires_at INTEGER NOT NULL DEFAULT 0,
+    session_epoch INTEGER NOT NULL DEFAULT 0,
+    note TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    last_login INTEGER NOT NULL DEFAULT 0
+  )`,
   `CREATE TABLE IF NOT EXISTS processed_updates (
     update_id INTEGER PRIMARY KEY,
     created_at INTEGER NOT NULL
@@ -218,6 +245,7 @@ const SCHEMA = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_leads_created ON leads(created_at)`,
   `CREATE INDEX IF NOT EXISTS idx_site_visits_day ON site_visits(day)`,
+  `CREATE INDEX IF NOT EXISTS idx_customers_status ON customers(status, expires_at)`,
   `CREATE INDEX IF NOT EXISTS idx_messages_created ON messages(created_at)`,
   `CREATE INDEX IF NOT EXISTS idx_contacts_seen ON contacts(last_seen)`,
   `CREATE INDEX IF NOT EXISTS idx_audit_created ON audit(created_at)`,
@@ -240,6 +268,7 @@ async function ensureSchema(env) {
       await ensureColumn(env, "business_connections", "check_error", "TEXT NOT NULL DEFAULT ''");
       await ensureColumn(env, "contacts", "tags", "TEXT NOT NULL DEFAULT ''");
       await ensureColumn(env, "contacts", "note", "TEXT NOT NULL DEFAULT ''");
+      await ensureColumn(env, "bots", "customer_id", "INTEGER NOT NULL DEFAULT 0");
       await ensureColumn(env, "rules", "window_from", "TEXT NOT NULL DEFAULT ''");
       await ensureColumn(env, "rules", "window_to", "TEXT NOT NULL DEFAULT ''");
       await ensureColumn(env, "rules", "regex_flags", "TEXT NOT NULL DEFAULT 'i'");
@@ -250,6 +279,15 @@ async function ensureSchema(env) {
         ),
         env.DB.prepare(
           "CREATE INDEX IF NOT EXISTS idx_messages_business ON messages(business_connection_id)"
+        ),
+        env.DB.prepare(
+          "CREATE INDEX IF NOT EXISTS idx_bots_customer ON bots(customer_id, created_at)"
+        ),
+        env.DB.prepare(
+          "CREATE INDEX IF NOT EXISTS idx_contacts_bot_seen ON contacts(bot_id, last_seen)"
+        ),
+        env.DB.prepare(
+          "CREATE INDEX IF NOT EXISTS idx_messages_bot_chat ON messages(bot_id, chat_id, id)"
         ),
       ]);
       const seed = Object.entries(DEFAULTS).map(([key, value]) =>
@@ -416,7 +454,7 @@ async function verifySession(env, token) {
   if (!safeEqual(expected, signature)) return null;
   try {
     const data = JSON.parse(decoder.decode(unb64url(payload)));
-    if (!(Number(data.exp) > Date.now()) || !data.e) return null;
+    if (!(Number(data.exp) > Date.now()) || !data.e || data.r === "customer") return null;
     // Only the epoch matters here; reading one row keeps this off the full
     // settings load that every authenticated request would otherwise pay for.
     const row = await env.DB.prepare(
@@ -438,6 +476,56 @@ async function verifySession(env, token) {
   } catch {
     return null;
   }
+}
+
+async function createPortalSession(env, customer) {
+  const payload = b64url(
+    encoder.encode(
+      JSON.stringify({
+        exp: Date.now() + PORTAL_MAX_AGE * 1000,
+        n: randomHex(8),
+        c: Number(customer.id),
+        u: customer.username,
+        e: Number(customer.session_epoch || 0),
+        r: "customer",
+      })
+    )
+  );
+  const signature = await crypto.subtle.sign(
+    "HMAC",
+    await sessionKey(env),
+    encoder.encode(payload)
+  );
+  return `${payload}.${b64url(new Uint8Array(signature))}`;
+}
+
+async function verifyPortalSession(env, token) {
+  if (!token || !token.includes(".")) return null;
+  const [payload, signature] = token.split(".");
+  if (!payload || !signature) return null;
+  const expected = b64url(
+    new Uint8Array(
+      await crypto.subtle.sign("HMAC", await sessionKey(env), encoder.encode(payload))
+    )
+  );
+  if (!safeEqual(expected, signature)) return null;
+  try {
+    const data = JSON.parse(decoder.decode(unb64url(payload)));
+    if (!(Number(data.exp) > Date.now()) || data.r !== "customer") return null;
+    const customer = await env.DB.prepare("SELECT * FROM customers WHERE id = ?")
+      .bind(Number(data.c) || 0)
+      .first();
+    if (!customer || customer.status !== "active") return null;
+    if (Number(customer.expires_at || 0) > 0 && Number(customer.expires_at) < Date.now()) return null;
+    if (Number(data.e) !== Number(customer.session_epoch || 0)) return null;
+    return { customerId: Number(customer.id), username: customer.username, role: "customer", customer };
+  } catch {
+    return null;
+  }
+}
+
+async function portalAuthed(request, env) {
+  return verifyPortalSession(env, getCookie(request, PORTAL_COOKIE));
 }
 
 /* Panel accounts live next to the owner password: the owner (ADMIN_PASSWORD)
@@ -1692,6 +1780,79 @@ async function handleSession(request, env) {
     authenticated: Boolean(session),
     user: session?.user || "",
     role: session?.role || "",
+    portalPath: (env.PANEL_SECRET || "").trim() ? `/u/${encodeURIComponent(env.PANEL_SECRET.trim())}` : "",
+  });
+}
+
+function customerSummary(row) {
+  const plan = CUSTOMER_PLANS[row.plan] || CUSTOMER_PLANS.starter;
+  const expired = Number(row.expires_at || 0) > 0 && Number(row.expires_at) < Date.now();
+  return {
+    id: Number(row.id),
+    username: row.username,
+    name: row.name || row.username,
+    email: row.email || "",
+    phone: row.phone || "",
+    company: row.company || "",
+    plan: row.plan || "starter",
+    planTitle: plan.title,
+    price: Number(row.price || 0),
+    botLimit: Number(row.bot_limit || plan.botLimit || 1),
+    status: expired ? "expired" : row.status || "active",
+    expiresAt: Number(row.expires_at || 0),
+    note: row.note || "",
+    createdAt: Number(row.created_at || 0),
+    lastLogin: Number(row.last_login || 0),
+  };
+}
+
+async function handlePortalLogin(request, env, url) {
+  const ip = clientIp(request);
+  const gate = await bumpThrottle(env, `portal-login:${ip}`, 8, 15 * 60_000);
+  if (!gate.allowed) {
+    return json(
+      { error: "rate_limited", message: "تلاش‌های ناموفق زیاد بود. کمی بعد دوباره تلاش کنید." },
+      429,
+      { "retry-after": String(Math.ceil(gate.retryAfter / 1000)) }
+    );
+  }
+  const body = await readJson(request);
+  const username = String(body?.username || "").trim().toLowerCase().slice(0, 40);
+  const password = String(body?.password || "");
+  if (!username || !password) throw new ApiError(400, "نام کاربری و رمز عبور را وارد کنید.");
+  const customer = await env.DB.prepare("SELECT * FROM customers WHERE username = ?")
+    .bind(username)
+    .first();
+  if (!customer || !(await verifyPassword(password, customer.pass_hash))) {
+    await logAudit(env, "portal.login_failed", `user=${username} ip=${ip}`, ip);
+    return json({ error: "invalid_credentials", message: "نام کاربری یا رمز عبور اشتباه است." }, 401);
+  }
+  if (customer.status !== "active") {
+    return json({ error: "suspended", message: "حساب شما غیرفعال است؛ با پشتیبانی تماس بگیرید." }, 403);
+  }
+  if (Number(customer.expires_at || 0) > 0 && Number(customer.expires_at) < Date.now()) {
+    return json({ error: "expired", message: "اشتراک شما به پایان رسیده است؛ برای تمدید با پشتیبانی تماس بگیرید." }, 403);
+  }
+  const token = await createPortalSession(env, customer);
+  const secure = url.protocol === "https:" ? "; Secure" : "";
+  await env.DB.prepare("UPDATE customers SET last_login = ? WHERE id = ?")
+    .bind(Date.now(), customer.id)
+    .run();
+  await logAudit(env, "portal.login", `${customer.username}`, ip);
+  return json(
+    { ok: true, customer: customerSummary(customer), redirect: `/u/${encodeURIComponent((env.PANEL_SECRET || "").trim())}` },
+    200,
+    {
+      "set-cookie": `${PORTAL_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${PORTAL_MAX_AGE}${secure}`,
+    }
+  );
+}
+
+async function handlePortalSession(request, env) {
+  const session = await portalAuthed(request, env);
+  return json({
+    authenticated: Boolean(session),
+    customer: session ? customerSummary(session.customer) : null,
   });
 }
 
@@ -1823,6 +1984,16 @@ async function adminOverview(env) {
         ? "check_failed"
         : hook.issue;
   const tokenInvalid = hook.tokenInvalid;
+  const customerStats = await env.DB.prepare(
+    `SELECT COUNT(*) AS total,
+       SUM(CASE WHEN status = 'active' AND (expires_at = 0 OR expires_at > ?) THEN 1 ELSE 0 END) AS active,
+       SUM(CASE WHEN status = 'active' AND expires_at > ? AND expires_at <= ? THEN 1 ELSE 0 END) AS expiring,
+       SUM(CASE WHEN status = 'active' AND (expires_at = 0 OR expires_at > ?) THEN price ELSE 0 END) AS mrr,
+       SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END) AS new30
+     FROM customers`
+  )
+    .bind(now, now, now + 7 * 86400_000, now, now - 30 * 86400_000)
+    .first();
 
   return {
     stats: {
@@ -1836,6 +2007,13 @@ async function adminOverview(env) {
     },
     topRules: results[7]?.results || [],
     recent: results[8]?.results || [],
+    customers: {
+      total: Number(customerStats?.total || 0),
+      active: Number(customerStats?.active || 0),
+      expiring: Number(customerStats?.expiring || 0),
+      mrr: Number(customerStats?.mrr || 0),
+      new30: Number(customerStats?.new30 || 0),
+    },
     series: dayKeys.map((date) => ({ date, count: seriesMap.get(date) || 0 })),
     status: {
       tokenConfigured,
@@ -1851,6 +2029,7 @@ async function adminOverview(env) {
       webhookStale,
       webhookIssue,
       tokenInvalid,
+      portalPath: (env.PANEL_SECRET || "").trim() ? `/u/${encodeURIComponent(env.PANEL_SECRET.trim())}` : "",
       botIssues: botHealth
         .filter((bot) => bot.webhookStale || bot.tokenInvalid || bot.status === "error")
         .map((bot) => ({
@@ -2443,6 +2622,392 @@ async function adminDeleteUser(request, env, username, session) {
   return { ok: true };
 }
 
+/* ------------------------------------------------------------------ */
+/* customer accounts + portal                                          */
+/* ------------------------------------------------------------------ */
+
+function parseExpiry(value) {
+  if (value === undefined || value === null || value === "") return 0;
+  if (typeof value === "number") return Math.max(0, Math.min(4102444800000, value));
+  const raw = String(value).trim();
+  if (!raw) return 0;
+  const parsed = /^\d{4}-\d{2}-\d{2}$/.test(raw)
+    ? Date.parse(`${raw}T23:59:59.999Z`)
+    : Date.parse(raw);
+  if (!Number.isFinite(parsed)) throw new ApiError(400, "تاریخ انقضا معتبر نیست.");
+  return Math.max(0, Math.min(4102444800000, parsed));
+}
+
+function sanitizeCustomer(input, existing = null) {
+  const username = String(input.username ?? existing?.username ?? "")
+    .trim()
+    .toLowerCase()
+    .slice(0, 40);
+  if (!/^[a-z0-9_.-]{2,40}$/.test(username)) {
+    throw new ApiError(400, "نام کاربری مشتری باید انگلیسی/عدد و حداقل ۲ نویسه باشد.");
+  }
+  const plan = Object.hasOwn(CUSTOMER_PLANS, input.plan) ? input.plan : existing?.plan || "starter";
+  const planInfo = CUSTOMER_PLANS[plan];
+  const status = CUSTOMER_STATUSES.includes(input.status)
+    ? input.status
+    : existing?.status || "active";
+  const price = Math.max(0, Math.min(100_000_000, Number(input.price ?? existing?.price ?? planInfo.price) || 0));
+  const botLimit = Math.max(
+    1,
+    Math.min(20, Number(input.bot_limit ?? existing?.bot_limit ?? planInfo.botLimit) || planInfo.botLimit)
+  );
+  return {
+    username,
+    name: String(input.name ?? existing?.name ?? "").trim().slice(0, 60),
+    email: String(input.email ?? existing?.email ?? "").trim().slice(0, 120),
+    phone: String(input.phone ?? existing?.phone ?? "").trim().slice(0, 40),
+    company: String(input.company ?? existing?.company ?? "").trim().slice(0, 80),
+    plan,
+    status,
+    price,
+    bot_limit: botLimit,
+    expires_at: input.expires_at === undefined ? Number(existing?.expires_at || 0) : parseExpiry(input.expires_at),
+    note: String(input.note ?? existing?.note ?? "").trim().slice(0, 500),
+  };
+}
+
+async function adminCustomers(env) {
+  const { results } = await env.DB.prepare(
+    `SELECT c.*,
+       (SELECT COUNT(*) FROM bots b WHERE b.customer_id = c.id) AS bot_count,
+       (SELECT COUNT(*) FROM contacts ct WHERE ct.bot_id IN (SELECT id FROM bots b WHERE b.customer_id = c.id)) AS contact_count,
+       (SELECT COUNT(*) FROM messages m WHERE m.bot_id IN (SELECT id FROM bots b WHERE b.customer_id = c.id)) AS message_count
+     FROM customers c ORDER BY c.created_at DESC LIMIT 200`
+  ).all();
+  return {
+    customers: (results || []).map((row) => ({
+      ...customerSummary(row),
+      botCount: Number(row.bot_count || 0),
+      contactCount: Number(row.contact_count || 0),
+      messageCount: Number(row.message_count || 0),
+    })),
+    plans: CUSTOMER_PLANS,
+    statuses: CUSTOMER_STATUSES,
+  };
+}
+
+async function adminSaveCustomer(request, env) {
+  const body = (await readJson(request)) || {};
+  const id = Number(body.id || 0);
+  const existing = id
+    ? await env.DB.prepare("SELECT * FROM customers WHERE id = ?").bind(id).first()
+    : null;
+  if (id && !existing) throw new ApiError(404, "مشتری پیدا نشد.");
+  const customer = sanitizeCustomer(body, existing);
+  const password = String(body.password || "");
+  if (!existing && password.length < 6) {
+    throw new ApiError(400, "برای مشتری جدید رمز عبور حداقل ۶ نویسه لازم است.");
+  }
+  if (password && password.length < 6) throw new ApiError(400, "رمز جدید باید حداقل ۶ نویسه باشد.");
+  const now = Date.now();
+  if (existing) {
+    const rotate = Boolean(password) || customer.status !== existing.status;
+    const hash = password ? await hashPassword(password) : existing.pass_hash;
+    await env.DB.prepare(
+      `UPDATE customers SET username = ?, name = ?, email = ?, phone = ?, company = ?, plan = ?,
+         status = ?, price = ?, bot_limit = ?, expires_at = ?, note = ?, pass_hash = ?,
+         session_epoch = session_epoch + ? WHERE id = ?`
+    )
+      .bind(
+        customer.username,
+        customer.name,
+        customer.email,
+        customer.phone,
+        customer.company,
+        customer.plan,
+        customer.status,
+        customer.price,
+        customer.bot_limit,
+        customer.expires_at,
+        customer.note,
+        hash,
+        rotate ? 1 : 0,
+        existing.id
+      )
+      .run();
+    await logAudit(env, "customer.update", `${customer.username} · ${customer.plan}`, clientIp(request));
+    return { ok: true, created: false, id: existing.id };
+  }
+  const result = await env.DB.prepare(
+    `INSERT INTO customers(username, name, email, phone, company, pass_hash, plan, status,
+       price, bot_limit, expires_at, session_epoch, note, created_at, last_login)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 0)`
+  )
+    .bind(
+      customer.username,
+      customer.name || customer.username,
+      customer.email,
+      customer.phone,
+      customer.company,
+      await hashPassword(password),
+      customer.plan,
+      customer.status,
+      customer.price,
+      customer.bot_limit,
+      customer.expires_at,
+      customer.note,
+      now
+    )
+    .run();
+  await logAudit(env, "customer.create", `${customer.username} · ${customer.plan}`, clientIp(request));
+  return { ok: true, created: true, id: result.meta?.last_row_id };
+}
+
+async function adminDeleteCustomer(request, env, id) {
+  const customer = await env.DB.prepare("SELECT * FROM customers WHERE id = ?").bind(id).first();
+  if (!customer) throw new ApiError(404, "مشتری پیدا نشد.");
+  const { results: bots } = await env.DB.prepare("SELECT * FROM bots WHERE customer_id = ?")
+    .bind(id)
+    .all();
+  const botIds = (bots || []).map((bot) => bot.id);
+  if (botIds.length) {
+    const holes = botIds.map(() => "?").join(", ");
+    await env.DB.batch([
+      env.DB.prepare(`DELETE FROM contacts WHERE bot_id IN (${holes})`).bind(...botIds),
+      env.DB.prepare(`DELETE FROM messages WHERE bot_id IN (${holes})`).bind(...botIds),
+      env.DB.prepare(`DELETE FROM business_connections WHERE bot_id IN (${holes})`).bind(...botIds),
+    ]);
+  }
+  for (const bot of bots || []) await removeBotRow(env, bot);
+  await env.DB.prepare("DELETE FROM customers WHERE id = ?").bind(id).run();
+  await logAudit(env, "customer.delete", `${customer.username}`, clientIp(request));
+  return { ok: true };
+}
+
+async function customerBotHealth(env, customerId) {
+  const { results } = await env.DB.prepare(
+    "SELECT * FROM bots WHERE customer_id = ? ORDER BY created_at DESC"
+  )
+    .bind(customerId)
+    .all();
+  const bots = [];
+  for (const row of results || []) {
+    const token = await openToken(env, row.token_enc);
+    const health = token
+      ? await webhookHealth(env, token, row.hook_secret)
+      : {
+          checked: false,
+          configured: false,
+          tokenInvalid: false,
+          stale: false,
+          issue: "token_unreadable",
+          error: "",
+          lastError: "توکن این ربات قابل خواندن نیست.",
+          pending: 0,
+        };
+    bots.push({
+      id: row.id,
+      label: row.label || "",
+      username: row.username || "",
+      status: row.status || "offline",
+      createdAt: Number(row.created_at || 0),
+      updatedAt: Number(row.updated_at || 0),
+      webhookConfigured: Boolean(health.configured && health.checked),
+      webhookChecked: health.checked,
+      webhookStale: health.stale,
+      webhookIssue: health.issue,
+      tokenInvalid: Boolean(health.tokenInvalid),
+      webhookError: health.error || "",
+      webhookLastError: health.lastError || "",
+      webhookPending: health.pending,
+    });
+  }
+  return bots;
+}
+
+async function portalOverview(env, session) {
+  const customer = session.customer;
+  const bots = await customerBotHealth(env, customer.id);
+  const scope = "(SELECT id FROM bots WHERE customer_id = ?)";
+  const now = Date.now();
+  const results = await env.DB.batch([
+    env.DB.prepare(`SELECT COUNT(*) AS c FROM contacts WHERE bot_id IN ${scope}`).bind(customer.id),
+    env.DB.prepare(`SELECT COUNT(*) AS c FROM contacts WHERE bot_id IN ${scope} AND unread > 0`).bind(customer.id),
+    env.DB.prepare(`SELECT COUNT(*) AS c FROM messages WHERE bot_id IN ${scope}`).bind(customer.id),
+    env.DB.prepare(`SELECT COUNT(*) AS c FROM messages WHERE bot_id IN ${scope} AND direction = 'in' AND created_at >= ?`)
+      .bind(customer.id, now - 86400_000),
+    env.DB.prepare(
+      `SELECT m.id, m.text, m.direction, m.created_at, m.chat_id, c.first_name, c.username
+       FROM messages m LEFT JOIN contacts c ON c.chat_id = m.chat_id
+       WHERE m.bot_id IN ${scope} ORDER BY m.id DESC LIMIT 8`
+    ).bind(customer.id),
+  ]);
+  return {
+    customer: customerSummary(customer),
+    stats: {
+      contacts: countOf(results[0]),
+      unread: countOf(results[1]),
+      messages: countOf(results[2]),
+      incoming24h: countOf(results[3]),
+      bots: bots.length,
+      online: bots.filter((bot) => bot.status === "online" && !bot.tokenInvalid).length,
+    },
+    recent: results[4]?.results || [],
+    bots,
+  };
+}
+
+async function portalBotAdd(request, env, session) {
+  const customer = session.customer;
+  if (Number(customer.expires_at || 0) > 0 && Number(customer.expires_at) < Date.now()) {
+    throw new ApiError(403, "اشتراک شما به پایان رسیده است؛ برای تمدید با پشتیبانی تماس بگیرید.");
+  }
+  const count = await env.DB.prepare("SELECT COUNT(*) AS c FROM bots WHERE customer_id = ?")
+    .bind(customer.id)
+    .first();
+  if (Number(count?.c || 0) >= Number(customer.bot_limit || 1)) {
+    throw new ApiError(409, "سقف ربات‌های پلن شما پر شده است؛ برای ارتقا با پشتیبانی تماس بگیرید.");
+  }
+  const body = await readJson(request);
+  const origin = new URL(request.url).origin;
+  const created = await provisionBot(env, {
+    token: body?.token,
+    label: body?.label,
+    origin,
+    customerId: customer.id,
+  });
+  await logAudit(env, "portal.bot_add", `${customer.username} · ${created.id}`, clientIp(request));
+  return { ok: true, ...created, bots: await customerBotHealth(env, customer.id) };
+}
+
+async function portalBotAction(request, env, session, id, action) {
+  const row = await env.DB.prepare("SELECT * FROM bots WHERE id = ? AND customer_id = ?")
+    .bind(id, session.customerId)
+    .first();
+  if (!row) throw new ApiError(404, "ربات پیدا نشد.");
+  const token = await openToken(env, row.token_enc);
+  if (!token) throw new ApiError(409, "توکن این ربات قابل خواندن نیست؛ حذفش کنید و دوباره اضافه کنید.");
+  const origin = new URL(request.url).origin;
+  if (action === "disable") {
+    await tg(env, "deleteWebhook", {}, token);
+    await env.DB.prepare("UPDATE bots SET status = 'disabled', updated_at = ? WHERE id = ?")
+      .bind(Date.now(), id)
+      .run();
+  } else {
+    await connectBot(env, { id, hook: row.hook_secret, token, origin });
+  }
+  await logAudit(env, `portal.bot_${action}`, `${session.customer.username} · ${id}`, clientIp(request));
+  return { ok: true, bots: await customerBotHealth(env, session.customerId) };
+}
+
+async function portalBotRemove(request, env, session, id) {
+  const row = await env.DB.prepare("SELECT * FROM bots WHERE id = ? AND customer_id = ?")
+    .bind(id, session.customerId)
+    .first();
+  if (!row) throw new ApiError(404, "ربات پیدا نشد.");
+  await removeBotRow(env, row);
+  await logAudit(env, "portal.bot_remove", `${session.customer.username} · ${id}`, clientIp(request));
+  return { ok: true, bots: await customerBotHealth(env, session.customerId) };
+}
+
+async function portalConversations(env, session, url) {
+  const botId = String(url.searchParams.get("botId") || "").trim();
+  const search = String(url.searchParams.get("q") || "").trim().slice(0, 60);
+  const pattern = `%${search.replace(/[%_]/g, "")}%`;
+  const scope = botId
+    ? "c.bot_id = ? AND c.bot_id IN (SELECT id FROM bots WHERE customer_id = ?)"
+    : "c.bot_id IN (SELECT id FROM bots WHERE customer_id = ?)";
+  const binds = botId ? [botId, session.customerId] : [session.customerId];
+  const { results } = await env.DB.prepare(
+    `SELECT c.*,
+       (SELECT text FROM messages m WHERE m.chat_id = c.chat_id AND m.bot_id = c.bot_id ORDER BY m.id DESC LIMIT 1) AS last_text,
+       (SELECT direction FROM messages m WHERE m.chat_id = c.chat_id AND m.bot_id = c.bot_id ORDER BY m.id DESC LIMIT 1) AS last_direction,
+       (SELECT created_at FROM messages m WHERE m.chat_id = c.chat_id AND m.bot_id = c.bot_id ORDER BY m.id DESC LIMIT 1) AS last_at
+     FROM contacts c
+     WHERE ${scope}
+       AND (? = '%%' OR c.first_name LIKE ? OR c.last_name LIKE ? OR c.username LIKE ? OR CAST(c.chat_id AS TEXT) LIKE ?)
+     ORDER BY c.last_seen DESC LIMIT 100`
+  )
+    .bind(...binds, pattern, pattern, pattern, pattern, pattern)
+    .all();
+  return {
+    conversations: (results || []).map((row) => ({
+      chatId: row.chat_id,
+      botId: row.bot_id,
+      name: [row.first_name, row.last_name].filter(Boolean).join(" ") || `کاربر ${row.chat_id}`,
+      username: row.username || "",
+      msgCount: Number(row.msg_count || 0),
+      unread: Number(row.unread || 0),
+      blocked: Boolean(row.blocked),
+      lastText: row.last_text || "",
+      lastDirection: row.last_direction || "",
+      lastAt: Number(row.last_at || row.last_seen || 0),
+      business: Boolean(row.business_connection_id),
+    })),
+  };
+}
+
+async function portalMessages(env, session, chatId, url) {
+  const botId = String(url.searchParams.get("botId") || "").trim();
+  const contact = await env.DB.prepare(
+    `SELECT * FROM contacts WHERE chat_id = ? AND bot_id IN (SELECT id FROM bots WHERE customer_id = ?)
+     ${botId ? "AND bot_id = ?" : ""} LIMIT 1`
+  )
+    .bind(...(botId ? [chatId, session.customerId, botId] : [chatId, session.customerId]))
+    .first();
+  if (!contact) throw new ApiError(404, "گفتگو پیدا نشد.");
+  const { results } = await env.DB.prepare(
+    "SELECT id, direction, text, status, rule_id, created_at FROM messages WHERE chat_id = ? AND bot_id = ? ORDER BY id DESC LIMIT 300"
+  )
+    .bind(chatId, contact.bot_id)
+    .all();
+  await env.DB.prepare("UPDATE contacts SET unread = 0 WHERE chat_id = ? AND bot_id = ?")
+    .bind(chatId, contact.bot_id)
+    .run();
+  return {
+    contact: {
+      chatId: contact.chat_id,
+      botId: contact.bot_id,
+      name: [contact.first_name, contact.last_name].filter(Boolean).join(" ") || `کاربر ${chatId}`,
+      username: contact.username || "",
+      blocked: Boolean(contact.blocked),
+      business: Boolean(contact.business_connection_id),
+      firstSeen: Number(contact.first_seen || 0),
+      lastSeen: Number(contact.last_seen || 0),
+      msgCount: Number(contact.msg_count || 0),
+    },
+    messages: (results || []).reverse(),
+  };
+}
+
+async function portalReply(request, env, session, chatId) {
+  const body = await readJson(request);
+  const text = String(body?.text || "").trim().slice(0, 4000);
+  if (!text) throw new ApiError(400, "متن پاسخ خالی است.");
+  const contact = await env.DB.prepare(
+    `SELECT c.*, b.token_enc FROM contacts c JOIN bots b ON b.id = c.bot_id
+     WHERE c.chat_id = ? AND b.customer_id = ? LIMIT 1`
+  )
+    .bind(chatId, session.customerId)
+    .first();
+  if (!contact) throw new ApiError(404, "گفتگو پیدا نشد.");
+  const businessConnectionId = contact.business_connection_id || null;
+  if (businessConnectionId) {
+    const connection = await getBusinessConnectionRow(env, businessConnectionId);
+    if (!canReplyBusiness(connection)) {
+      throw new ApiError(409, "اتصال Business این گفتگو فعال نیست یا اجازه پاسخ ندارد.");
+    }
+  }
+  const token = await openToken(env, contact.token_enc);
+  if (!token) throw new ApiError(409, "توکن ربات قابل خواندن نیست؛ ربات را دوباره اضافه کنید.");
+  const result = await sendAndStore(env, chatId, text, "out", null, {
+    businessConnectionId,
+    botId: contact.bot_id,
+    token,
+  });
+  await env.DB.prepare("UPDATE contacts SET unread = 0 WHERE chat_id = ? AND bot_id = ?")
+    .bind(chatId, contact.bot_id)
+    .run();
+  if (!result.ok) throw new ApiError(502, `ارسال نشد: ${String(result.description || result.status).slice(0, 200)}`);
+  await logAudit(env, "portal.reply", `${session.customer.username} · chat=${chatId}`, clientIp(request));
+  return { ok: true, status: result.status, simulated: Boolean(result.simulated) };
+}
+
 async function adminAudit(env, url) {
   const query = String(url?.searchParams.get("q") || "").trim().slice(0, 60);
   const action = String(url?.searchParams.get("action") || "").trim().slice(0, 60);
@@ -2703,7 +3268,7 @@ async function connectBot(env, { id, hook, token, origin }) {
   return { id, online: true, webhookUrl };
 }
 
-async function provisionBot(env, { token, label, origin }) {
+async function provisionBot(env, { token, label, origin, customerId = 0 }) {
   const raw = String(token || "").trim();
   if (!/^\d{5,20}:[A-Za-z0-9_-]{20,80}$/.test(raw)) {
     throw new ApiError(400, "فرمت توکن درست نیست؛ چیزی مثل 123456789:AA… لازم است.");
@@ -2717,10 +3282,19 @@ async function provisionBot(env, { token, label, origin }) {
   const hook = randomHex(24);
   const now = Date.now();
   await env.DB.prepare(
-    `INSERT INTO bots(id, label, token_enc, username, status, last_error, hook_secret, created_at, updated_at)
-     VALUES (?, ?, ?, ?, 'offline', '', ?, ?, ?)`
+    `INSERT INTO bots(id, label, token_enc, username, status, last_error, hook_secret, customer_id, created_at, updated_at)
+     VALUES (?, ?, ?, ?, 'offline', '', ?, ?, ?, ?)`
   )
-    .bind(id, String(label || "").slice(0, 60), await sealToken(env, raw), username, hook, now, now)
+    .bind(
+      id,
+      String(label || "").slice(0, 60),
+      await sealToken(env, raw),
+      username,
+      hook,
+      Number(customerId) || 0,
+      now,
+      now
+    )
     .run();
   const connected = await connectBot(env, { id, hook, token: raw, origin });
   return { ...connected, username };
@@ -3297,7 +3871,7 @@ async function serveSitePage(request, env, origin) {
 }
 
 async function serveRobots(origin) {
-  const body = `User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /p/\nDisallow: /admin\n\nSitemap: ${origin}/sitemap.xml\n`;
+  const body = `User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /p/\nDisallow: /u/\nDisallow: /admin\n\nSitemap: ${origin}/sitemap.xml\n`;
   return new Response(body, {
     headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "public, max-age=300" },
   });
@@ -3376,6 +3950,15 @@ async function handleAdminApi(request, env, url, session = null) {
     if (!isAdmin) throw new ApiError(403, "مدیریت کاربران فقط برای نقش مدیر مجاز است.");
     if (method === "DELETE") return json(await adminDeleteUser(request, env, match[1], session));
   }
+  if (path === "/api/admin/customers") {
+    if (!isAdmin) throw new ApiError(403, "مدیریت مشتریان فقط برای نقش مدیر مجاز است.");
+    if (method === "GET") return json(await adminCustomers(env));
+    if (method === "POST") return json(await adminSaveCustomer(request, env));
+  }
+  if ((match = path.match(/^\/api\/admin\/customers\/(\d+)$/))) {
+    if (!isAdmin) throw new ApiError(403, "مدیریت مشتریان فقط برای نقش مدیر مجاز است.");
+    if (method === "DELETE") return json(await adminDeleteCustomer(request, env, Number(match[1])));
+  }
   if (path === "/api/admin/site" || path === "/api/admin/site/stats") {
     if (!isAdmin) throw new ApiError(403, "مدیریت سایت فقط برای مدیر سایت مجاز است.");
     if (method === "GET") return json(await adminSite(env));
@@ -3414,6 +3997,33 @@ async function handleAdminApi(request, env, url, session = null) {
     if (method === "DELETE") return json(await botRemove(request, env, match[1]));
   }
 
+  throw new ApiError(404, "مسیر پیدا نشد.");
+}
+
+async function handlePortalApi(request, env, url, session) {
+  const method = request.method.toUpperCase();
+  const path = url.pathname;
+  let match;
+  if (path === "/api/portal/overview" && method === "GET") return json(await portalOverview(env, session));
+  if (path === "/api/portal/bots") {
+    if (method === "GET") return json({ bots: await customerBotHealth(env, session.customerId) });
+    if (method === "POST") return json(await portalBotAdd(request, env, session));
+  }
+  if ((match = path.match(/^\/api\/portal\/bots\/([A-Za-z0-9_-]{3,40})\/(connect|disable)$/))) {
+    if (method === "POST") return json(await portalBotAction(request, env, session, match[1], match[2]));
+  }
+  if ((match = path.match(/^\/api\/portal\/bots\/([A-Za-z0-9_-]{3,40})$/))) {
+    if (method === "DELETE") return json(await portalBotRemove(request, env, session, match[1]));
+  }
+  if (path === "/api/portal/conversations" && method === "GET") {
+    return json(await portalConversations(env, session, url));
+  }
+  if ((match = path.match(/^\/api\/portal\/conversations\/(-?\d+)\/messages$/)) && method === "GET") {
+    return json(await portalMessages(env, session, Number(match[1]), url));
+  }
+  if ((match = path.match(/^\/api\/portal\/conversations\/(-?\d+)\/reply$/)) && method === "POST") {
+    return json(await portalReply(request, env, session, Number(match[1])));
+  }
   throw new ApiError(404, "مسیر پیدا نشد.");
 }
 
@@ -3495,6 +4105,13 @@ async function handleApi(request, env, url, ctx) {
 
   if (path === "/api/auth/login" && method === "POST") return handleLogin(request, env, url);
   if (path === "/api/auth/session" && method === "GET") return handleSession(request, env);
+  if (path === "/api/portal/login" && method === "POST") return handlePortalLogin(request, env, url);
+  if (path === "/api/portal/session" && method === "GET") return handlePortalSession(request, env);
+  if (path === "/api/portal/logout" && method === "POST") {
+    return json({ ok: true }, 200, {
+      "set-cookie": `${PORTAL_COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`,
+    });
+  }
   if (path === "/api/auth/logout" && method === "POST") {
     if (await isAuthed(request, env)) {
       await saveSettings(env, { session_epoch: randomHex(12) });
@@ -3507,6 +4124,18 @@ async function handleApi(request, env, url, ctx) {
 
   const webhookMatch = path.match(/^\/api\/tg\/([A-Za-z0-9_-]{8,128})$/);
   if (webhookMatch && method === "POST") return handleWebhook(request, env, webhookMatch[1]);
+
+  if (path.startsWith("/api/portal/")) {
+    const session = await portalAuthed(request, env);
+    if (!session) {
+      return json({ error: "unauthorized", message: "ابتدا وارد پنل مشتری شوید." }, 401);
+    }
+    if (method !== "GET" && method !== "HEAD") {
+      const origin = request.headers.get("origin");
+      if (origin && origin !== url.origin) return json({ error: "forbidden_origin" }, 403);
+    }
+    return handlePortalApi(request, env, url, session);
+  }
 
   if (path.startsWith("/api/admin/")) {
     const session = await isAuthed(request, env);
@@ -3545,6 +4174,25 @@ async function servePanel(request, env) {
   const asset = await env.ASSETS.fetch(new Request(assetUrl.toString(), { method: "GET" }));
   if (!asset.ok) {
     return new Response("پنل ساخته نشده است. ابتدا build بگیرید.", { status: 503 });
+  }
+  const headers = new Headers(asset.headers);
+  headers.set("content-type", "text/html; charset=utf-8");
+  headers.set("cache-control", "no-store, max-age=0");
+  headers.set("x-robots-tag", "noindex, nofollow, noarchive");
+  headers.set("referrer-policy", "no-referrer");
+  headers.set("x-frame-options", "DENY");
+  headers.set("x-content-type-options", "nosniff");
+  headers.set("content-security-policy", PANEL_CSP);
+  return new Response(asset.body, { status: 200, headers });
+}
+
+async function servePortal(request, env) {
+  const assetUrl = new URL(request.url);
+  assetUrl.pathname = "/customer.html";
+  assetUrl.search = "";
+  const asset = await env.ASSETS.fetch(new Request(assetUrl.toString(), { method: "GET" }));
+  if (!asset.ok) {
+    return new Response("پنل مشتری ساخته نشده است. ابتدا build بگیرید.", { status: 503 });
   }
   const headers = new Headers(asset.headers);
   headers.set("content-type", "text/html; charset=utf-8");
@@ -3605,12 +4253,25 @@ export default {
         if (path === panelPath || path === `${panelPath}/`) {
           return await servePanel(request, env);
         }
+        const portalPath = `/u/${panelSecret}`;
+        if (path === portalPath || path === `${portalPath}/`) {
+          return await servePortal(request, env);
+        }
         if (path === "/p" || path.startsWith("/p/")) {
+          return new Response("Not found", { status: 404 });
+        }
+        if (path === "/u" || path.startsWith("/u/")) {
           return new Response("Not found", { status: 404 });
         }
       }
 
-      if (path === "/admin.html" || path === "/admin" || path === "/panel") {
+      if (
+        path === "/admin.html" ||
+        path === "/admin" ||
+        path === "/panel" ||
+        path === "/customer.html" ||
+        path === "/customer"
+      ) {
         return new Response("Not found", { status: 404 });
       }
 

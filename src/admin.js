@@ -16,6 +16,7 @@ const VIEW_TITLES = {
   contacts: ["مخاطبین", "افرادی که با ربات صحبت کرده‌اند"],
   events: ["رویدادها", "تاریخچهٔ کامل عملیات و خطاها"],
   users: ["کاربران", "حساب‌ها، نقش‌ها و دسترسی پنل"],
+  customers: ["مشتریان", "حساب‌های اشتراکی، پلن‌ها و درآمد"],
   bot: ["ربات و اتصال", "وبهوک، پروفایل و ارسال گروهی"],
   bots: ["ساخت ربات", "توکن بدهید، ربات آنلاین می‌شود"],
   site: ["مدیریت سایت", "محتوا، سئو، آمار و سرنخ‌ها"],
@@ -78,6 +79,8 @@ const state = {
   templates: [],
   broadcasts: [],
   users: [],
+  customers: [],
+  portalPath: "",
   role: "",
   user: "",
   eventQuery: "",
@@ -243,10 +246,12 @@ function applyRole() {
   const admin = state.role === "admin";
   $("#roleBanner")?.classList.toggle("hidden", !viewer);
   $("#navUsers")?.classList.toggle("hidden", !admin);
+  $("#navCustomers")?.classList.toggle("hidden", !admin);
   $("#navSite")?.classList.toggle("hidden", !admin);
   $$("[data-page='users']").forEach((page) => page.classList.toggle("hidden", !admin));
+  $$("[data-page='customers']").forEach((page) => page.classList.toggle("hidden", !admin));
   $$("[data-page='site']").forEach((page) => page.classList.toggle("hidden", !admin));
-  if (!admin && state.view === "site") switchView("dashboard");
+  if (!admin && (state.view === "site" || state.view === "customers")) switchView("dashboard");
 }
 
 async function startPanel() {
@@ -271,6 +276,7 @@ async function init() {
     if (!session.authenticated) throw new Error("unauthorized");
     state.role = session.role || "admin";
     state.user = session.user || "admin";
+    state.portalPath = session.portalPath || "";
     await startPanel();
   } catch {
     showLogin();
@@ -290,6 +296,7 @@ $("#loginForm").addEventListener("submit", async (event) => {
     const session = await api("/api/auth/session");
     state.role = session.role || "admin";
     state.user = session.user || "admin";
+    state.portalPath = session.portalPath || "";
     $("#loginPassword").value = "";
     await startPanel();
   } catch (error) {
@@ -351,6 +358,8 @@ async function switchView(view) {
       await loadBots();
     } else if (view === "site") {
       await loadSitePage();
+    } else if (view === "customers") {
+      await loadCustomers();
     }
   } catch (error) {
     toast(error.message, "error");
@@ -1997,6 +2006,140 @@ $("#userForm")?.addEventListener("submit", async (event) => {
 });
 
 /* ------------------------------------------------------------------ */
+/* customers                                                           */
+/* ------------------------------------------------------------------ */
+
+const CUSTOMER_STATUS_LABELS = { active: "فعال", suspended: "غیرفعال", expired: "منقضی" };
+
+function customerDateInput(value) {
+  if (!Number(value)) return "";
+  return new Date(Number(value)).toISOString().slice(0, 10);
+}
+
+function resetCustomerForm() {
+  $("#customerId").value = "";
+  ["#customerUsername", "#customerName", "#customerEmail", "#customerPhone", "#customerCompany", "#customerPassword", "#customerNote"].forEach((selector) => {
+    const field = $(selector);
+    if (field) field.value = "";
+  });
+  $("#customerUsername").disabled = false;
+  $("#customerPlan").value = "starter";
+  $("#customerStatus").value = "active";
+  $("#customerPrice").value = "0";
+  $("#customerLimit").value = "1";
+  $("#customerExpires").value = "";
+  $("#customerFormMode").textContent = "جدید";
+  $("#customerSaveHint").textContent = "رمزنگاری‌شده در D1";
+}
+
+function editCustomer(id) {
+  const customer = state.customers.find((item) => Number(item.id) === Number(id));
+  if (!customer) return;
+  $("#customerId").value = customer.id;
+  $("#customerUsername").value = customer.username;
+  $("#customerName").value = customer.name || "";
+  $("#customerEmail").value = customer.email || "";
+  $("#customerPhone").value = customer.phone || "";
+  $("#customerCompany").value = customer.company || "";
+  $("#customerPlan").value = customer.plan || "starter";
+  $("#customerStatus").value = customer.status === "expired" ? "active" : customer.status || "active";
+  $("#customerPrice").value = customer.price || 0;
+  $("#customerLimit").value = customer.botLimit || 1;
+  $("#customerExpires").value = customerDateInput(customer.expiresAt);
+  $("#customerPassword").value = "";
+  $("#customerNote").value = customer.note || "";
+  $("#customerFormMode").textContent = `ویرایش #${customer.id}`;
+  $("#customerSaveHint").textContent = "برای حفظ رمز فعلی، رمز را خالی بگذارید";
+  $("#customerUsername").focus();
+}
+
+function renderCustomers() {
+  const data = state.customers;
+  const total = data.length;
+  const active = data.filter((item) => item.status === "active").length;
+  const expiring = data.filter((item) => {
+    const expires = Number(item.expiresAt || 0);
+    return item.status === "active" && expires > 0 && expires <= Date.now() + 7 * 86400_000;
+  }).length;
+  const mrr = data.filter((item) => item.status === "active").reduce((sum, item) => sum + Number(item.price || 0), 0);
+  $("#customersBadge").textContent = `${formatNumber(total)} مشتری`;
+  $("#customersBadge").className = `badge ${total ? "ok" : "warn"}`;
+  $("#customerStats").innerHTML = [
+    ["کل", total],
+    ["فعال", active],
+    ["تمدید نزدیک", expiring],
+    ["درآمد ماهانه", `${formatNumber(mrr)} ت`],
+  ]
+    .map(([label, value]) => `<article class="stat-card"><div><span class="stat-label">${label}</span><strong>${typeof value === "number" ? formatNumber(value) : value}</strong></div></article>`)
+    .join("");
+  $("#customersEmpty").classList.toggle("hidden", total > 0);
+  $("#customersBody").innerHTML = data
+    .map((customer) => `<tr>
+      <td><div class="cell-title">${esc(customer.name || customer.username)}</div><div class="cell-sub" dir="ltr">@${esc(customer.username)}${customer.company ? ` · ${esc(customer.company)}` : ""}</div></td>
+      <td><span class="badge ${customer.status === "active" ? "ok" : "warn"}">${esc(customer.planTitle)}</span><div class="cell-sub">${esc(CUSTOMER_STATUS_LABELS[customer.status] || customer.status)} · ${formatNumber(customer.price)} ت</div></td>
+      <td>${formatNumber(customer.botCount)} / ${formatNumber(customer.botLimit)}<div class="cell-sub">${formatNumber(customer.contactCount)} مخاطب</div></td>
+      <td>${customer.expiresAt ? formatDate(customer.expiresAt) : "بدون انقضا"}<div class="cell-sub">${customer.lastLogin ? relativeTime(customer.lastLogin) : "بدون ورود"}</div></td>
+      <td><div class="row-actions"><button class="icon-btn" type="button" data-action="edit-customer" data-id="${customer.id}" title="ویرایش" aria-label="ویرایش مشتری">✎</button><button class="icon-btn" type="button" data-action="delete-customer" data-id="${customer.id}" title="حذف" aria-label="حذف مشتری">✕</button></div></td>
+    </tr>`)
+    .join("");
+}
+
+async function loadCustomers() {
+  const data = await api("/api/admin/customers");
+  state.customers = data.customers || [];
+  renderCustomers();
+  const link = $("#customerPortalLink");
+  if (link) {
+    const path = state.portalPath || "";
+    link.textContent = path || "مسیر پنل تنظیم نشده";
+    link.href = path || "#";
+  }
+}
+
+$("#customerForm")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const submit = $("#customerForm button[type='submit']");
+  submit.disabled = true;
+  try {
+    const data = await api("/api/admin/customers", {
+      method: "POST",
+      body: {
+        id: Number($("#customerId").value) || 0,
+        username: $("#customerUsername").value.trim(),
+        name: $("#customerName").value.trim(),
+        email: $("#customerEmail").value.trim(),
+        phone: $("#customerPhone").value.trim(),
+        company: $("#customerCompany").value.trim(),
+        plan: $("#customerPlan").value,
+        status: $("#customerStatus").value,
+        price: Number($("#customerPrice").value) || 0,
+        bot_limit: Number($("#customerLimit").value) || 1,
+        expires_at: $("#customerExpires").value,
+        password: $("#customerPassword").value,
+        note: $("#customerNote").value.trim(),
+      },
+    });
+    resetCustomerForm();
+    await loadCustomers();
+    toast(data.created ? "مشتری ساخته شد." : "مشتری به‌روزرسانی شد.");
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    submit.disabled = false;
+  }
+});
+
+$("#customerCancel")?.addEventListener("click", resetCustomerForm);
+$("#customerPlan")?.addEventListener("change", () => {
+  const plans = { starter: [0, 1], pro: [490000, 1], business: [990000, 3], agency: [1990000, 10] };
+  const [price, limit] = plans[$("#customerPlan").value] || plans.starter;
+  if (!$("#customerId").value) {
+    $("#customerPrice").value = price;
+    $("#customerLimit").value = limit;
+  }
+});
+
+/* ------------------------------------------------------------------ */
 /* delegated actions + polling                                         */
 /* ------------------------------------------------------------------ */
 
@@ -2037,6 +2180,16 @@ document.addEventListener("click", async (event) => {
       await api(`/api/admin/users/${encodeURIComponent(username)}`, { method: "DELETE" });
       await loadUsers();
       toast("کاربر حذف شد.");
+    } else if (action === "edit-customer") {
+      editCustomer(Number(target.dataset.id));
+    } else if (action === "delete-customer") {
+      const id = Number(target.dataset.id);
+      const customer = state.customers.find((item) => Number(item.id) === id);
+      if (!customer) return;
+      if (!window.confirm(`حساب «${customer.name || customer.username}» و همهٔ ربات‌هایش حذف شود؟ این کار برگشت‌پذیر نیست.`)) return;
+      await api(`/api/admin/customers/${id}`, { method: "DELETE" });
+      await loadCustomers();
+      toast("مشتری حذف شد.");
     }
     else if (action === "remove-command") target.closest(".command-row")?.remove();
     else if (action === "renew-webhook") $("#connectBtn").click();

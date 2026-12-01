@@ -1,12 +1,14 @@
 import { defineConfig } from "vite";
 
-// Two entries: the public landing page and the secret admin panel shell.
+// Three entries: the public landing page, the secret owner panel and the
+// customer portal. Both panels share one Worker and one D1 database.
 export default defineConfig({
   build: {
     rollupOptions: {
       input: {
         main: "index.html",
         admin: "admin.html",
+        customer: "customer.html",
       },
     },
   },

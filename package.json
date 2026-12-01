@@ -13,7 +13,7 @@
     "build": "vite build",
     "preview": "node --experimental-sqlite scripts/preview-server.mjs",
     "workers": "wrangler dev --port 45000 --ip 127.0.0.1 --inspector-port 45002",
-    "test": "node --experimental-sqlite scripts/smoke-test.mjs && node --experimental-sqlite scripts/business-test.mjs && node --experimental-sqlite scripts/tenant-test.mjs"
+    "test": "node --experimental-sqlite scripts/smoke-test.mjs && node --experimental-sqlite scripts/business-test.mjs && node --experimental-sqlite scripts/tenant-test.mjs && node --experimental-sqlite scripts/token-regression-test.mjs && node --experimental-sqlite scripts/portal-test.mjs"
   },
   "devDependencies": {
     "vite": "^8.3.0",
