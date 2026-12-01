@@ -541,7 +541,9 @@ async function hashPassword(password, salt = randomHex(16)) {
     ["deriveBits"]
   );
   const bits = await crypto.subtle.deriveBits(
-    { name: "PBKDF2", salt: encoder.encode(`monchi|${salt}`), iterations: 120000, hash: "SHA-256" },
+    // Cloudflare Workers rejects PBKDF2 above 100,000 iterations at runtime
+    // (local workerd does not), so keep this at the production ceiling.
+    { name: "PBKDF2", salt: encoder.encode(`monchi|${salt}`), iterations: 100000, hash: "SHA-256" },
     key,
     256
   );
