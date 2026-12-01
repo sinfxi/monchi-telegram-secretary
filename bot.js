@@ -1884,7 +1884,7 @@ async function adminOverview(env) {
     env.DB.prepare("SELECT id, name, hits FROM rules ORDER BY hits DESC, id ASC LIMIT 5"),
     env.DB.prepare(
       `SELECT m.id, m.text, m.direction, m.created_at, m.chat_id, c.first_name, c.username
-       FROM messages m LEFT JOIN contacts c ON c.chat_id = m.chat_id
+       FROM messages m LEFT JOIN contacts c ON c.chat_id = m.chat_id AND c.bot_id = m.bot_id
        ORDER BY m.id DESC LIMIT 8`
     ),
     env.DB.prepare(
@@ -2835,7 +2835,7 @@ async function portalOverview(env, session) {
       .bind(customer.id, now - 86400_000),
     env.DB.prepare(
       `SELECT m.id, m.text, m.direction, m.created_at, m.chat_id, c.first_name, c.username
-       FROM messages m LEFT JOIN contacts c ON c.chat_id = m.chat_id
+       FROM messages m LEFT JOIN contacts c ON c.chat_id = m.chat_id AND c.bot_id = m.bot_id
        WHERE m.bot_id IN ${scope} ORDER BY m.id DESC LIMIT 8`
     ).bind(customer.id),
   ]);
