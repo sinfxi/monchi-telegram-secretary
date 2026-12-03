@@ -90,6 +90,22 @@ def test_handle_job_sends_and_reports_ok():
     assert api.reports == [(4, True, "sent")]
 
 
+def test_handle_job_scheduled_payload_sends():
+    client = FakeClient()
+    api = FakeApi()
+    asyncio.run(
+        make_engine(api=api, client=client).handle_job(
+            {
+                "id": 8,
+                "kind": "send_message",
+                "payload": {"chat_id": "@owner", "text": "یادآوری", "run_at": 1_800_000_000_000},
+            }
+        )
+    )
+    assert client.sent == [("@owner", "یادآوری")]
+    assert api.reports == [(8, True, "sent")]
+
+
 def test_handle_job_failure_is_reported():
     api = FakeApi()
     asyncio.run(make_engine(api=api).handle_job({"id": 5, "kind": "unknown"}))

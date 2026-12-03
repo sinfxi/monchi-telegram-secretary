@@ -24,6 +24,9 @@ const MATCH_TYPES = new Set(["keyword", "regex", "any"]);
 const CHAT_SCOPES = new Set(["all", "private", "group", "channel", "bot"]);
 const MAX_PATTERN = 200;
 const MAX_MESSAGE_TEXT = 4096;
+// A scheduled send must be at least a minute ahead (clock skew) and at most a year away.
+const MIN_SCHEDULE_DELAY_MS = 60_000;
+const MAX_SCHEDULE_AHEAD_MS = 365 * 24 * 60 * 60 * 1000;
 
 class SelfBotError extends Error {
   constructor(status, message) {
@@ -69,6 +72,23 @@ function normalizeMessageText(value) {
     throw new SelfBotError(400, "متن پیام بیش از ۴۰۹۶ کاراکتر است.");
   }
   return text;
+}
+
+/* 0 means "send as soon as an engine asks"; anything else is a due timestamp. */
+function normalizeRunAt(value, now = Date.now()) {
+  const raw = String(value ?? "").trim();
+  if (!raw) return 0;
+  const parsed = /^\d{10,16}$/.test(raw) ? Number(raw) : Date.parse(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    throw new SelfBotError(400, "زمان ارسال معتبر نیست.");
+  }
+  if (parsed < now + MIN_SCHEDULE_DELAY_MS) {
+    throw new SelfBotError(400, "زمان ارسال باید حداقل یک دقیقه بعد از الان باشد.");
+  }
+  if (parsed > now + MAX_SCHEDULE_AHEAD_MS) {
+    throw new SelfBotError(400, "زمان ارسال حداکثر تا یک سال آینده است.");
+  }
+  return Math.round(parsed);
 }
 
 async function readJson(request) {
@@ -146,6 +166,7 @@ export async function ensureSelfBotSchema(env) {
         status TEXT NOT NULL DEFAULT 'pending',
         result TEXT NOT NULL DEFAULT '',
         attempts INTEGER NOT NULL DEFAULT 0,
+        run_at INTEGER NOT NULL DEFAULT 0,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       )`
@@ -165,6 +186,13 @@ export async function ensureSelfBotSchema(env) {
   if (!(columns.results || []).some((column) => column.name === "forward_to")) {
     await env.DB.prepare(
       "ALTER TABLE selfbot_rules ADD COLUMN forward_to TEXT NOT NULL DEFAULT ''"
+    ).run();
+  }
+  // Databases created before scheduled sends existed get run_at added.
+  const jobColumns = await env.DB.prepare("PRAGMA table_info(selfbot_jobs)").all();
+  if (!(jobColumns.results || []).some((column) => column.name === "run_at")) {
+    await env.DB.prepare(
+      "ALTER TABLE selfbot_jobs ADD COLUMN run_at INTEGER NOT NULL DEFAULT 0"
     ).run();
   }
 }
@@ -277,17 +305,22 @@ async function handleEngine(request, env, url, method) {
           WHERE status = 'running' AND updated_at < ? AND attempts < ?`
       ).bind(now, staleBefore, MAX_JOB_ATTEMPTS),
     ]);
+    // Scheduled jobs stay invisible to the engine until they are due.
     const row = await env.DB.prepare(
-      "SELECT id, kind, payload FROM selfbot_jobs WHERE status = 'pending' ORDER BY id LIMIT 1"
-    ).first();
+      `SELECT id, kind, payload FROM selfbot_jobs
+        WHERE status = 'pending' AND run_at <= ?
+        ORDER BY run_at, id LIMIT 1`
+    )
+      .bind(now)
+      .first();
     if (!row) return reply({ ok: true, job: null });
-    // Claim atomically: only a still-pending row may move to running.
+    // Claim atomically: only a still-due, still-pending row may move to running.
     const claimed = await env.DB.prepare(
       `UPDATE selfbot_jobs
           SET status = 'running', attempts = attempts + 1, updated_at = ?
-        WHERE id = ? AND status = 'pending'`
+        WHERE id = ? AND status = 'pending' AND run_at <= ?`
     )
-      .bind(now, row.id)
+      .bind(now, row.id, now)
       .run();
     if (!Number(claimed?.meta?.changes || 0)) {
       return reply({ ok: true, job: null, retry: true });
@@ -357,6 +390,12 @@ async function handleOwner(request, env, url, method) {
     for (const row of rows.results || []) state[row.key] = row.value;
 
     const count = async (sql) => Number((await env.DB.prepare(sql).first())?.c || 0);
+    const scheduled = await env.DB.prepare(
+      `SELECT COUNT(*) AS c, MIN(run_at) AS next FROM selfbot_jobs
+        WHERE status = 'pending' AND run_at > ?`
+    )
+      .bind(now)
+      .first();
     const lastSeen = Number(state.engine_last_seen || 0);
     const logs = await env.DB.prepare(
       "SELECT id, level, event, detail, created_at FROM selfbot_logs ORDER BY id DESC LIMIT 20"
@@ -381,7 +420,9 @@ async function handleOwner(request, env, url, method) {
         jobsPending: await count("SELECT COUNT(*) AS c FROM selfbot_jobs WHERE status = 'pending'"),
         jobsRunning: await count("SELECT COUNT(*) AS c FROM selfbot_jobs WHERE status = 'running'"),
         jobsFailed: await count("SELECT COUNT(*) AS c FROM selfbot_jobs WHERE status = 'failed'"),
+        jobsScheduled: Number(scheduled?.c || 0),
       },
+      nextScheduledAt: Number(scheduled?.next || 0),
       logs: (logs.results || []).map((row) => ({
         id: Number(row.id),
         level: row.level,
@@ -502,13 +543,26 @@ async function handleOwner(request, env, url, method) {
     const body = await readJson(request);
     const chat = normalizeChatId(body?.chat_id);
     const text = normalizeMessageText(body?.text);
+    const runAt = normalizeRunAt(body?.scheduled_at, now);
     const created = await env.DB.prepare(
-      "INSERT INTO selfbot_jobs(kind, payload, status, created_at, updated_at) VALUES ('send_message', ?, 'pending', ?, ?)"
+      "INSERT INTO selfbot_jobs(kind, payload, status, run_at, created_at, updated_at) VALUES ('send_message', ?, 'pending', ?, ?, ?)"
     )
-      .bind(JSON.stringify({ chat_id: chat, text }), now, now)
+      .bind(JSON.stringify({ chat_id: chat, text, run_at: runAt }), runAt, now, now)
       .run();
-    await selfBotLog(env, "info", "job.queued", `پیام دستی برای ${chat} در صف گذاشته شد.`);
-    return reply({ ok: true, id: Number(created?.meta?.last_row_id || 0) });
+    await selfBotLog(
+      env,
+      "info",
+      "job.queued",
+      runAt
+        ? `پیام زمان‌بندی‌شده برای ${chat} در صف گذاشته شد.`
+        : `پیام دستی برای ${chat} در صف گذاشته شد.`
+    );
+    return reply({
+      ok: true,
+      id: Number(created?.meta?.last_row_id || 0),
+      scheduled: Boolean(runAt),
+      run_at: runAt,
+    });
   }
 
   if (path === "/api/selfbot/logs" && method === "GET") {

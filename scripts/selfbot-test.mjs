@@ -278,7 +278,67 @@ const run = (async () => {
   result = await call("/api/selfbot/overview");
   check("کار رهاشده در شمار ناموفق‌ها می‌آید", (result.data?.counts?.jobsFailed || 0) >= 1);
 
-  // 11. panel routes stay closed on the public paths
+  // 11. scheduled sends wait in the same queue until their time
+  result = await call("/api/selfbot/send", {
+    method: "POST",
+    body: { chat_id: "777", text: "پیام زمان‌بندی‌شده", scheduled_at: Date.now() - 60_000 },
+  });
+  check("زمان گذشته رد می‌شود", result.status === 400, `status=${result.status}`);
+
+  result = await call("/api/selfbot/send", {
+    method: "POST",
+    body: {
+      chat_id: "777",
+      text: "پیام زمان‌بندی‌شده",
+      scheduled_at: Date.now() + 400 * 24 * 60 * 60 * 1000,
+    },
+  });
+  check("زمان بیش از یک سال آینده رد می‌شود", result.status === 400, `status=${result.status}`);
+
+  const dueAt = Date.now() + 10 * 60_000;
+  result = await call("/api/selfbot/send", {
+    method: "POST",
+    body: {
+      chat_id: "777",
+      text: "پیام زمان‌بندی‌شده",
+      scheduled_at: new Date(dueAt).toISOString(),
+    },
+  });
+  check(
+    "ارسال زمان‌بندی‌شده در صف می‌نشیند",
+    result.status === 200 && result.data?.scheduled === true,
+    `status=${result.status}`
+  );
+  check(
+    "زمان ذخیره‌شده با زمان درخواست یکی است",
+    Math.abs((result.data?.run_at || 0) - dueAt) < 2_000,
+    `run_at=${result.data?.run_at}`
+  );
+  const scheduledJobId = result.data?.id || 0;
+
+  result = await call("/api/selfbot/overview");
+  check("کار زمان‌بندی‌شده در نمای کلی شمرده می‌شود", result.data?.counts?.jobsScheduled === 1);
+  check("نزدیک‌ترین زمان ارسال در نمای کلی می‌آید", (result.data?.nextScheduledAt || 0) > Date.now());
+
+  result = await call("/api/selfbot/engine/jobs/next", { method: "POST", token: vars.ENGINE_TOKEN });
+  check("موتور کار زمان‌بندی‌شدهٔ نرسیده را برنمی‌دارد", result.data?.job === null, JSON.stringify(result.data));
+
+  await env.DB.prepare("UPDATE selfbot_jobs SET run_at = ? WHERE id = ?")
+    .bind(Date.now() - 1_000, scheduledJobId)
+    .run();
+  result = await call("/api/selfbot/engine/jobs/next", { method: "POST", token: vars.ENGINE_TOKEN });
+  check("موتور کار رسیده را برمی‌دارد", result.data?.job?.id === scheduledJobId, JSON.stringify(result.data));
+  check(
+    "محتوای کار زمان‌بندی‌شده درست منتقل می‌شود",
+    result.data?.job?.payload?.chat_id === "777" && result.data?.job?.payload?.text === "پیام زمان‌بندی‌شده"
+  );
+  await call(`/api/selfbot/engine/jobs/${scheduledJobId}/result`, {
+    method: "POST",
+    token: vars.ENGINE_TOKEN,
+    body: { ok: true, detail: "sent" },
+  });
+
+  // 12. panel routes stay closed on the public paths
   const panel = await worker.fetch(new Request(`${base}/p/${vars.PANEL_SECRET}/selfbot`), env);
   check("مسیر پنل سلف‌بات صفحه را می‌دهد یا ۵۰۳ ساخت است", [200, 503].includes(panel.status), `status=${panel.status}`);
   const guard = await worker.fetch(new Request(`${base}/selfbot.html`), env);

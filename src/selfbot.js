@@ -58,6 +58,12 @@ function when(timestamp) {
   return new Date(timestamp).toLocaleString("fa-IR");
 }
 
+/* datetime-local wants local wall-clock time without a timezone suffix. */
+function toLocalInput(timestamp) {
+  const date = new Date(timestamp);
+  return new Date(timestamp - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+}
+
 /* ------------------------------------------------------------------ */
 /* login                                                               */
 /* ------------------------------------------------------------------ */
@@ -124,6 +130,9 @@ async function loadOverview() {
   $("#sbJobCount").textContent = `${faNum.format(counts.jobsPending || 0)} در صف · ${faNum.format(
     counts.jobsFailed || 0
   )} ناموفق`;
+  $("#sbScheduled").textContent = counts.jobsScheduled
+    ? `${faNum.format(counts.jobsScheduled)} کار · بعدی ${when(data.nextScheduledAt)}`
+    : "—";
   renderLogs(data.logs || []);
 }
 
@@ -339,16 +348,30 @@ $("#sbTemplateList").addEventListener("click", async (event) => {
 
 $("#sbSendForm").addEventListener("submit", async (event) => {
   event.preventDefault();
+  const atInput = $("#sbSendAt");
+  const at = atInput.value ? new Date(atInput.value).getTime() : 0;
+  if (atInput.value) {
+    if (!Number.isFinite(at) || at <= Date.now()) {
+      toast("زمان ارسال باید در آینده باشد.");
+      return;
+    }
+    if (at < Date.now() + 45_000) {
+      toast("زمان ارسال باید حداقل یک دقیقه بعد از الان باشد.");
+      return;
+    }
+  }
   try {
     await api("/api/selfbot/send", {
       method: "POST",
       body: {
         chat_id: $("#sbSendChat").value.trim(),
         text: $("#sbSendText").value.trim(),
+        ...(at ? { scheduled_at: at } : {}),
       },
     });
-    toast("پیام در صف ارسال گذاشته شد.");
+    toast(at ? `پیام برای ${when(at)} زمان‌بندی شد.` : "پیام در صف ارسال گذاشته شد.");
     $("#sbSendText").value = "";
+    atInput.value = "";
     await loadOverview();
   } catch (error) {
     toast(error.message);
@@ -363,6 +386,7 @@ const backMatch = location.pathname.match(/^(.*)\/selfbot\/?$/);
 $("#sbBack").href = backMatch && backMatch[1] ? backMatch[1] : "/";
 
 async function load() {
+  $("#sbSendAt").min = toLocalInput(Date.now() + 60_000);
   await Promise.all([loadOverview(), loadRules(), loadTemplates()]);
   state.loaded = true;
 }

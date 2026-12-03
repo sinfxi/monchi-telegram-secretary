@@ -65,6 +65,7 @@
             <div><dt>نسخهٔ موتور</dt><dd id="sbVersion">—</dd></div>
             <div><dt>قواعد فعال</dt><dd id="sbRuleCount">—</dd></div>
             <div><dt>کارهای در صف</dt><dd id="sbJobCount">—</dd></div>
+            <div><dt>زمان‌بندی‌شده</dt><dd id="sbScheduled">—</dd></div>
           </dl>
         </section>
 
@@ -78,6 +79,12 @@
               <span>شناسهٔ گفتگو</span>
               <input id="sbSendChat" dir="ltr" placeholder="123456789 یا @username" required />
             </label>
+            <label class="sb-field">
+              <span>زمان ارسال (اختیاری)</span>
+              <input id="sbSendAt" type="datetime-local" dir="ltr" />
+            </label>
+            <p class="sb-muted">خالی بگذارید تا فوری ارسال شود؛ اگر زمان بدهید، همان صف کار آن را در ساعت مقرر به موتور می‌دهد. زمان به وقت محلی همین دستگاه است و حداقل یک دقیقه بعد از الان.
+            </p>
             <label class="sb-field">
               <span>متن پیام</span>
               <textarea id="sbSendText" rows="3" maxlength="4096" placeholder="سلام! در خدمتم…" required></textarea>
