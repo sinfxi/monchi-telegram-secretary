@@ -208,7 +208,7 @@ async function loadRules() {
             ${escapeHtml(SCOPE_LABELS[rule.chat_scope] || rule.chat_scope)} ·
             ${escapeHtml(ACTION_LABELS[rule.action] || rule.action)}${
               rule.action === "forward" && rule.forward_to
-                ? ` → ${escapeHtml(rule.forward_to)}`
+                ? ` → <bdi dir="ltr">${escapeHtml(rule.forward_to)}</bdi>`
                 : ""
             } ·
             ${faNum.format(rule.max_per_hour)} در ساعت
