@@ -2,7 +2,8 @@
   "entrypoint": "bot.js",
   "compatibilityDate": "2026-11-11",
   "modules": [
-    { "name": "bot.js", "type": "esm", "path": "./bot.js" }
+    { "name": "bot.js", "type": "esm", "path": "./bot.js" },
+    { "name": "selfbot.js", "type": "esm", "path": "./selfbot.js" }
   ],
   "assetsDirectory": "./dist",
   "spa": false
