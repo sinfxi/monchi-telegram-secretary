@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="robots" content="noindex, nofollow, noarchive" />
+    <meta name="theme-color" content="#eef3ec" />
+    <meta name="referrer" content="no-referrer" />
+    <title>سلف‌بات · منشی</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23eef3ec'/%3E%3Ccircle cx='32' cy='32' r='14' fill='none' stroke='%233f6b52' stroke-width='5'/%3E%3Ccircle cx='32' cy='32' r='4' fill='%233f6b52'/%3E%3C/svg%3E"
+    />
+    <link rel="preload" href="/fonts/Vazirmatn-Regular.woff2" as="font" type="font/woff2" crossorigin />
+  </head>
+  <body class="sb">
+    <div class="sb-boot" id="sbBoot"><span class="sb-ring"></span> در حال بررسی نشست…</div>
+
+    <div class="sb-login hidden" id="sbLogin">
+      <form class="sb-login-card" id="sbLoginForm" autocomplete="off">
+        <div class="sb-brand">
+          <span class="sb-mark" dir="ltr">fxi</span>
+          <span><strong>سلف‌بات</strong><small>پنل مالک</small></span>
+        </div>
+        <h1>ورود مالک</h1>
+        <p class="sb-muted">این پنل فقط برای صاحب ربات است و با رمز پنل مادر باز می‌شود.</p>
+        <label class="sb-field">
+          <span>نام کاربری</span>
+          <input id="sbUsername" type="text" dir="ltr" autocomplete="username" placeholder="admin" />
+        </label>
+        <label class="sb-field">
+          <span>رمز عبور</span>
+          <input id="sbPassword" type="password" autocomplete="current-password" required />
+        </label>
+        <p class="sb-error" id="sbLoginError" role="alert"></p>
+        <button class="sb-btn sb-btn-primary" id="sbLoginBtn" type="submit">ورود امن</button>
+      </form>
+    </div>
+
+    <div class="sb-panel hidden" id="sbPanel">
+      <header class="sb-head">
+        <div class="sb-brand">
+          <span class="sb-mark" dir="ltr">fxi</span>
+          <span><strong>سلف‌بات</strong><small>داشبورد مالک</small></span>
+        </div>
+        <div class="sb-head-actions">
+          <a class="sb-btn sb-btn-ghost" id="sbBack" href="#">بازگشت به پنل</a>
+          <button class="sb-btn sb-btn-ghost" id="sbRefresh" type="button">به‌روزرسانی</button>
+        </div>
+      </header>
+
+      <main class="sb-main">
+        <section class="sb-card">
+          <div class="sb-card-head">
+            <h2>وضعیت موتور</h2>
+            <span class="sb-pill" id="sbStatusPill">در حال بررسی…</span>
+          </div>
+          <p class="sb-muted" id="sbStatusLine">در حال دریافت وضعیت…</p>
+          <p class="sb-warn hidden" id="sbTokenWarn">
+            <code>ENGINE_TOKEN</code> تنظیم نشده است؛ تا وقتی این راز روی Worker گذاشته نشود موتور نمی‌تواند وصل شود.
+          </p>
+          <dl class="sb-facts">
+            <div><dt>حساب</dt><dd id="sbAccount">—</dd></div>
+            <div><dt>آخرین اتصال</dt><dd id="sbLastSeen">—</dd></div>
+            <div><dt>نسخهٔ موتور</dt><dd id="sbVersion">—</dd></div>
+            <div><dt>قواعد فعال</dt><dd id="sbRuleCount">—</dd></div>
+            <div><dt>کارهای در صف</dt><dd id="sbJobCount">—</dd></div>
+          </dl>
+        </section>
+
+        <section class="sb-card">
+          <div class="sb-card-head"><h2>ارسال دستی</h2></div>
+          <p class="sb-muted">
+            پیام با هویت حساب خودتان و توسط موتور ارسال می‌شود. برای گفتگوهای دوستانه از متن ساده استفاده کنید.
+          </p>
+          <form class="sb-form" id="sbSendForm">
+            <label class="sb-field">
+              <span>شناسهٔ گفتگو</span>
+              <input id="sbSendChat" dir="ltr" placeholder="123456789 یا @username" required />
+            </label>
+            <label class="sb-field">
+              <span>متن پیام</span>
+              <textarea id="sbSendText" rows="3" maxlength="4096" placeholder="سلام! در خدمتم…" required></textarea>
+            </label>
+            <button class="sb-btn sb-btn-primary" type="submit">در صف ارسال بگذار</button>
+          </form>
+        </section>
+
+        <section class="sb-card">
+          <div class="sb-card-head"><h2>قواعد خودکار</h2></div>
+          <form class="sb-form sb-form-grid" id="sbRuleForm">
+            <label class="sb-field"><span>نام قاعده</span><input id="sbRuleName" maxlength="60" placeholder="پاسخ سلام" required /></label>
+            <label class="sb-field">
+              <span>نوع تطبیق</span>
+              <select id="sbRuleType">
+                <option value="keyword">کلیدواژه</option>
+                <option value="regex">عبارت منظم</option>
+                <option value="any">هر پیام</option>
+              </select>
+            </label>
+            <label class="sb-field"><span>الگو</span><input id="sbRulePattern" maxlength="200" placeholder="سلام" /></label>
+            <label class="sb-field">
+              <span>محدودهٔ گفتگو</span>
+              <select id="sbRuleScope">
+                <option value="all">همه</option>
+                <option value="private">خصوصی</option>
+                <option value="group">گروه</option>
+                <option value="channel">کانال</option>
+                <option value="bot">ربات</option>
+              </select>
+            </label>
+            <label class="sb-field">
+              <span>کار</span>
+              <select id="sbRuleAction">
+                <option value="reply">پاسخ دوستانه</option>
+                <option value="forward">بازفرست</option>
+                <option value="notify">فقط اعلان در پنل</option>
+                <option value="mark_read">علامت خوانده‌شدن</option>
+                <option value="delete">حذف پیام</option>
+              </select>
+            </label>
+            <label class="sb-field"><span>متن پاسخ</span><textarea id="sbRuleResponse" rows="3" maxlength="1000" placeholder="سلام! چطور می‌تونم کمک کنم؟"></textarea></label>
+            <label class="sb-field"><span>فاصلهٔ حداقل (ثانیه)</span><input id="sbRuleCooldown" type="number" min="0" max="86400" value="30" /></label>
+            <label class="sb-field"><span>سقف در ساعت</span><input id="sbRuleMax" type="number" min="1" max="600" value="20" /></label>
+            <label class="sb-field sb-check"><input id="sbRuleEnabled" type="checkbox" checked /><span>فعال</span></label>
+            <button class="sb-btn sb-btn-primary" type="submit">ذخیرهٔ قاعده</button>
+          </form>
+          <ul class="sb-list" id="sbRuleList"></ul>
+        </section>
+
+        <section class="sb-card">
+          <div class="sb-card-head"><h2>قالب‌های پاسخ</h2></div>
+          <form class="sb-form" id="sbTemplateForm">
+            <label class="sb-field"><span>نام قالب</span><input id="sbTemplateName" maxlength="60" placeholder="خوش‌آمد" required /></label>
+            <label class="sb-field"><span>متن</span><textarea id="sbTemplateBody" rows="3" maxlength="4096" placeholder="سلام! خوش آمدید." required></textarea></label>
+            <button class="sb-btn sb-btn-primary" type="submit">ذخیرهٔ قالب</button>
+          </form>
+          <ul class="sb-list" id="sbTemplateList"></ul>
+        </section>
+
+        <section class="sb-card">
+          <div class="sb-card-head"><h2>رویدادها</h2></div>
+          <div class="sb-table-wrap">
+            <table class="sb-table">
+              <thead><tr><th>زمان</th><th>سطح</th><th>رویداد</th><th>جزئیات</th></tr></thead>
+              <tbody id="sbLogs"></tbody>
+            </table>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <div class="sb-toast hidden" id="sbToast" role="status"></div>
+
+    <script type="module" src="/src/selfbot.js"></script>
+  </body>
+</html>

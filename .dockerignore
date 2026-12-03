@@ -1,0 +1,20 @@
+# Never ship secrets or local state into an image layer.
+.dev.vars
+.env
+.env.*
+!.env.example
+.wrangler
+.freebuff
+.git
+.github
+node_modules
+dist
+*.zip
+*.log
+*.bak
+*.sqlite
+*.sqlite-*
+skeleton-*.png
+import requests.py
+import requests.zip
+bot_fixed.js

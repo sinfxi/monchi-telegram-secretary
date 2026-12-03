@@ -1,0 +1,161 @@
+/**
+ * Free-plan limits: a site signup gets a one-month free period, and a free
+ * account with no explicit expiry loses the bot one month after creation.
+ */
+import worker from "../bot.js";
+import { createEnv } from "./local-runtime.mjs";
+
+const vars = {
+  ADMIN_PASSWORD: "free-test-password",
+  PANEL_SECRET: "freetest123",
+  SESSION_SECRET: "free-test-session",
+  TELEGRAM_BOT_TOKEN: "123456:TEST_TOKEN",
+};
+const { env, db } = createEnv({ dbPath: ":memory:", vars });
+const base = "http://localhost";
+const calls = [];
+let cookie = "";
+let failures = 0;
+
+function check(name, condition, extra = "") {
+  if (condition) console.log(`  ok  ${name}`);
+  else {
+    failures += 1;
+    console.error(`  FAIL ${name}${extra ? ` — ${extra}` : ""}`);
+  }
+}
+
+const originalFetch = globalThis.fetch;
+globalThis.fetch = async (input, init = {}) => {
+  const url = String(input);
+  const method = url.split("/").pop();
+  let body = {};
+  try {
+    body = init.body ? JSON.parse(init.body) : {};
+  } catch {
+    body = {};
+  }
+  calls.push({ method, body });
+  let result = true;
+  if (method === "getMe") result = { id: 9, is_bot: true, username: "free_bot" };
+  if (method === "getWebhookInfo") {
+    result = { url: "https://example.test/api/tg/secret", pending_update_count: 0 };
+  }
+  if (method === "sendMessage") result = { message_id: calls.length };
+  return new Response(JSON.stringify({ ok: true, result }), {
+    status: 200,
+    headers: { "content-type": "application/json" },
+  });
+};
+const sends = () => calls.filter((item) => item.method === "sendMessage");
+const sentTo = (chatId, text) => sends().some((item) => item.body.chat_id === chatId && item.body.text === text);
+
+async function call(path, { method = "GET", body } = {}) {
+  const init = { method, headers: { cookie } };
+  if (path.startsWith("/api/tg/")) {
+    init.headers["x-telegram-bot-api-secret-token"] = path.split("/").pop();
+    delete init.headers.cookie;
+  }
+  if (body !== undefined) {
+    init.headers["content-type"] = "application/json";
+    init.body = JSON.stringify(body);
+  }
+  return worker.fetch(new Request(`${base}${path}`, init), env);
+}
+async function json(path, options) {
+  const response = await call(path, options);
+  let data = null;
+  try {
+    data = await response.json();
+  } catch {
+    data = null;
+  }
+  return { response, data };
+}
+
+console.log("منشی — free plan test\n");
+
+let result = await json("/api/auth/login", {
+  method: "POST",
+  body: { password: vars.ADMIN_PASSWORD },
+});
+cookie = String(result.response.headers.get("set-cookie") || "").split(";")[0];
+
+result = await json("/api/admin/billing");
+check("بخش رایگان پیش‌فرض ۳۰ روز است", Number(result.data?.trialDays) === 30, String(result.data?.trialDays));
+
+const now = Date.now();
+result = await json("/api/site/signup", {
+  method: "POST",
+  body: { name: "Free One", username: "freeone", password: "secret123", plan: "starter" },
+});
+check("ثبت‌نام رایگان ۱ ماه اعتبار می‌دهد", Number(result.data?.trialDays) === 30, String(result.data?.trialDays));
+const signupRow = await env.DB.prepare("SELECT expires_at FROM customers WHERE username = 'freeone'").first();
+check(
+  "تاریخ انقضای ثبت‌نام حدود ۳۰ روز بعد است",
+  Number(signupRow?.expires_at || 0) >= now + 29 * 86400_000,
+  String(signupRow?.expires_at)
+);
+
+result = await json("/api/admin/bot/connect", { method: "POST" });
+const webhookPath = String(result.data?.webhookUrl || "").replace(base, "");
+const post = (update) => call(webhookPath, { method: "POST", body: update });
+const message = (updateId, chatId, text) => ({
+  update_id: updateId,
+  message: {
+    message_id: updateId,
+    from: { id: chatId, is_bot: false, first_name: "User" },
+    chat: { id: chatId, type: "private", first_name: "User" },
+    date: Math.floor(Date.now() / 1000),
+    text,
+  },
+});
+
+await json("/api/admin/rules", {
+  method: "POST",
+  body: { name: "سلام", keywords: ["سلام"], match_type: "contains", reply: "FREE-OK", priority: 1 },
+});
+
+// A free account the panel created without a date: one month after creation the
+// bot has to stop even though expires_at is still 0.
+await env.DB.prepare(
+  "INSERT INTO customers(username, name, pass_hash, plan, status, price, bot_limit, expires_at, session_epoch, note, created_at, last_login, telegram_chat_id, notify_telegram) VALUES ('oldfree', 'Old Free', 'x', 'starter', 'active', 0, 1, 0, 0, '', ?, 0, '801', 1)"
+)
+  .bind(now - 31 * 86400_000)
+  .run();
+await env.DB.prepare(
+  "INSERT INTO customers(username, name, pass_hash, plan, status, price, bot_limit, expires_at, session_epoch, note, created_at, last_login, telegram_chat_id, notify_telegram) VALUES ('newfree', 'New Free', 'x', 'starter', 'active', 0, 1, 0, 0, '', ?, 0, '802', 1)"
+)
+  .bind(now)
+  .run();
+
+await post(message(1, 801, "سلام"));
+check(
+  "بعد از یک ماه رایگان ربات جواب نمی‌دهد",
+  !sentTo(801, "FREE-OK"),
+  JSON.stringify(sends().filter((item) => item.body.chat_id === 801).map((item) => item.body.text))
+);
+check(
+  "بعد از یک ماه رایگان پیام توقف فرستاده می‌شود",
+  sends().some((item) => item.body.chat_id === 801 && item.body.text.includes("اشتراک"))
+);
+
+await post(message(2, 802, "سلام"));
+check("در ماه اول رایگان ربات جواب می‌دهد", sentTo(802, "FREE-OK"));
+
+result = await json("/api/admin/subscriptions");
+const rows = result.data?.customers || [];
+const oldRow = rows.find((row) => row.username === "oldfree");
+const newRow = rows.find((row) => row.username === "newfree");
+check("پنل حساب رایگان قدیمی را قفل نشان می‌دهد", oldRow?.locked === true, JSON.stringify(oldRow));
+check("پنل حساب رایگان تازه را باز نشان می‌دهد", newRow?.locked === false, JSON.stringify(newRow));
+check(
+  "تاریخ پایان حساب رایگان قدیمی ثبت شده",
+  Number(oldRow?.expiresAt || 0) > 0,
+  String(oldRow?.expiresAt)
+);
+
+globalThis.fetch = originalFetch;
+db.close();
+console.log(`\n${failures ? `${failures} تست ناموفق` : "همه تست‌های بخش رایگان موفق"}`);
+process.exit(failures ? 1 : 0);

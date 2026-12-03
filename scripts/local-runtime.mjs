@@ -63,6 +63,13 @@ class LocalStatement {
 class LocalD1 {
   constructor(path) {
     this.db = new DatabaseSync(path);
+    // WAL lets a second replica read while the first writes, and busy_timeout
+    // turns a momentary write lock into a short wait instead of a 500.
+    if (path !== ":memory:") {
+      this.db.exec("PRAGMA journal_mode = WAL");
+      this.db.exec("PRAGMA synchronous = NORMAL");
+    }
+    this.db.exec("PRAGMA busy_timeout = 5000");
   }
 
   prepare(sql) {
@@ -112,6 +119,10 @@ export function createEnv({ dbPath = ":memory:", distDir = "dist", vars = {} } =
   return {
     db,
     env: {
+      // Container deployments pass every setting as an environment variable
+      // (PRIMARY_ORIGIN, TOKEN_KEY, ZARINPAL_MERCHANT_ID, ...), so the local
+      // runtime forwards the whole map instead of a fixed whitelist.
+      ...vars,
       DB: db,
       ASSETS: createAssets(distDir),
       ADMIN_PASSWORD: vars.ADMIN_PASSWORD || "",
@@ -122,15 +133,36 @@ export function createEnv({ dbPath = ":memory:", distDir = "dist", vars = {} } =
   };
 }
 
+const ENV_KEYS = [
+  "ADMIN_PASSWORD",
+  "ENGINE_TOKEN",
+  "PANEL_SECRET",
+  "SESSION_SECRET",
+  "TOKEN_KEY",
+  "TELEGRAM_BOT_TOKEN",
+  "PRIMARY_ORIGIN",
+  "ZARINPAL_MERCHANT_ID",
+  "DEMO_MODE",
+];
+
 export function loadVars(file = ".dev.vars") {
-  if (!existsSync(file)) return {};
   const vars = {};
-  for (const line of readFileSync(file, "utf8").split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith("#")) continue;
-    const index = trimmed.indexOf("=");
-    if (index === -1) continue;
-    vars[trimmed.slice(0, index).trim()] = trimmed.slice(index + 1).trim();
+  if (existsSync(file)) {
+    for (const line of readFileSync(file, "utf8").split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#")) continue;
+      const index = trimmed.indexOf("=");
+      if (index === -1) continue;
+      vars[trimmed.slice(0, index).trim()] = trimmed.slice(index + 1).trim();
+    }
+  }
+  // In a container there is no .dev.vars: the orchestrator injects the secrets
+  // and they must win over whatever file happens to be baked in.
+  for (const key of Object.keys(vars)) {
+    if (process.env[key] !== undefined) vars[key] = process.env[key];
+  }
+  for (const key of ENV_KEYS) {
+    if (vars[key] === undefined && process.env[key] !== undefined) vars[key] = process.env[key];
   }
   return vars;
 }

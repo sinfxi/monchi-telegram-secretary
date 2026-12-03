@@ -3,7 +3,16 @@ name: CI
 on:
   push:
     branches: [main]
+    tags-ignore: ["v*"]
   pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: read
 
 jobs:
   test:
@@ -24,3 +33,63 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm test
+
+  image:
+    name: container image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          load: true
+          tags: monchi:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      # A green build is not a working image: start it and probe readiness.
+      - name: Smoke the image
+        run: |
+          docker run -d --name monchi-ci -p 45001:45001 \
+            -e ADMIN_PASSWORD="ci-password-123456789" \
+            -e PANEL_SECRET="cipanel123456" \
+            -e SESSION_SECRET="ci-session-secret-value" \
+            monchi:ci
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:45001/readyz; then exit 0; fi
+            sleep 2
+          done
+          echo "readiness never answered"; docker logs monchi-ci; exit 1
+      - name: Panel answers
+        run: |
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:45001/api/public/config)" = "200"
+      - if: always()
+        run: docker rm -f monchi-ci
+
+  manifests:
+    name: manifests & config
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dockerfile lint
+        uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: Dockerfile
+          failure-threshold: warning
+      - name: Compose file is valid
+        run: |
+          cp .env.example .env
+          docker compose config --quiet
+      - name: Nginx config test
+        run: |
+          docker run --rm --add-host app:127.0.0.1 \
+            -v "$PWD/deploy/nginx/nginx.conf:/etc/nginx/nginx.conf:ro" \
+            nginx:1.27-alpine nginx -t
+      - name: Kubernetes manifests validate
+        run: |
+          curl -sSLo kubeconform.tgz \
+            https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz
+          tar xzf kubeconform.tgz kubeconform
+          ./kubeconform -strict -summary -kubernetes-version 1.30.0 deploy/k8s

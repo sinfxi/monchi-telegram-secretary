@@ -391,3 +391,10 @@ Business بسازد؛ این اتصال را صاحب حساب از تنظیما
 صاحب حساب آن را خاموش کند، ربات فقط می‌خواند و ثبت می‌کند. برای گروه‌ها یا حساب
 بدون دسترسی Business، این مسیر کار نمی‌کند و باید از قابلیت‌های دیگر تلگرام یا
 یک راهکار مجاز جداگانه استفاده شود.
+
+## استقرار خودمیزبان (Docker / Kubernetes / CI-CD / Load balancer)
+
+راهنمای کامل در [deploy/README.md](deploy/README.md) است: تصویر Docker چندمرحله‌ای،
+دو نسخه پشت nginx، مانیفست‌های Kubernetes با probe و NetworkPolicy، و پایپ‌لاین
+GitHub Actions برای build، انتشار تصویر، rollout و rollback. مسیر Cloudflare Worker
+همان‌طور که هست کار می‌کند و تغییری نمی‌خواهد.

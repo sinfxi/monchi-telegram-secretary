@@ -2712,3 +2712,454 @@ code {
 .usage-track span.danger {
   background: #b4453a;
 }
+
+/* ---------------- admin 3D enhancements ---------------- */
+.sidebar {
+  transform-style: preserve-3d;
+  transition: box-shadow 0.3s ease, transform 0.3s ease;
+}
+
+.sidebar:hover {
+  box-shadow: 0 20px 40px rgba(45, 71, 53, 0.15), inset 0 1px 0 #fff;
+}
+
+.nav-item {
+  transform-style: preserve-3d;
+  transition: transform 0.16s ease, background 0.16s ease, border-color 0.16s ease;
+}
+
+.nav-item:hover {
+  transform: translateZ(4px);
+}
+
+.nav-item.is-active {
+  transform: translateZ(4px) scale(1.02);
+}
+
+.topbar {
+  transform-style: preserve-3d;
+}
+
+.topbar:hover {
+  transform: translateZ(2px);
+}
+
+.chips {
+  transform-style: preserve-3d;
+}
+
+.chip {
+  transform-style: preserve-3d;
+}
+
+.chip:hover {
+  transform: translateZ(4px);
+}
+
+.workspace {
+  transform-style: preserve-3d;
+}
+
+.content {
+  transform-style: preserve-3d;
+}
+
+/* Panel lock 3D */
+.panel-lock {
+  transform-style: preserve-3d;
+}
+
+.panel-lock-head {
+  transform-style: preserve-3d;
+}
+
+.panel-lock-icon {
+  transform-style: preserve-3d;
+}
+
+/* Demo warning 3D */
+.demo-warning {
+  transform-style: preserve-3d;
+}
+
+.role-banner {
+  transform-style: preserve-3d;
+}
+
+/* Login 3D */
+.login-card {
+  transform-style: preserve-3d;
+}
+
+.login-card:hover {
+  transform: translateZ(8px);
+  box-shadow: 0 25px 50px rgba(45, 71, 53, 0.16), inset 0 1px 0 #fff;
+}
+
+/* Form field 3D focus */
+.field input:focus {
+  border-color: #8ea989;
+  box-shadow: 0 0 0 3px rgba(63, 107, 82, 0.14);
+  transition: box-shadow 0.15s ease;
+}
+
+/* CTA 3D */
+.cta {
+  transform-style: preserve-3d;
+}
+
+.cta h2 {
+  transform-style: preserve-3d;
+}
+
+/* Checklist 3D */
+.checklist {
+  transform-style: preserve-3d;
+}
+
+.checklist-grid label {
+  transform-style: preserve-3d;
+}
+
+.checklist-grid label:hover {
+  transform: translateZ(4px);
+}
+
+/* Stats 3D */
+.stat-grid {
+  transform-style: preserve-3d;
+}
+
+.stat-card {
+  transform-style: preserve-3d;
+}
+
+/* Chart 3D */
+.chart {
+  transform-style: preserve-3d;
+}
+
+/* Inbox 3D */
+.inbox {
+  transform-style: preserve-3d;
+}
+
+.feed-item {
+  transform-style: preserve-3d;
+}
+
+.feed-item:hover {
+  transform: translateZ(4px);
+}
+
+/* Status list 3D */
+.status-list {
+  transform-style: preserve-3d;
+}
+
+.status-row {
+  transform-style: preserve-3d;
+}
+
+/* Rules 3D */
+.grid-rules {
+  transform-style: preserve-3d;
+}
+
+.rulesBody {
+  transform-style: preserve-3d;
+}
+
+/* Customers 3D */
+.customerStats {
+  transform-style: preserve-3d;
+}
+
+.customerTable {
+  transform-style: preserve-3d;
+}
+
+/* Bot 3D */
+.card[data-page="bot"] {
+  transform-style: preserve-3d;
+}
+
+.page[data-page="bot"] .card-head {
+  transform-style: preserve-3d;
+}
+
+/* Site 3D */
+.site-stats {
+  transform-style: preserve-3d;
+}
+
+.site-header {
+  transform-style: preserve-3d;
+}
+
+.site-footer {
+  transform-style: preserve-3d;
+}
+
+/* Reduced motion */
+@media (prefers-reduced-motion: reduce) {
+  .sidebar:hover,
+  .nav-item:hover,
+  .chip:hover,
+  .login-card:hover,
+  .panel-lock:hover,
+  .reason:hover,
+  .step:hover,
+  .faq-item:hover,
+  .link-panel:hover,
+  .feature-card:hover,
+  .stat-card:hover,
+  .glass-card:hover {
+    transform: none !important;
+    box-shadow: initial !important;
+  }
+}
+
+@media (max-width: 940px) {
+  .link-panel:hover {
+    transform: none;
+  }
+}
+
+/* Glassmorphism enhancements */
+.glass-panel {
+  background: rgba(255, 255, 255, 0.08);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 16px;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.12);
+}
+.dark .glass-panel {
+  background: rgba(15, 23, 42, 0.6);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+.glass-card {
+  background: rgba(255, 255, 255, 0.12);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 12px;
+  transition: transform 0.2s ease, box-shadow 0.2s ease;
+}
+.glass-card:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.15);
+}
+.glass-input {
+  background: rgba(255, 255, 255, 0.06);
+  backdrop-filter: blur(4px);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 8px;
+}
+.glass-input:focus {
+  border-color: rgba(99, 102, 241, 0.6);
+  box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.15);
+}
+@media (prefers-reduced-motion: reduce) {
+  .glass-card { transition: none; }
+  .glass-card:hover { transform: none; }
+}
+
+/* ---------------- skeleton loading ---------------- */
+
+.page-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* While a page is fetching, its real content stays in the DOM (forms keep
+   their state) but the skeleton takes its place. */
+.page[data-loading="1"] > :not(.page-skeleton) {
+  display: none;
+}
+
+.sk {
+  display: block;
+  position: relative;
+  overflow: hidden;
+  border-radius: 8px;
+  background: var(--mint-soft);
+}
+
+.sk::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.7), transparent);
+  animation: sk-shimmer 1.4s ease-in-out infinite;
+}
+
+@keyframes sk-shimmer {
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+.sk-card {
+  box-shadow: none;
+  pointer-events: none;
+}
+
+.sk-head {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 18px;
+}
+
+.sk-line {
+  height: 11px;
+  border-radius: 999px;
+}
+
+.sk-title {
+  width: 34%;
+  height: 15px;
+}
+
+.sk-sub {
+  width: 58%;
+  height: 10px;
+  opacity: 0.65;
+}
+
+.sk-setting {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 0;
+  border-top: 1px solid var(--line);
+}
+
+.sk-setting:first-of-type {
+  border-top: 0;
+}
+
+.sk-copy {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sk-copy .sk-line:first-child {
+  width: 28%;
+  height: 12px;
+}
+
+.sk-copy .sk-line:last-child {
+  width: 62%;
+  height: 10px;
+  opacity: 0.65;
+}
+
+.sk-pill {
+  width: 42px;
+  height: 24px;
+  border-radius: 999px;
+}
+
+.sk-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+  margin-top: 16px;
+}
+
+.sk-field-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1;
+}
+
+.sk-mini {
+  width: 45%;
+  height: 9px;
+  opacity: 0.65;
+}
+
+.sk-field {
+  height: 40px;
+  border-radius: 10px;
+}
+
+.sk-table {
+  display: flex;
+  flex-direction: column;
+  margin-top: 6px;
+}
+
+.sk-tr {
+  display: grid;
+  grid-template-columns: repeat(var(--cols, 4), minmax(0, 1fr));
+  gap: 14px;
+  padding: 13px 0;
+  border-top: 1px solid var(--line);
+}
+
+.sk-tr:first-child {
+  border-top: 0;
+}
+
+.sk-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.sk-tile-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.sk-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sk-tile .sk-value {
+  width: 55%;
+  height: 26px;
+}
+
+.sk-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+  gap: 16px;
+}
+
+@media (max-width: 880px) {
+  .sk-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .sk-tile-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .sk-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 560px) {
+  .sk-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sk::after {
+    animation: none;
+  }
+}

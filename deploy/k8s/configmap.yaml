@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: monchi-config
+  namespace: monchi
+  labels:
+    app.kubernetes.io/name: monchi
+data:
+  HOST: "0.0.0.0"
+  PORT: "45001"
+  DATA_DIR: "/data"
+  TRUST_PROXY: "1"
+  DEMO_MODE: "0"
+  # Public origin the panel prints in links and uses for the Secure cookie flag.
+  PRIMARY_ORIGIN: "https://monchi.example.com"

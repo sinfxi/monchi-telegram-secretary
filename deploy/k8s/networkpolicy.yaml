@@ -1,0 +1,45 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: monchi-app
+  namespace: monchi
+  labels:
+    app.kubernetes.io/name: monchi
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: monchi
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    # Only the ingress controller (the load balancer) and monitoring may talk to
+    # the app; no other pod in the cluster can reach it.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+      ports:
+        - protocol: TCP
+          port: 45001
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - protocol: TCP
+          port: 45001
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # Telegram Bot API (sendMessage / webhook calls) over HTTPS.
+    - ports:
+        - protocol: TCP
+          port: 443

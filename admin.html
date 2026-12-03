@@ -106,6 +106,10 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="8" height="7" rx="2.5" /><rect x="13" y="13" width="8" height="7" rx="2.5" /><path d="M7 11v3a3 3 0 0 0 3 3h3" /></svg>
             <span>ساخت ربات</span>
           </button>
+          <a class="nav-item" href="{{SELFBOT_LINK}}" style="text-decoration:none">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="3" /><path d="M12 3v3M12 18v3M3 12h3M18 12h3" /></svg>
+            <span>سلف‌بات</span>
+          </a>
         </nav>
 
         <div class="sidebar-foot">
@@ -240,6 +244,14 @@
                     <small>در ربات دستور <code>/id</code> را بزنید.</small>
                   </label>
                   <label class="field">
+                    <span>توکن ربات اصلی</span>
+                    <div class="copy-row">
+                      <input id="mainBotToken" type="password" placeholder="123456:ABC-DEF..." autocomplete="off" />
+                      <button class="btn btn-ghost btn-sm" id="clearMainBotToken" type="button">پاک کردن</button>
+                    </div>
+                    <small id="mainBotTokenStatus">—</small>
+                  </label>
+                  <label class="field">
                     <span>منطقه زمانی</span>
                     <input id="timezone" type="text" list="timezones" placeholder="Asia/Tehran" />
                     <datalist id="timezones">
@@ -256,6 +268,137 @@
               <article class="card">
                 <div class="card-head"><div><h2>ساعات کاری</h2><p>خارج از این بازه‌ها، پیام «خارج از دسترس» ارسال می‌شود.</p></div></div>
                 <div class="work-hours" id="workHours"></div>
+              </article>
+              <article class="card">
+                <div class="card-head"><div><h2>قابلیت‌های ربات</h2><p>هر قابلیت را جداگانه روشن یا خاموش کنید.</p></div></div>
+                <div class="setting-row">
+                  <div><strong>ساعت در بیو</strong><span>زمان جاری در توضیحات ربات به‌روزرسانی می‌شود.</span></div>
+                  <button class="switch" id="bioClockToggle" type="button" role="switch" aria-pressed="false" aria-label="ساعت در بیو"></button>
+                </div>
+                <div class="setting-row">
+                  <div><strong>پیام خوش‌آمد (/start)</strong><span>پیام خوش‌آمدگویی هنگام /start.</span></div>
+                  <button class="switch" id="welcomeToggle" type="button" role="switch" aria-pressed="false" aria-label="پیام خوش‌آمد"></button>
+                </div>
+                <div class="setting-row">
+                  <div><strong>پاسخ خودکار</strong><span>پاسخ‌های خودکار خارج از قواعد.</span></div>
+                  <button class="switch" id="autoReplyToggle" type="button" role="switch" aria-pressed="false" aria-label="پاسخ خودکار"></button>
+                </div>
+                <div class="setting-row">
+                  <div><strong>پاسخ ساعات کاری</strong><span>پیام خارج از ساعات کاری/سکوت.</span></div>
+                  <button class="switch" id="workHoursToggle" type="button" role="switch" aria-pressed="false" aria-label="پاسخ ساعات کاری"></button>
+                </div>
+                <div class="setting-row">
+                  <div><strong>منوی دستورها</strong><span>همگام‌سازی دستورهای منو در تلگرام.</span></div>
+                  <button class="switch" id="commandsToggle" type="button" role="switch" aria-pressed="false" aria-label="منوی دستورها"></button>
+                </div>
+                <div class="inline-actions" style="margin-top:.75rem">
+                  <button class="btn btn-soft btn-sm" id="runBioClockBtn" type="button">به‌روزرسانی بیو اکنون</button>
+                </div>
+              </article>
+
+              <article class="card">
+                <div class="card-head"><div><h2>F-coin و کدهای هدیه</h2><p>کد هدیه بسازید تا کاربران با /redeem دریافت کنند.</p></div></div>
+                <div class="form-grid">
+                  <label class="field">
+                    <span>کد هدیه</span>
+                    <input id="giftCodeInput" type="text" dir="ltr" placeholder="مثلاً WELCOME10" />
+                  </label>
+                  <label class="field">
+                    <span>مقدار F-coin</span>
+                    <input id="giftAmountInput" type="number" min="1" value="10" />
+                  </label>
+                </div>
+                <div class="inline-actions" style="margin-top:.75rem">
+                  <button class="btn btn-primary btn-sm" id="createGiftCodeBtn" type="button">ساخت کد</button>
+                </div>
+                <div class="table-wrap" style="margin-top:1rem">
+                  <table class="table">
+                    <thead><tr><th>کد</th><th>مقدار</th><th>وضعیت</th><th>عملیات</th></tr></thead>
+                    <tbody id="giftCodesBody"></tbody>
+                  </table>
+                </div>
+              </article>
+
+              <article class="card">
+                <div class="card-head">
+                  <div><h2>اشتراک و توقف خودکار</h2><p>تا وقتی اشتراک فعال نباشد، ربات — حتی با اتصال خودکارسازی گفت‌وگو — جواب نمی‌دهد.</p></div>
+                  <button class="switch" id="subscriptionToggle" type="button" role="switch" aria-pressed="false" aria-label="قفل اشتراک"></button>
+                </div>
+                <div class="table-wrap">
+                  <table class="table">
+                    <thead><tr><th>مشتری</th><th>پلن</th><th>اعتبار</th><th>وضعیت</th><th>عملیات</th></tr></thead>
+                    <tbody id="subsBody"></tbody>
+                  </table>
+                </div>
+              </article>
+
+              <article class="card">
+                <div class="card-head"><div><h2>پاک‌سازی گروه‌ها و کانال‌ها</h2><p>ربات از گروه/کانال‌هایی که مدت‌ها پیامی نداشته‌اند خارج می‌شود. از تلگرام هم می‌توانید <code>/cleanup</code> بزنید.</p></div></div>
+                <div class="form-grid">
+                  <label class="field"><span>مدت بی‌خبری (روز)</span><input id="cleanupDays" type="number" min="1" max="365" value="30" /></label>
+                  <label class="field"><span>دامنه</span><select id="cleanupScope"><option value="both">گروه و کانال</option><option value="groups">فقط گروه‌ها</option><option value="channels">فقط کانال‌ها</option></select></label>
+                  <label class="field"><span>حالت</span><select id="cleanupMode"><option value="preview">خاموش (فقط پیش‌نمایش)</option><option value="auto">روزانه و خودکار</option><option value="off">غیرفعال</option></select></label>
+                </div>
+                <div class="inline-actions" style="margin-top:.75rem">
+                  <button class="btn btn-soft btn-sm" id="scanChatsBtn" type="button">اسکن چت‌ها</button>
+                  <button class="btn btn-primary btn-sm" id="leaveChatsBtn" type="button">خروج از انتخاب‌شده‌ها</button>
+                </div>
+                <div class="table-wrap" style="margin-top:1rem">
+                  <table class="table">
+                    <thead><tr><th></th><th>چت</th><th>نوع</th><th>آخرین فعالیت</th><th>وضعیت</th><th></th></tr></thead>
+                    <tbody id="chatsBody"></tbody>
+                  </table>
+                </div>
+              </article>
+
+              <article class="card">
+                <div class="card-head"><div><h2>قابلیت‌های بیشتر</h2><p>پاسخ تکراری، برچسب خودکار، ثبت شماره و هشدار فوری.</p></div></div>
+                <div class="setting-row">
+                  <div><strong>ضد تکرار</strong><span>پاسخ یکسان در بازهٔ کوتاه دوباره فرستاده نمی‌شود.</span></div>
+                  <button class="switch" id="cooldownToggle" type="button" role="switch" aria-pressed="false" aria-label="ضد تکرار"></button>
+                </div>
+                <div class="setting-row">
+                  <div><strong>برچسب خودکار</strong><span>کلیدواژه ← برچسب، هر خط یک قاعده.</span></div>
+                  <button class="switch" id="autoTagToggle" type="button" role="switch" aria-pressed="false" aria-label="برچسب خودکار"></button>
+                </div>
+                <div class="setting-row">
+                  <div><strong>ثبت شمارهٔ تماس</strong><span>شمارهٔ موبایل در پیام‌ها به سرنخ‌ها اضافه می‌شود.</span></div>
+                  <button class="switch" id="leadToggle" type="button" role="switch" aria-pressed="false" aria-label="ثبت شماره"></button>
+                </div>
+                <div class="setting-row">
+                  <div><strong>هشدار فوری</strong><span>کلیدواژه‌های حساس، همان لحظه به مدیر اطلاع داده می‌شوند.</span></div>
+                  <button class="switch" id="urgentToggle" type="button" role="switch" aria-pressed="false" aria-label="هشدار فوری"></button>
+                </div>
+                <div class="setting-row">
+                  <div><strong>پیگیری خودکار</strong><span>به گفتگوهای بی‌پاسخ یک یادآوری فرستاده می‌شود.</span></div>
+                  <button class="switch" id="followupToggle" type="button" role="switch" aria-pressed="false" aria-label="پیگیری خودکار"></button>
+                </div>
+                <div class="setting-row">
+                  <div><strong>روزهای تعطیل</strong><span>در تاریخ‌های واردشده، پیام «خارج از دسترس» فرستاده می‌شود.</span></div>
+                  <button class="switch" id="holidayToggle" type="button" role="switch" aria-pressed="false" aria-label="روزهای تعطیل"></button>
+                </div>
+                <div class="setting-row">
+                  <div><strong>سکوت شبانهٔ اعلان‌ها</strong><span>در این بازه اعلان پیام جدید به مدیر نمی‌رود.</span></div>
+                  <button class="switch" id="quietToggle" type="button" role="switch" aria-pressed="false" aria-label="سکوت شبانه"></button>
+                </div>
+                <div class="setting-row">
+                  <div><strong>خلاصهٔ روزانه</strong><span>هر روز ساعت مشخص، آمار روز برای مشتریان ارسال می‌شود.</span></div>
+                  <button class="switch" id="digestToggle" type="button" role="switch" aria-pressed="false" aria-label="خلاصهٔ روزانه"></button>
+                </div>
+                <div class="form-grid" style="margin-top:.75rem">
+                  <label class="field"><span>بازهٔ ضد تکرار (ثانیه)</span><input id="cooldownSec" type="number" min="0" max="3600" value="15" /></label>
+                  <label class="field"><span>کلیدواژه‌های فوری (با کاما)</span><input id="urgentKeywords" type="text" placeholder="شکایت, فوری, تخلف" /></label>
+                  <label class="field"><span>فاصلهٔ پیگیری (ساعت)</span><input id="followupHours" type="number" min="1" max="168" value="24" /></label>
+                  <label class="field"><span>ساعت خلاصهٔ روزانه</span><input id="digestHour" type="number" min="0" max="23" value="21" /></label>
+                  <label class="field"><span>سکوت از</span><input id="quietFrom" type="time" value="23:00" /></label>
+                  <label class="field"><span>سکوت تا</span><input id="quietTo" type="time" value="08:00" /></label>
+                  <label class="field"><span>روزهای تعطیل</span><input id="holidayDates" type="text" dir="ltr" placeholder="2026-03-21, 2026-03-22" /></label>
+                  <label class="field"><span>متن پیگیری</span><input id="followupText" type="text" maxlength="500" /></label>
+                </div>
+                <label class="field" style="margin-top:.75rem">
+                  <span>قواعد برچسب خودکار (کلیدواژه|برچسب)</span>
+                  <textarea id="autoTagRules" rows="3" dir="ltr" placeholder="قیمت|خرید&#10;پشتیبانی|پشتیبانی"></textarea>
+                </label>
               </article>
 
               <article class="card">
@@ -288,7 +431,7 @@
             <div class="grid-rules">
               <article class="card">
                 <div class="card-head">
-                  <div><h2>قواعد پاسخ خودکار</h2><p>اولین قاعده‌ای که مطابقت کند اجرا می‌شود (اولویت کمتر = زودتر).</p></div>
+                  <div><h2>قواعد پاسخ خودکار</h2><p>اولویت کمتر = زودتر. در اولویت مساوی، قاعده‌ای که کلیدواژهٔ بیشتری مطابقت داده اول اجرا می‌شود.</p></div>
                   <button class="btn btn-primary btn-sm" id="newRuleBtn" type="button">قاعده جدید</button>
                 </div>
                 <div class="table-wrap">
@@ -484,7 +627,7 @@
                 </div>
                 <div class="grid-2">
                   <label class="field"><span>آیدی پشتیبانی</span><input id="billingSupport" type="text" dir="ltr" maxlength="80" placeholder="@IM_sinafxi" /></label>
-                  <label class="field"><span>روزهای آزمایشی ثبت‌نام</span><input id="billingTrial" type="number" min="1" max="30" /></label>
+                  <label class="field"><span>روزهای رایگان ثبت‌نام</span><input id="billingTrial" type="number" min="1" max="30" value="30" /><small>بخش رایگان حداکثر ۱ ماه (۳۰ روز) است؛ بعد از آن ربات تا تمدید متوقف می‌شود.</small></label>
                 </div>
                 <label class="field"><span>توضیح پرداخت</span><textarea id="billingNote" rows="2" maxlength="400"></textarea></label>
                 <div class="save-bar"><span>کارت‌به‌کارت؛ تأیید رسید از تلگرام یا همین پنل</span><button class="btn btn-primary" type="submit">ذخیرهٔ تنظیمات پرداخت</button></div>
@@ -796,7 +939,7 @@
           <label class="field"><span>نام قاعده</span><input id="ruleName" type="text" maxlength="80" required placeholder="مثلاً: پاسخ قیمت" /></label>
                     <label class="field"><span>کلیدواژه‌ها</span>
             <input id="ruleKeywords" type="text" required placeholder="قیمت، هزینه، تعرفه" />
-            <small>با ویرگول جدا کنید. در حالت regex هر الگو در یک خط.</small>
+            <small>با ویرگول جدا کنید. در حالت regex هر الگو در یک خط. حالت «همهٔ کلیدواژه‌ها» فقط وقتی جواب می‌دهد که همهٔ آن‌ها در پیام باشند.</small>
           </label>
           <div class="form-grid">
             <label class="field">
@@ -805,6 +948,7 @@
                 <option value="contains">شامل باشد</option>
                 <option value="exact">دقیقاً برابر</option>
                 <option value="starts">شروع شود با</option>
+                <option value="all">همهٔ کلیدواژه‌ها</option>
                 <option value="regex">عبارت منظم (regex)</option>
               </select>
             </label>

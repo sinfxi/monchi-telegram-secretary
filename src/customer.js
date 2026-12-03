@@ -671,12 +671,21 @@ function renderBilling(data) {
   updateRenewAmount();
 
   const billing = data.billing || {};
+  const coin = data.coin || {};
   $("#payInfo").innerHTML = [
     ["شمارهٔ کارت", billing.card ? `<span dir="ltr">${esc(billing.card)}</span>` : "با پشتیبانی تماس بگیرید"],
     ["به نام", billing.holder ? esc(billing.holder) : "—"],
     ["پشتیبانی", billing.support ? esc(billing.support) : "—"],
-    ["روش پرداخت", billing.gatewayReady ? "درگاه آنلاین یا کارت‌به‌کارت" : "کارت‌به‌کارت"],
+    ["روش پرداخت", billing.gatewayReady ? "درگاه آنلاین، کارت‌به‌کارت یا F-coin" : "کارت‌به‌کارت یا F-coin"],
+    [
+      "موجودی F-coin",
+      coin.registered
+        ? `${num(coin.balance)} f-coin · هر واحد ${money.format(Number(coin.valueToman) || 0)} تومان`
+        : "اول شناسهٔ تلگرام را ثبت کنید",
+    ],
+    coin.price ? ["یک ماه با F-coin", `${num(coin.price)} f-coin`] : null,
   ]
+    .filter(Boolean)
     .map(([label, value]) => `<div class="status-row"><span>${label}</span><strong>${value}</strong></div>`)
     .join("") + (billing.note ? `<p class="hint-box">${esc(billing.note)}</p>` : "");
 
@@ -720,10 +729,32 @@ function renderBilling(data) {
   $("#copyReferralBtn").dataset.link = referral.link || "";
 }
 
+function coinCostForMonths(months) {
+  const coin = state.billing?.coin || {};
+  const price = Number(state.billing?.monthlyPrice) || 0;
+  const value = Number(coin.valueToman) || 0;
+  if (!price || !value) return 0;
+  return Math.max(1, Math.ceil((price * months) / value));
+}
+
 function updateRenewAmount() {
   const months = Number($("#renewMonths")?.value) || 1;
   const price = Number(state.billing?.monthlyPrice) || 0;
   $("#renewAmount").textContent = price ? `${money.format(price * months)} تومان` : "مبلغ با پشتیبانی هماهنگ می‌شود";
+  const coinBtn = $("#coinBtn");
+  if (!coinBtn) return;
+  const coin = state.billing?.coin || {};
+  const cost = coinCostForMonths(months);
+  coinBtn.classList.toggle("hidden", !cost);
+  if (!cost) return;
+  coinBtn.textContent = `پرداخت با F-coin (${num(cost)})`;
+  const enough = coin.registered && Number(coin.balance) >= cost;
+  coinBtn.disabled = !enough;
+  coinBtn.title = enough
+    ? ""
+    : coin.registered
+      ? "موجودی F-coin کافی نیست"
+      : "اول شناسهٔ تلگرام را در «حساب من» ثبت کنید";
 }
 
 async function loadBilling() {
@@ -770,6 +801,21 @@ $("#proofForm")?.addEventListener("submit", async (event) => {
     toast(error.message, "error");
   } finally {
     button.disabled = false;
+  }
+});
+
+$("#coinBtn")?.addEventListener("click", async (event) => {
+  const months = Number($("#renewMonths")?.value) || 1;
+  const cost = coinCostForMonths(months);
+  if (!cost || !window.confirm(`اشتراک ${months} ماهه با ${cost} f-coin پرداخت شود؟`)) return;
+  event.target.disabled = true;
+  try {
+    await api("/api/portal/billing/coin", { method: "POST", body: { months } });
+    toast("اشتراک با F-coin تمدید شد");
+    await loadBilling();
+  } catch (error) {
+    toast(error.message, "error");
+    event.target.disabled = false;
   }
 });
 

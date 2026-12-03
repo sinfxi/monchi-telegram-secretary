@@ -8,7 +8,10 @@
  *   ADMIN_PASSWORD        panel password (secret)
  *   PANEL_SECRET          secret path segment: /p/<PANEL_SECRET>
  *   SESSION_SECRET        optional; defaults to ADMIN_PASSWORD + PANEL_SECRET
+ *   ENGINE_TOKEN          secret shared with the local self-bot engine
  */
+
+import { ensureSelfBotSchema, handleSelfBotRequest } from "./selfbot.js";
 
 const SESSION_MAX_AGE = 12 * 60 * 60; // seconds
 const SESSION_COOKIE = "monchi_session";
@@ -23,7 +26,7 @@ const CUSTOMER_PLANS = {
     messageLimit: 300,
     operators: 1,
     seats: 0,
-    features: ["۷ روز رایگان", "۱ ربات", "۳۰۰ پاسخ خودکار", "همهٔ قواعد و تنظیمات"],
+    features: ["۱ ماه رایگان (۳۰ روز)", "۱ ربات", "۳۰۰ پاسخ خودکار", "همهٔ قواعد و تنظیمات"],
   },
   starter: {
     title: "شروع",
@@ -102,6 +105,8 @@ const ALLOWED_UPDATES = [
   "business_message",
   "edited_business_message",
   "deleted_business_messages",
+  "my_chat_member",
+  "channel_post",
 ];
 
 const DEFAULT_WORK_HOURS = [
@@ -135,6 +140,14 @@ const DEFAULTS = {
   ]),
   away_until: "0",
   webhook_secret: "",
+  // Bot capability toggles (managed from the admin panel).
+  feature_bio_clock: "0",
+  feature_welcome: "1",
+  feature_auto_reply: "1",
+  feature_work_hours: "1",
+  feature_notify: "1",
+  feature_commands: "1",
+  main_bot_token: "",
   // Fallback handle for the site links and the panel until the token's own
   // getMe answer replaces it on connect.
   bot_username: "fxibot1_bot",
@@ -167,9 +180,40 @@ const DEFAULTS = {
   billing_holder: "",
   billing_note: "پس از واریز، کد پیگیری یا ۴ رقم آخر کارت را اینجا ثبت کنید تا فاکتور تأیید شود.",
   billing_support: "@IM_sinafxi",
-  trial_days: "7",
+  trial_days: "30",
   referral_bonus_days: "30",
   billing_checked_at: "0",
+  // Hard subscription gate: no active plan means no automated answer at all,
+  // even when the account is wired to Telegram Business / Chat Automation.
+  subscription_enforcement: "1",
+  subscription_notice: "1",
+  // Chat hygiene: leave groups/channels the bot has not seen a message in for
+  // a while. "preview" only reports, "auto" runs once a day from the jobs.
+  cleanup_enabled: "0",
+  cleanup_mode: "preview",
+  cleanup_scope: "both",
+  cleanup_days: "30",
+  cleanup_last_run: "0",
+  // Engagement helpers.
+  feature_cooldown: "1",
+  reply_cooldown_sec: "15",
+  feature_auto_tag: "1",
+  auto_tag_rules: "",
+  feature_lead_capture: "1",
+  feature_urgent: "1",
+  urgent_keywords: "شکایت, فوری, تخلف, بازگشت وجه, urgent",
+  feature_followup: "0",
+  followup_hours: "24",
+  followup_text: "سلام 👋 پیام شما را دیدم. اگر هنوز پاسخ می‌خواهید، همین‌جا بنویسید.",
+  feature_holidays: "0",
+  holiday_dates: "",
+  notify_quiet_hours: "0",
+  quiet_from: "23:00",
+  quiet_to: "08:00",
+  feature_digest: "0",
+  digest_hour: "21",
+  digest_last_run: "0",
+  feature_checked_at: "0",
 };
 
 // Ready-made Persian rule packs so a new customer sees the bot work in the
@@ -406,6 +450,37 @@ const SCHEMA = [
     sent_at INTEGER NOT NULL,
     PRIMARY KEY (customer_id, kind, period_key)
   )`,
+  `CREATE TABLE IF NOT EXISTS referrals (
+    referrer_chat_id INTEGER NOT NULL,
+    referred_chat_id INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (referrer_chat_id, referred_chat_id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS gift_codes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    code TEXT UNIQUE NOT NULL,
+    amount INTEGER NOT NULL DEFAULT 0,
+    used_by TEXT,
+    used_at INTEGER,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS coin_balances (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id INTEGER NOT NULL,
+    amount INTEGER NOT NULL,
+    reason TEXT,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS blocked_chats (
+    chat_id TEXT PRIMARY KEY,
+    blocked_by TEXT,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS welcome_messages (
+    chat_id INTEGER PRIMARY KEY,
+    text TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
   `CREATE TABLE IF NOT EXISTS discounts (
     code TEXT PRIMARY KEY,
     percent INTEGER NOT NULL DEFAULT 10,
@@ -414,6 +489,22 @@ const SCHEMA = [
     active INTEGER NOT NULL DEFAULT 1,
     created_at INTEGER NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS bot_chats (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    bot_id TEXT NOT NULL DEFAULT 'main',
+    chat_id TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    type TEXT NOT NULL DEFAULT 'group',
+    username TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'active',
+    auto_leave INTEGER NOT NULL DEFAULT 1,
+    last_activity_at INTEGER NOT NULL,
+    added_at INTEGER NOT NULL,
+    left_at INTEGER NOT NULL DEFAULT 0,
+    note TEXT NOT NULL DEFAULT ''
+  )`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_bot_chats_unique ON bot_chats(bot_id, chat_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_bot_chats_stale ON bot_chats(bot_id, status, last_activity_at)`,
   `CREATE INDEX IF NOT EXISTS idx_invoices_customer ON invoices(customer_id, created_at)`,
   `CREATE INDEX IF NOT EXISTS idx_invoices_status ON invoices(status, created_at)`,
   `CREATE INDEX IF NOT EXISTS idx_customer_users_tenant ON customer_users(customer_id)`,
@@ -474,6 +565,7 @@ async function ensureSchema(env) {
       await ensureColumn(env, "rules", "window_from", "TEXT NOT NULL DEFAULT ''");
       await ensureColumn(env, "rules", "window_to", "TEXT NOT NULL DEFAULT ''");
       await ensureColumn(env, "rules", "regex_flags", "TEXT NOT NULL DEFAULT 'i'");
+      await ensureColumn(env, "contacts", "last_followup_at", "INTEGER NOT NULL DEFAULT 0");
       await ensureColumn(env, "broadcasts", "attempts", "INTEGER NOT NULL DEFAULT 0");
       await env.DB.batch([
         env.DB.prepare(
@@ -501,6 +593,23 @@ async function ensureSchema(env) {
         ).bind(key, value, Date.now())
       );
       await env.DB.batch(seed);
+      // The free signup used to be 7 days; it is one month now. A stored
+      // shorter value is raised once, then the panel keeps control (1–30 days).
+      const migrated = await env.DB.prepare(
+        "SELECT value FROM settings WHERE key = 'free_month_migrated'"
+      ).first();
+      if (!migrated) {
+        await env.DB.prepare(
+          "UPDATE settings SET value = '30', updated_at = ? WHERE key = 'trial_days' AND CAST(value AS INTEGER) < 30"
+        )
+          .bind(Date.now())
+          .run();
+        await env.DB.prepare(
+          "INSERT OR IGNORE INTO settings(key, value, updated_at) VALUES ('free_month_migrated', '1', ?)"
+        )
+          .bind(Date.now())
+          .run();
+      }
     })().catch((err) => {
       schemaReady = null;
       throw err;
@@ -847,6 +956,15 @@ async function readJson(request) {
 /* storage helpers                                                     */
 /* ------------------------------------------------------------------ */
 
+async function resolveMainBotToken(env) {
+  try {
+    const settings = await getSettings(env);
+    const dbToken = String(settings.main_bot_token || "").trim();
+    if (dbToken) return dbToken;
+  } catch {}
+  return String(env.TELEGRAM_BOT_TOKEN || "").trim();
+}
+
 async function getSettings(env) {
   const { results } = await env.DB.prepare("SELECT key, value FROM settings").all();
   const settings = { ...DEFAULTS };
@@ -955,33 +1073,51 @@ async function bumpThrottle(env, key, limit, windowMs) {
 /* ------------------------------------------------------------------ */
 
 async function tg(env, method, payload, tokenOverride = null) {
-  const token = String(tokenOverride || env.TELEGRAM_BOT_TOKEN || "").trim();
+  const resolved = tokenOverride ? String(tokenOverride).trim() : await resolveMainBotToken(env);
+  const token = resolved;
   if (!token) {
     return { ok: false, simulated: true, description: "TELEGRAM_BOT_TOKEN تنظیم نشده است." };
   }
-  try {
-    const response = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(payload || {}),
-    });
-    let data = null;
+  // Telegram answers 429 with a retry_after and 5xx when it hiccups. One short
+  // retry hides that from the customer, while a rejected token (401) or a
+  // missing chat (400) fails at once instead of sending twice.
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  let failure = null;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (attempt > 0) await wait(Math.min(3000, failure?.retryAfter || 400));
     try {
-      data = await response.json();
-    } catch {
-      data = null;
-    }
-    if (!data || !data.ok) {
-      return {
+      const response = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload || {}),
+      });
+      let data = null;
+      try {
+        data = await response.json();
+      } catch {
+        data = null;
+      }
+      if (data && data.ok) return { ok: true, result: data.result };
+      failure = {
         ok: false,
-        description: data?.description || `خطای تلگرام (${response.status})`,
+        status: response.status,
         code: data?.error_code || response.status,
+        retryAfter: Number(data?.parameters?.retry_after || 0) * 1000,
+        description: data?.description || `خطای تلگرام (${response.status})`,
+      };
+      if (response.status !== 429 && response.status < 500) break;
+    } catch (error) {
+      failure = {
+        ok: false,
+        status: 0,
+        code: 0,
+        retryAfter: 0,
+        description: `عدم دسترسی به تلگرام: ${error.message || error}`,
       };
     }
-    return { ok: true, result: data.result };
-  } catch (error) {
-    return { ok: false, description: `عدم دسترسی به تلگرام: ${error.message || error}` };
   }
+  const { retryAfter, ...result } = failure || { ok: false, description: "خطای تلگرام" };
+  return { ...result, ok: false };
 }
 
 // A registered webhook is not proof of a working one: Telegram keeps serving an
@@ -1047,46 +1183,63 @@ function normalizeText(value) {
     .toLowerCase()
     .replace(/[يى]/g, "ی")
     .replace(/ك/g, "ک")
+    // Persian and Arabic digits mean the same as their ASCII form, so «پلن ۲»
+    // and «پلن 2» have to hit the same rule.
+    .replace(/[٠-٩]/g, (digit) => String(digit.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (digit) => String(digit.charCodeAt(0) - 0x06f0))
+    // Tatweel and the small Quranic marks only stretch a word, never change it.
+    .replace(/ـ/g, "")
+    .replace(/[\u064b-\u065f\u0670]/g, "")
     .replace(/[\u200c\u200f\u200e]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
 }
 
-function ruleMatches(text, rule, timeZone = "Asia/Tehran") {
+// 0 means no match; otherwise how many of the rule's keywords matched. A higher
+// number makes the rule more specific, which is how a priority tie is broken.
+function ruleKeywordScore(text, rule, timeZone = "Asia/Tehran") {
   let keywords = [];
   try {
     keywords = JSON.parse(rule.keywords || "[]");
   } catch {
-    return false;
+    return 0;
   }
-  if (!Array.isArray(keywords)) return false;
+  if (!Array.isArray(keywords)) return 0;
   // Optional active window: a rule can be limited to part of the day.
   if (rule.window_from || rule.window_to) {
     const { minutes } = localTimeParts(timeZone, Date.now());
     const from = clockToMinutes(rule.window_from || "00:00");
     const to = clockToMinutes(rule.window_to || "23:59") + 1;
     const inside = from <= to ? minutes >= from && minutes < to : minutes >= from || minutes < to;
-    if (!inside) return false;
+    if (!inside) return 0;
   }
+  const patterns = keywords.map((keyword) => String(keyword || "").trim()).filter(Boolean);
+  if (!patterns.length) return 0;
   if (rule.match_type === "regex") {
-    return keywords.some((keyword) => {
-      const pattern = String(keyword || "").trim();
-      if (!pattern) return false;
+    const hit = patterns.find((pattern) => {
       try {
         return new RegExp(pattern, "iu").test(String(text || ""));
       } catch {
         return false;
       }
     });
+    return hit ? 1 : 0;
   }
   const haystack = normalizeText(text);
-  return keywords.some((keyword) => {
-    const needle = normalizeText(keyword);
-    if (!needle) return false;
-    if (rule.match_type === "exact") return haystack === needle;
-    if (rule.match_type === "starts") return haystack.startsWith(needle);
-    return haystack.includes(needle);
-  });
+  const needles = patterns.map(normalizeText).filter(Boolean);
+  if (!needles.length) return 0;
+  if (rule.match_type === "exact") return needles.some((needle) => haystack === needle) ? 1 : 0;
+  if (rule.match_type === "starts") return needles.some((needle) => haystack.startsWith(needle)) ? 1 : 0;
+  // «همهٔ کلیدواژه‌ها»: every keyword has to appear, so a rule can require
+  // «قیمت» together with a plan name instead of either one alone.
+  if (rule.match_type === "all") {
+    return needles.every((needle) => haystack.includes(needle)) ? needles.length : 0;
+  }
+  return needles.filter((needle) => haystack.includes(needle)).length;
+}
+
+function ruleMatches(text, rule, timeZone = "Asia/Tehran") {
+  return ruleKeywordScore(text, rule, timeZone) > 0;
 }
 
 function extractText(message) {
@@ -1190,8 +1343,10 @@ async function sendAndStore(
 }
 
 async function notifyAdmin(env, settings, from, chatId, text, { business = null } = {}) {
+  // Quiet hours keep the owner's phone silent at night; the daily digest covers it.
+  if (inQuietHours(settings)) return;
   const adminId = Number(settings.admin_chat_id || 0);
-  if (!adminId || settings.notify_admin !== "1") return;
+  if (!adminId || settings.notify_admin !== "1" || settings.feature_notify !== "1") return;
   const who = [from?.first_name, from?.last_name].filter(Boolean).join(" ") || "کاربر";
   const username = from?.username ? `@${from.username}` : "بدون یوزرنیم";
   const source = business ? `\n💼 حساب: ${business.user_name || business.username || "Business"}` : "";
@@ -1348,34 +1503,34 @@ async function autoRespond(
   { chatId, from, text, contact, businessConnectionId = null, business = null, botId = "main", token = null }
 ) {
   const now = Date.now();
-  // Customer bots obey the tenant's subscription and monthly fair-use cap; the
-  // owner's own bots are never limited by a customer plan.
-  const tenant = botId === "main" ? null : await tenantOfBot(env, botId);
-  let tenantBlocked = "";
-  if (tenant) {
-    const gate = customerGate(tenant);
-    if (!gate.ok) tenantBlocked = gate.reason;
-    else {
-      const plan = planOf(tenant.plan);
-      const limit = Number(tenant.message_limit || 0) || plan.messageLimit || 0;
-      if (limit > 0 && (await usageForCustomer(env, tenant.id)) >= limit) tenantBlocked = "quota";
-    }
-  }
-  if (tenantBlocked) {
-    if (tenantBlocked !== "quota") {
-      const bucket = Math.floor(now / (12 * 3600_000));
-      if (await onceNotice(env, tenant.id, `blocked-${tenantBlocked}`, String(bucket))) {
-        await notifyCustomer(
-          env,
-          tenant,
-          tenantBlocked === "expired"
-            ? "⛔ اشتراک شما به پایان رسیده و پاسخ خودکار ربات متوقف شده؛ از پنل تمدید کنید."
-            : "⛔ حساب شما غیرفعال است؛ پاسخ خودکار ارسال نمی‌شود."
-        );
-      }
-    }
+  // Every automated answer passes the subscription gate first. An account with
+  // no customer row is locked as well, so connecting the bot to Telegram
+  // Business / Chat Automation does not grant free replies.
+  const gate = await subscriptionGate(env, settings, {
+    botId,
+    chatId,
+    businessUserId: business?.user_id || business?.user_chat_id || 0,
+  });
+  if (gate.locked) {
+    await notifyLocked(env, settings, gate, { chatId, botId, token, businessConnectionId });
     await notifyAdmin(env, settings, from, chatId, text, { business });
     return;
+  }
+  if (gate.customer) {
+    const plan = planOf(gate.customer.plan);
+    const limit = Number(gate.customer.message_limit || 0) || plan.messageLimit || 0;
+    if (limit > 0 && (await usageForCustomer(env, gate.customer.id)) >= limit) {
+      const bucket = Math.floor(now / (12 * 3600_000));
+      if (await onceNotice(env, gate.customer.id, "quota", String(bucket))) {
+        await notifyCustomer(
+          env,
+          gate.customer,
+          "⚠️ سقف پاسخ خودکار این ماه پر شد. پاسخ دستی از پنل همچنان کار می‌کند."
+        );
+      }
+      await notifyAdmin(env, settings, from, chatId, text, { business });
+      return;
+    }
   }
   let rules = await env.DB.prepare(
     "SELECT id, keywords, match_type, reply, window_from, window_to FROM rules WHERE enabled = 1 AND bot_id = ? ORDER BY priority ASC, id ASC"
@@ -1392,21 +1547,48 @@ async function autoRespond(
       ).all();
     }
   }
-  const hit = (rules.results || []).find((rule) =>
-    ruleMatches(text, rule, settings.timezone || "Asia/Tehran")
-  );
-  const send = (body, direction, ruleId = null) =>
-    sendAndStore(env, chatId, body, direction, ruleId, { businessConnectionId, botId, token });
+  // Every rule is scored, then the lowest priority wins. Inside one priority
+  // the rule that matched more keywords wins, so a broad «قیمت» rule cannot
+  // steal the answer a «قیمت» + «حرفه‌ای» rule was written for.
+  const hit =
+    (rules.results || [])
+      .map((rule) => ({
+        rule,
+        score: ruleKeywordScore(text, rule, settings.timezone || "Asia/Tehran"),
+      }))
+      .filter((entry) => entry.score > 0)
+      .sort((a, b) => {
+        const priorityA = Number(a.rule.priority || 0);
+        const priorityB = Number(b.rule.priority || 0);
+        if (priorityA !== priorityB) return priorityA - priorityB;
+        return b.score - a.score;
+      })[0]?.rule || null;
+  // A repeated answer to the same contact inside the cooldown window is
+  // dropped, without blocking a different answer or the admin notice.
+  const send = async (body, direction, ruleId = null) => {
+    if (
+      settings.feature_cooldown === "1" &&
+      (await isDuplicateReply(env, chatId, botId, body, settings, now))
+    ) {
+      return { ok: false, status: "cooldown" };
+    }
+    return sendAndStore(env, chatId, body, direction, ruleId, {
+      businessConnectionId,
+      botId,
+      token,
+    });
+  };
 
   if (hit) {
     const sent = await send(hit.reply, "auto", hit.id);
     if (sent.ok) {
       await env.DB.prepare("UPDATE rules SET hits = hits + 1 WHERE id = ?").bind(hit.id).run();
     }
-  } else if (settings.secretary_enabled === "1") {
+  } else if (settings.secretary_enabled === "1" && settings.feature_auto_reply === "1") {
     const away = Number(settings.away_until || 0) > now;
     const open = isWithinWorkHours(settings.work_hours, settings.timezone, now);
-    if (away || !open) {
+    const holiday = holidayToday(settings, now);
+    if ((away || holiday || !open) && settings.feature_work_hours === "1") {
       if (now - Number(contact.last_away_at || 0) > 6 * 3600_000) {
         await send(settings.away_message, "auto");
         await env.DB.prepare("UPDATE contacts SET last_away_at = ? WHERE chat_id = ?")
@@ -1466,6 +1648,8 @@ async function handleBusinessMessage(env, message, settings, { botId = "main", t
   });
   if (!contact || Number(contact.blocked) === 1) return;
 
+  await engageContact(env, settings, { chatId, from, text, botId, contact });
+
   if (!canReplyBusiness(connection)) {
     await logAudit(env, "business.no_reply", `connection=${connectionId}`, "telegram");
     return;
@@ -1494,7 +1678,7 @@ async function adminBusiness(env) {
   );
   const mainName = settings.bot_username ? `@${settings.bot_username}` : "ربات اصلی";
   return {
-    tokenConfigured: Boolean(String(env.TELEGRAM_BOT_TOKEN || "").trim()) || (botRows || []).length > 0,
+    tokenConfigured: Boolean(await resolveMainBotToken(env)) || (botRows || []).length > 0,
     // Last sweep, whether it ran from the cron trigger or from an open dashboard.
     checkedAt: Number(settings.business_checked_at || 0),
     connections: (results || []).map((row) => {
@@ -1534,7 +1718,7 @@ async function refreshBusinessConnections(env, { notify = false } = {}) {
   for (const row of rows) {
     const botId = String(row.bot_id || "main");
     const token = await botToken(env, botId);
-    if (botId === "main" && !String(env.TELEGRAM_BOT_TOKEN || "").trim()) {
+    if (botId === "main" && !(await resolveMainBotToken(env))) {
       errors.push({ id: row.id, error: "TELEGRAM_BOT_TOKEN تنظیم نشده است." });
       continue;
     }
@@ -1754,6 +1938,32 @@ async function handleAdminMessage(env, settings, message, text, ctx = {}) {
       reply = `🗑 ربات @${row.username || row.id} حذف و وبهوکش برداشته شد.`;
       break;
     }
+    case "/cleanup": {
+      const arg = text.slice(command.length).trim().toLowerCase();
+      const settingsForCleanup = await getSettings(env);
+      const days = Number(arg.replace(/[^\d]/g, "")) || Number(settingsForCleanup.cleanup_days || 30);
+      const run = /run|پاک|حذف|اجرا/.test(arg);
+      const result = await runChatCleanup(env, {
+        botId: "main",
+        days,
+        scope: settingsForCleanup.cleanup_scope || "both",
+        mode: run ? "run" : "preview",
+      });
+      reply = result.candidates.length
+        ? (run
+            ? `🧹 ${result.left.length} چت پاک‌سازی شد.\n\n`
+            : `🔍 چت‌های بی‌استفاده (بیش از ${days} روز):\n\n`) +
+          result.candidates
+            .slice(0, 20)
+            .map((item) => `• ${item.title || item.chatId} · ${item.daysIdle} روز`)
+            .join("\n") +
+          (run ? "" : "\n\nبرای اجرا: /cleanup run")
+        : "چت بی‌استفاده‌ای پیدا نشد.";
+      break;
+    }
+    case "/digest":
+      reply = await statsForTelegram(env, settings, botId);
+      break;
     default:
       reply =
         "دستورهای مدیریتی:\n\n" +
@@ -2364,9 +2574,25 @@ async function handleTelegramUpdate(env, update, ctx = {}) {
     return;
   }
 
+  if (update.my_chat_member) {
+    await handleMyChatMember(env, update.my_chat_member, botId);
+    return;
+  }
+
+  if (update.channel_post) {
+    await trackBotChat(env, botId, update.channel_post.chat);
+    return;
+  }
+
   const message = update.message;
-  if (!message || !message.chat || message.chat.type !== "private") return;
+  if (!message || !message.chat) return;
   if (message.from?.is_bot) return;
+  if (message.chat.type !== "private") {
+    // Groups and channels the bot was added to are tracked so the cleanup job
+    // knows when a chat went quiet.
+    await trackBotChat(env, botId, message.chat);
+    return;
+  }
 
   const settings = await getSettingsForBot(env, botId);
   const chatId = message.chat.id;
@@ -2379,7 +2605,24 @@ async function handleTelegramUpdate(env, update, ctx = {}) {
     return;
   }
 
-  // Until an admin chat is configured, /id is the one command that must still
+  // A customer can check the coin balance and renew with F-coin straight from
+  // the bot, the same way the portal does. The owner's own /fcoin and
+  // /subscribe commands are handled later, inside the admin branch.
+  const coinCommand = /^\/(subscribe|fcoin)(@\w+)?(\s+.*)?$/i.exec(text.trim());
+  if (coinCommand) {
+    const coinCustomer = await customerForTelegramUser(env, chatId);
+    if (coinCustomer) {
+      await handleCoinCommand(env, settings, {
+        customer: coinCustomer,
+        chatId,
+        command: coinCommand[1].toLowerCase(),
+        arg: String(coinCommand[3] || "").trim(),
+        botId,
+        token,
+      });
+      return;
+    }
+  }  // Until an admin chat is configured, /id is the one command that must still
   // answer, otherwise the owner can never learn the number the panel asks for.
   if (!adminId && botId === "main" && /^\/id(@\w+)?$/i.test(text.trim())) {
     await tg(
@@ -2406,22 +2649,41 @@ async function handleTelegramUpdate(env, update, ctx = {}) {
   await insertMessage(env, chatId, "in", text, "received", { botId });
   if (!contact || Number(contact.blocked) === 1) return;
 
+  await engageContact(env, settings, { chatId, from, text, botId, contact });
+
   const command = text.startsWith("/")
     ? text.split(/\s+/)[0].split("@")[0].toLowerCase()
     : "";
 
   if (command === "/start") {
+    const refMatch = text.match(/ref_(d+)/);
+    if (refMatch) {
+      const referrerId = refMatch[1];
+      if (String(referrerId) !== String(chatId)) {
+        const existing = await env.DB.prepare("SELECT 1 AS x FROM referrals WHERE referred_chat_id = ?").bind(chatId).first();
+        if (!existing) {
+          await env.DB.prepare("INSERT INTO referrals (referrer_chat_id, referred_chat_id, created_at) VALUES (?,?,?)").bind(referrerId, chatId, Date.now()).run();
+          await env.DB.prepare("INSERT INTO coin_balances (chat_id, amount, reason, created_at) VALUES (?,?,?,?)").bind(referrerId, 5, "referral:" + chatId, Date.now()).run();
+        }
+      }
+    }
     if (await isSalesBot(env, botId)) {
       await sendSaleMenu(env, chatId, token, settings, `سلام ${from.first_name || ""} 👋`);
       return;
     }
+    if (settings.feature_welcome !== "1") {
+      await sendAndStore(env, chatId, "سلام 👋", "out", null, { botId, token });
+      return;
+    }
     const intro = renderTemplate(settings.greeting_message, from);
+    const featureLines = [];
+    if (settings.feature_auto_reply === "1") featureLines.push("• پاسخ خودکار با قواعد کلیدواژه‌ای");
+    if (settings.feature_work_hours === "1") featureLines.push("• پاسخ در ساعات کاری و پیام سکوت خارج از آن");
+    featureLines.push("• ثبت همهٔ گفتگوها برای پیگیری در پنل");
+    if (settings.feature_notify === "1") featureLines.push("• اعلان پیام جدید به مدیر");
+    if (settings.feature_bio_clock === "1") featureLines.push("• نمایش ساعت در بیو");
     const features =
-      "\n\n✨ من این کارها را انجام می‌دهم:\n" +
-      "• پاسخ خودکار با قواعد کلیدواژه‌ای\n" +
-      "• پاسخ در ساعات کاری و پیام سکوت خارج از آن\n" +
-      "• ثبت همهٔ گفتگوها برای پیگیری در پنل\n" +
-      "• اعلان پیام جدید به مدیر\n\n" +
+      (featureLines.length ? "\n\n✨ من این کارها را انجام می‌دهم:\n" + featureLines.join("\n") + "\n\n" : "\n\n") +
       "دستورها: /help راهنما · /id شناسهٔ گفتگو";
     await sendAndStore(env, chatId, `${intro}${features}`, "out", null, { botId, token });
     return;
@@ -2455,6 +2717,124 @@ async function handleTelegramUpdate(env, update, ctx = {}) {
       null,
       { botId, token }
     );
+    return;
+  }
+
+  // Telegram bot commands
+  if (command === "/id") {
+    await sendAndStore(env, chatId, "شناسه تلگرام شما: " + chatId, "out", null, { botId, token });
+    return;
+  }
+
+  if (command === "/admin") {
+    const arg = text.split(/\s+/).slice(1).join(" ").trim();
+    const adminPw = String(env.ADMIN_PASSWORD || "").trim();
+    if (adminPw && arg === adminPw) {
+      const panelPath = (env.PANEL_SECRET || "").trim()
+        ? "/p/" + encodeURIComponent(env.PANEL_SECRET.trim())
+        : "";
+      const base = (env.PRIMARY_ORIGIN || "").trim().replace(/\/$/, "");
+      const link = base ? base + panelPath : panelPath;
+      await sendAndStore(env, chatId, "پنل مدیریت:\n" + link, "out", null, { botId, token });
+    } else {
+      await sendAndStore(env, chatId, "رمز اشتباه است.", "out", null, { botId, token });
+    }
+    return;
+  }
+
+  if (command === "/fcoin") {
+    const bal = await env.DB.prepare("SELECT COALESCE(SUM(amount),0) AS b FROM coin_balances WHERE chat_id = ?").bind(chatId).first();
+    const balance = Number(bal?.b || 0);
+    await sendAndStore(
+      env,
+      chatId,
+      "موجودی f-coin شما: " + balance + "\nهر ۱ f-coin = " + COIN_VALUE_TOMAN.toLocaleString("fa-IR") + " تومان؛ برای تمدید: /subscribe 1",
+      "out",
+      null,
+      { botId, token }
+    );
+    return;
+  }
+
+  if (command === "/subscribe") {
+    const days = parseInt(String(text.split(/\s+/).slice(1).join(" ")).trim(), 10) || 30;
+    const pricePerDay = 10;
+    const cost = days * pricePerDay;
+    const bal = await env.DB.prepare("SELECT COALESCE(SUM(amount),0) AS b FROM coin_balances WHERE chat_id = ?").bind(chatId).first();
+    const balance = Number(bal?.b || 0);
+    if (balance < cost) {
+      const notEnough = "موجودی کافی نیست. هزینه: " + cost + " f-coin، موجودی: " + balance + " f-coin.";
+      await sendAndStore(env, chatId, notEnough + " برای دریافت f-coin از کد هدیه استفاده کنید: /redeem <code>", "out", null, { botId, token });
+      return;
+    }
+    await env.DB.prepare("INSERT INTO coin_balances (chat_id, amount, reason, created_at) VALUES (?,?,?,?)").bind(chatId, -cost, "subscribe:" + days, Date.now()).run();
+    const expires = Date.now() + days * 86400_000;
+    await env.DB.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES (?,?)").bind("owner_subscription_expires", String(expires)).run();
+    await env.DB.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES (?,?)").bind("subscription_required", "1").run();
+    const msg = "اشتراک " + days + " روزه فعال شد! تا " + new Date(expires).toLocaleDateString("fa-IR") + " اعتبار دارد.";
+    await sendAndStore(env, chatId, msg, "out", null, { botId, token });
+    return;
+  }
+
+  if (command === "/redeem") {
+    const code = text.split(/\s+/).slice(1).join(" ").trim();
+    if (!code) {
+      await sendAndStore(env, chatId, "استفاده: /redeem <code>", "out", null, { botId, token });
+      return;
+    }
+    const row = await env.DB.prepare("SELECT id, amount, used_by FROM gift_codes WHERE code = ?").bind(code).first();
+    if (!row) {
+      await sendAndStore(env, chatId, "کد نامعتبر است.", "out", null, { botId, token });
+      return;
+    }
+    if (row.used_by) {
+      await sendAndStore(env, chatId, "این کد استفاده شده است.", "out", null, { botId, token });
+      return;
+    }
+    await env.DB.prepare("UPDATE gift_codes SET used_by = ?, used_at = ? WHERE id = ?").bind(chatId, Date.now(), row.id).run();
+    await env.DB.prepare("INSERT INTO coin_balances (chat_id, amount, reason, created_at) VALUES (?,?,?,?)").bind(chatId, row.amount, "redeem:" + code, Date.now()).run();
+    await sendAndStore(env, chatId, code + " با موفقیت فعال شد! " + row.amount + " f-coin به حساب شما اضافه شد.", "out", null, { botId, token });
+    return;
+  }
+
+  const lockedCommands = ["/start", "/help", "/subscribe", "/redeem", "/fcoin", "/id"];
+  const subscription = await subscriptionGate(env, settings, { botId, chatId });
+  if (subscription.locked && !lockedCommands.includes(command)) {
+    await notifyLocked(env, settings, subscription, { chatId, botId, token });
+    return;
+  }
+
+  if (command === "/welcome") {
+    const arg = text.split(/\s+/).slice(1).join(" ").trim();
+    if (arg) {
+      await env.DB.prepare("INSERT OR REPLACE INTO welcome_messages (chat_id, text, updated_at) VALUES (?,?,?)").bind(chatId, arg, Date.now()).run();
+      await sendAndStore(env, chatId, "پیام خوشامدگویی ذخیره شد.", "out", null, { botId, token });
+    } else {
+      const row = await env.DB.prepare("SELECT text FROM welcome_messages WHERE chat_id = ?").bind(chatId).first();
+      await sendAndStore(env, chatId, row?.text || "پیام خوشامدگویی تنظیم نشده است.", "out", null, { botId, token });
+    }
+    return;
+  }
+
+  if (command === "/block") {
+    const target = text.split(/\s+/).slice(1).join(" ").trim();
+    if (!target) {
+      await sendAndStore(env, chatId, "استفاده: /block <chat_id>", "out", null, { botId, token });
+      return;
+    }
+    await env.DB.prepare("INSERT OR IGNORE INTO blocked_chats (chat_id, blocked_by, created_at) VALUES (?,?,?)").bind(target, chatId, Date.now()).run();
+    await sendAndStore(env, chatId, "چت " + target + " مسدود شد.", "out", null, { botId, token });
+    return;
+  }
+
+  if (command === "/unblock") {
+    const target = text.split(/\s+/).slice(1).join(" ").trim();
+    if (!target) {
+      await sendAndStore(env, chatId, "استفاده: /unblock <chat_id>", "out", null, { botId, token });
+      return;
+    }
+    await env.DB.prepare("DELETE FROM blocked_chats WHERE chat_id = ?").bind(target).run();
+    await sendAndStore(env, chatId, "چت " + target + " آزاد شد.", "out", null, { botId, token });
     return;
   }
 
@@ -2498,6 +2878,14 @@ function sanitizeSettings(input) {
       throw new ApiError(400, "شناسه مدیر باید عددی باشد (مثل 123456789).");
     }
     out.admin_chat_id = value;
+
+  if (input.main_bot_token !== undefined) {
+    const value = String(input.main_bot_token || "").trim();
+    if (value && !/^d+:.+/.test(value)) {
+      throw new ApiError(400, "توکن ربات نامعتبر است (فرمت: 123456:ABC-DEF...).");
+    }
+    out.main_bot_token = value;
+  }
   }
 
   if (out.timezone) {
@@ -2508,7 +2896,7 @@ function sanitizeSettings(input) {
     }
   }
 
-  for (const key of ["secretary_enabled", "notify_admin"]) {
+  for (const key of ["secretary_enabled", "notify_admin", "feature_bio_clock", "feature_welcome", "feature_auto_reply", "feature_work_hours", "feature_notify", "feature_commands"]) {
     if (input[key] === undefined) continue;
     out[key] = input[key] === "1" || input[key] === 1 || input[key] === true ? "1" : "0";
   }
@@ -2567,6 +2955,8 @@ function sanitizeSettings(input) {
     );
   }
 
+  applyFeatureSettings(input, out);
+
   if (!Object.keys(out).length) throw new ApiError(400, "تغییری ارسال نشد.");
   return out;
 }
@@ -2578,7 +2968,7 @@ function sanitizeRule(input, existing = {}) {
   const reply = String(input.reply ?? existing.reply ?? "").trim().slice(0, 2000);
   if (!reply) throw new ApiError(400, "متن پاسخ را وارد کنید.");
 
-  const matchType = ["contains", "exact", "starts", "regex"].includes(input.match_type)
+  const matchType = ["contains", "exact", "starts", "all", "regex"].includes(input.match_type)
     ? input.match_type
     : existing.match_type || "contains";
 
@@ -2739,7 +3129,8 @@ async function handleSession(request, env) {
 
 function customerSummary(row) {
   const plan = CUSTOMER_PLANS[row.plan] || CUSTOMER_PLANS.starter;
-  const expired = Number(row.expires_at || 0) > 0 && Number(row.expires_at) < Date.now();
+  const endsAt = effectiveEndsAt(row);
+  const expired = endsAt > 0 && endsAt < Date.now();
   return {
     id: Number(row.id),
     username: row.username,
@@ -2752,7 +3143,7 @@ function customerSummary(row) {
     price: Number(row.price || 0),
     botLimit: Number(row.bot_limit || plan.botLimit || 1),
     status: expired ? "expired" : row.status || "active",
-    expiresAt: Number(row.expires_at || 0),
+    expiresAt: endsAt,
     telegramChatId: row.telegram_chat_id || "",
     notifyTelegram: Number(row.notify_telegram || 0) === 1,
     referralCode: row.referral_code || "",
@@ -2878,7 +3269,7 @@ async function adminOverview(env, origin = "") {
   // Sites has no cron trigger, so a stale Business connection is re-checked while
   // the owner has the dashboard open. Ten minutes keeps Telegram calls rare.
   if (
-    String(env.TELEGRAM_BOT_TOKEN || "").trim() &&
+    (await resolveMainBotToken(env)) &&
     now - Number(settings.business_checked_at || 0) > 10 * 60_000
   ) {
     try {
@@ -2936,9 +3327,10 @@ async function adminOverview(env, origin = "") {
           : "ربات اصلی"
         : extraBotNames.get(issue.botId) || issue.botId;
   }
-  const tokenConfigured = Boolean(String(env.TELEGRAM_BOT_TOKEN || "").trim());
+  const resolvedToken = await resolveMainBotToken(env);
+  const tokenConfigured = Boolean(resolvedToken);
   const hook = tokenConfigured
-    ? await webhookHealth(env, env.TELEGRAM_BOT_TOKEN, settings.webhook_secret)
+    ? await webhookHealth(env, resolvedToken, settings.webhook_secret)
     : {
         checked: false,
         configured: false,
@@ -3053,23 +3445,36 @@ async function adminOverview(env, origin = "") {
 
 async function adminSettings(env) {
   const settings = await getSettings(env);
-  const { webhook_secret, session_epoch, ...safe } = settings;
+  const { webhook_secret, session_epoch, main_bot_token, ...safe } = settings;
+  const dbToken = String(main_bot_token || "").trim();
   return {
     settings: {
       ...safe,
       webhookConfigured: !!webhook_secret,
       webhookSecretMasked: webhook_secret ? `${webhook_secret.slice(0, 4)}…${webhook_secret.slice(-4)}` : "",
+      mainBotTokenConfigured: !!dbToken,
+      mainBotTokenMasked: dbToken ? `${dbToken.slice(0, 6)}…${dbToken.slice(-4)}` : "",
     },
   };
 }
 
 async function adminSaveSettings(request, env) {
   const body = await readJson(request);
-  const patch = sanitizeSettings(body?.settings ?? body);
+  const input = body?.settings ?? body;
+  if (input && input.main_bot_token !== undefined) {
+    const value = String(input.main_bot_token || "").trim();
+    if (value) {
+      if (!/^d+:.+/.test(value)) throw new ApiError(400, "توکن ربات نامعتبر است (فرمت: 123456:ABC-DEF...).");
+      const me = await tg(env, "getMe", {}, value);
+      if (!me.ok) throw new ApiError(400, "توکن ربات نامعتبر است: " + String(me.description || "خطای تلگرام"));
+    }
+  }
+  const patch = sanitizeSettings(input);
   const settings = await saveSettings(env, patch);
   await logAudit(env, "settings.update", Object.keys(patch).join(", "), clientIp(request));
-  const { webhook_secret, session_epoch, ...safe } = settings;
-  return { ok: true, settings: { ...safe, webhookConfigured: !!webhook_secret } };
+  const { webhook_secret, session_epoch, main_bot_token, ...safe } = settings;
+  const dbToken = String(main_bot_token || "").trim();
+  return { ok: true, settings: { ...safe, webhookConfigured: !!webhook_secret, mainBotTokenConfigured: !!dbToken, mainBotTokenMasked: dbToken ? `${dbToken.slice(0, 6)}…${dbToken.slice(-4)}` : "" } };
 }
 
 async function adminRules(env) {
@@ -3693,6 +4098,11 @@ async function adminSaveCustomer(request, env) {
   }
   if (password && password.length < 6) throw new ApiError(400, "رمز جدید باید حداقل ۶ نویسه باشد.");
   const now = Date.now();
+  // A free plan is a one-month trial: a new account without an explicit expiry
+  // gets the cap now, so the panel and the portal show the real end date.
+  if (!existing && !customer.expires_at && Number(customer.price || 0) === 0) {
+    customer.expires_at = now + FREE_PLAN_DAYS * 86400_000;
+  }
   if (existing) {
     const rotate = Boolean(password) || customer.status !== existing.status;
     const hash = password ? await hashPassword(password) : existing.pass_hash;
@@ -3805,7 +4215,8 @@ async function customerBotHealth(env, customerId, origin = "") {
 function customerGate(customer) {
   if (!customer) return { ok: false, reason: "missing" };
   if (customer.status === "suspended") return { ok: false, reason: "suspended" };
-  if (Number(customer.expires_at || 0) > 0 && Number(customer.expires_at) < Date.now()) {
+  const endsAt = effectiveEndsAt(customer);
+  if (endsAt > 0 && endsAt < Date.now()) {
     return { ok: false, reason: "expired" };
   }
   return { ok: true, reason: "" };
@@ -3904,8 +4315,9 @@ async function notifyCustomer(env, customer, text) {
     .bind(customer.id)
     .first();
   if (bot) token = await openToken(env, bot.token_enc);
-  if (!token && String(env.TELEGRAM_BOT_TOKEN || "").trim()) {
-    token = String(env.TELEGRAM_BOT_TOKEN).trim();
+  if (!token) {
+    const resolved = await resolveMainBotToken(env);
+    if (resolved) token = resolved;
   }
   if (!token) return false;
   try {
@@ -4001,7 +4413,7 @@ async function billingSettings(env) {
     holder: settings.billing_holder || "",
     note: settings.billing_note || "",
     support: settings.billing_support || "",
-    trialDays: Math.max(1, Math.min(30, Number(settings.trial_days || 7) || 7)),
+    trialDays: Math.max(1, Math.min(30, Number(settings.trial_days || 30) || 30)),
     gatewayReady: Boolean(String(env.ZARINPAL_MERCHANT_ID || "").trim()),
     months: RENEW_MONTHS,
     plans: Object.fromEntries(
@@ -4019,6 +4431,152 @@ async function billingSettings(env) {
       ])
     ),
   };
+}
+
+/* ------------------------------------------------------------------ */
+/* F-coin subscription payments                                        */
+/* ------------------------------------------------------------------ */
+
+// One F-coin is worth this many tomans when it pays for a subscription. The
+// price of a plan in coins is therefore its monthly price divided by this, so a
+// 490,000 plan costs 49 coins per month.
+const COIN_VALUE_TOMAN = 10000;
+
+function coinPriceOf(monthly, months = 1) {
+  const price = Number(monthly || 0) * Math.max(1, Number(months) || 1);
+  return Math.max(1, Math.ceil(price / COIN_VALUE_TOMAN));
+}
+
+async function coinBalanceOf(env, chatId) {
+  const row = await env.DB.prepare(
+    "SELECT COALESCE(SUM(amount), 0) AS b FROM coin_balances WHERE chat_id = ?"
+  )
+    .bind(Number(chatId))
+    .first();
+  return Number(row?.b || 0);
+}
+
+/* Every coin purchase goes through here: the coins are taken first, the invoice
+ * is written for the history, and only then the subscription is renewed. A
+ * failure or a race that drops the balance below zero refunds the coins, so a
+ * customer never pays for a month they did not get. */
+async function buyWithCoins(env, customer, months, source = "portal", chatIdOverride = 0) {
+  const monthly = Number(customer.price || 0) || planOf(customer.plan).price;
+  if (!(monthly > 0)) {
+    throw new ApiError(409, "پلن فعلی شما رایگان است؛ خرید با F-coin برای پلن‌های پولی است.");
+  }
+  const safeMonths = Math.max(1, Math.min(12, Number(months) || 1));
+  const chatId = Number(String(customer.telegram_chat_id || "").trim() || chatIdOverride || 0);
+  if (!chatId) {
+    throw new ApiError(409, "اول شناسهٔ تلگرام خود را ثبت کنید تا موجودی F-coin شما پیدا شود.");
+  }
+  const cost = coinPriceOf(monthly, safeMonths);
+  const balance = await coinBalanceOf(env, chatId);
+  if (balance < cost) {
+    throw new ApiError(
+      409,
+      `F-coin کافی نیست: ${cost} لازم است و ${balance} دارید. برای دریافت F-coin از کد هدیه استفاده کنید.`
+    );
+  }
+  const now = Date.now();
+  const created = await env.DB.prepare(
+    `INSERT INTO invoices(customer_id, months, amount, discount_code, discount_amount, status, method, created_at)
+     VALUES (?, ?, ?, '', 0, 'pending', 'coin', ?)`
+  )
+    .bind(customer.id, safeMonths, monthly * safeMonths, now)
+    .run();
+  const invoiceId = Number(created.meta?.last_row_id || 0);
+  const refund = async (status) => {
+    await env.DB.prepare(
+      "INSERT INTO coin_balances (chat_id, amount, reason, created_at) VALUES (?, ?, ?, ?)"
+    )
+      .bind(chatId, cost, `refund:inv${invoiceId}`, Date.now())
+      .run();
+    await env.DB.prepare("UPDATE invoices SET status = ? WHERE id = ?").bind(status, invoiceId).run();
+  };
+  await env.DB.prepare(
+    "INSERT INTO coin_balances (chat_id, amount, reason, created_at) VALUES (?, ?, ?, ?)"
+  )
+    .bind(chatId, -cost, `subscribe:${customer.plan}:${safeMonths}:inv${invoiceId}`, now)
+    .run();
+  if ((await coinBalanceOf(env, chatId)) < 0) {
+    await refund("canceled");
+    throw new ApiError(409, "موجودی F-coin همین حالا تغییر کرد؛ دوباره تلاش کنید.");
+  }
+  const invoice = await env.DB.prepare("SELECT * FROM invoices WHERE id = ?").bind(invoiceId).first();
+  try {
+    const expires = await settleInvoice(env, invoice, { method: "coin", reference: `fcoin:${cost}` });
+    await logAudit(
+      env,
+      "billing.coin",
+      `${customer.username} · ${safeMonths} ماه · ${cost} f-coin · ${source}`,
+      source === "bot" ? "telegram" : "portal"
+    );
+    return { expires, cost, months: safeMonths, balance: await coinBalanceOf(env, chatId), invoiceId };
+  } catch (error) {
+    await refund("failed");
+    throw error;
+  }
+}
+
+async function portalCoinSubscribe(request, env, session) {
+  const body = (await readJson(request)) || {};
+  const result = await buyWithCoins(env, session.customer, Number(body.months) || 1, "portal");
+  return { ok: true, ...result };
+}
+
+/* /fcoin and /subscribe inside the bot. A customer renews with the coins on
+ * their Telegram account without opening the panel. */
+async function handleCoinCommand(env, settings, { customer, chatId, command, arg, botId = "main", token = null }) {
+  const coinChat = Number(String(customer.telegram_chat_id || "").trim() || chatId || 0);
+  const balance = coinChat ? await coinBalanceOf(env, coinChat) : 0;
+  const monthly = Number(customer.price || 0) || planOf(customer.plan).price;
+  const plansLine =
+    monthly > 0
+      ? `\nتمدید یک‌ماهه: ${coinPriceOf(monthly, 1)} f-coin\nبرای خرید: /subscribe 1`
+      : "\nپلن فعلی رایگان است؛ خرید و تمدید با F-coin برای پلن‌های پولی است.";
+  if (command === "fcoin") {
+    await sendAndStore(
+      env,
+      chatId,
+      `🪙 موجودی F-coin شما: ${balance}\nهر ۱ f-coin = ${COIN_VALUE_TOMAN.toLocaleString("fa-IR")} تومان${plansLine}`,
+      "out",
+      null,
+      { botId, token }
+    );
+    return;
+  }
+  const months = Math.max(1, Math.min(12, parseInt(String(arg || "").replace(/[^\d]/g, ""), 10) || 1));
+  if (!(monthly > 0)) {
+    await sendAndStore(env, chatId, plansLine.trim(), "out", null, { botId, token });
+    return;
+  }
+  const cost = coinPriceOf(monthly, months);
+  if (balance < cost) {
+    await sendAndStore(
+      env,
+      chatId,
+      `🪙 موجودی کافی نیست.\nهزینهٔ ${months} ماه: ${cost} f-coin · موجودی شما: ${balance} f-coin\nکد هدیه را با /redeem <code> وارد کنید.`,
+      "out",
+      null,
+      { botId, token }
+    );
+    return;
+  }
+  try {
+    const result = await buyWithCoins(env, customer, months, "bot", chatId);
+    const until = new Date(Number(result.expires)).toISOString().slice(0, 10);
+    await sendAndStore(
+      env,
+      chatId,
+      `✅ اشتراک ${months} ماهه با F-coin فعال شد.\nاعتبار تا: ${until}\nهزینه: ${result.cost} f-coin · موجودی جدید: ${result.balance} f-coin`,
+      "out",
+      null,
+      { botId, token }
+    );
+  } catch (error) {
+    await sendAndStore(env, chatId, `خرید انجام نشد: ${error?.message || error}`, "out", null, { botId, token });
+  }
 }
 
 async function portalBilling(env, session, origin = "") {
@@ -4054,11 +4612,19 @@ async function portalBilling(env, session, origin = "") {
           .bind(customer.id)
           .all()
       ).results || [];
+  const monthlyPrice = Number(customer.price || 0) || plan.price || 0;
+  const coinChatId = Number(String(customer.telegram_chat_id || "").trim()) || 0;
   return {
     customer: customerSummary(customer),
     plan: { id: customer.plan, ...plan },
     usage: { used, limit, remaining: Math.max(0, limit - used), period: monthKey() },
-    monthlyPrice: Number(customer.price || 0) || plan.price || 0,
+    monthlyPrice,
+    coin: {
+      registered: Boolean(coinChatId),
+      balance: coinChatId ? await coinBalanceOf(env, coinChatId) : 0,
+      valueToman: COIN_VALUE_TOMAN,
+      price: monthlyPrice > 0 ? coinPriceOf(monthlyPrice, 1) : 0,
+    },
     invoices: (invoices || []).map((row) => ({
       id: Number(row.id),
       months: Number(row.months),
@@ -4340,7 +4906,7 @@ async function adminSaveBilling(request, env) {
     }
   }
   if (body.trialDays !== undefined) {
-    patch.trial_days = String(Math.max(1, Math.min(30, Number(body.trialDays) || 7)));
+    patch.trial_days = String(Math.max(1, Math.min(30, Number(body.trialDays) || 30)));
   }
   if (body.referralBonusDays !== undefined) {
     patch.referral_bonus_days = String(Math.max(0, Math.min(180, Number(body.referralBonusDays) || 0)));
@@ -4390,6 +4956,708 @@ async function adminDeleteDiscount(request, env, code) {
     .run();
   await logAudit(env, "discount.delete", code, clientIp(request));
   return { ok: true, ...(await adminDiscounts(env)) };
+}
+
+/* ------------------------------------------------------------------ */
+/* F-coin gift codes                                                   */
+/* ------------------------------------------------------------------ */
+
+async function adminGiftCodes(env) {
+  const { results } = await env.DB.prepare(
+    "SELECT id, code, amount, used_by, used_at, created_at FROM gift_codes ORDER BY created_at DESC LIMIT 200"
+  ).all();
+  return {
+    giftCodes: (results || []).map((row) => ({
+      id: Number(row.id),
+      code: row.code,
+      amount: Number(row.amount || 0),
+      usedBy: row.used_by ? String(row.used_by) : "",
+      usedAt: Number(row.used_at || 0),
+      createdAt: Number(row.created_at || 0),
+    })),
+  };
+}
+
+async function adminCreateGiftCode(request, env) {
+  const body = (await readJson(request)) || {};
+  const code = String(body.code || "")
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_-]/g, "")
+    .slice(0, 24);
+  if (code.length < 3) throw new ApiError(400, "کد هدیه حداقل ۳ نویسه باشد.");
+  const amount = Math.max(1, Math.min(100000, Number(body.amount) || 0));
+  if (!amount) throw new ApiError(400, "مقدار F-coin الزامی است.");
+  await env.DB.prepare(
+    "INSERT INTO gift_codes(code, amount, created_at) VALUES (?, ?, ?)"
+  )
+    .bind(code, amount, Date.now())
+    .run();
+  await logAudit(env, "giftcode.create", `${code}:${amount}`, clientIp(request));
+  return { ok: true, ...(await adminGiftCodes(env)) };
+}
+
+async function adminDeleteGiftCode(request, env, code) {
+  await env.DB.prepare("DELETE FROM gift_codes WHERE code = ?")
+    .bind(String(code || "").toUpperCase())
+    .run();
+  await logAudit(env, "giftcode.delete", code, clientIp(request));
+  return { ok: true, ...(await adminGiftCodes(env)) };
+}
+
+/* ------------------------------------------------------------------ */
+/* subscription gate, chat cleanup and engagement features             */
+/* ------------------------------------------------------------------ */
+
+function unlockedState() {
+  return { locked: false, reason: "owner", endsAt: 0, daysLeft: null, customer: null };
+}
+
+// The free plans are a one-month trial, not a free-forever account: a free plan
+// with no explicit expiry stops one month after the account was created.
+const FREE_PLAN_DAYS = 30;
+
+function freePlanEndsAt(customer) {
+  if (!customer) return 0;
+  if (Number(planOf(customer.plan).price || 0) > 0) return 0;
+  const created = Number(customer.created_at || 0);
+  return created > 0 ? created + FREE_PLAN_DAYS * 86400_000 : 0;
+}
+
+function effectiveEndsAt(customer) {
+  const endsAt = Number(customer?.expires_at || 0);
+  return endsAt > 0 ? endsAt : freePlanEndsAt(customer);
+}
+
+function subscriptionState(customer) {
+  if (!customer) return unlockedState();
+  const endsAt = effectiveEndsAt(customer);
+  const daysLeft = endsAt ? Math.ceil((endsAt - Date.now()) / 86400_000) : null;
+  if (customer.status === "suspended") {
+    return { locked: true, reason: "suspended", endsAt, daysLeft, customer };
+  }
+  if (endsAt > 0 && endsAt <= Date.now()) {
+    return { locked: true, reason: "expired", endsAt, daysLeft: 0, customer };
+  }
+  return { locked: false, reason: endsAt ? "active" : "unlimited", endsAt, daysLeft, customer };
+}
+
+async function customerForTelegramUser(env, telegramId) {
+  const id = String(telegramId || "").trim();
+  if (!/^-?\d{1,20}$/.test(id)) return null;
+  return env.DB.prepare("SELECT * FROM customers WHERE telegram_chat_id = ?").bind(id).first();
+}
+
+/* The one gate every automated answer must pass. An account that never bought a
+ * panel has no customer row, so it is locked too — connecting the bot to
+ * Telegram Business / Chat Automation is not a way around the subscription. */
+async function subscriptionGate(env, settings, { botId = "main", chatId = 0, businessUserId = 0 } = {}) {
+  if (String(settings.subscription_enforcement || "1") !== "1") {
+    return { ...unlockedState(), reason: "disabled" };
+  }
+  const adminId = String(settings.admin_chat_id || "").trim();
+  const ids = [String(chatId || ""), String(businessUserId || "")].filter(Boolean);
+  if (adminId && ids.includes(adminId)) return unlockedState();
+
+  if (botId !== "main") {
+    const tenant = await tenantOfBot(env, botId);
+    if (!tenant) return unlockedState();
+    return { ...subscriptionState(tenant), planTitle: planOf(tenant.plan).title };
+  }
+
+  const customer =
+    (await customerForTelegramUser(env, businessUserId)) ||
+    (await customerForTelegramUser(env, chatId));
+  if (customer) return { ...subscriptionState(customer), planTitle: planOf(customer.plan).title };
+
+  // A Business/Chat Automation session always belongs to a Telegram account,
+  // so an account with no panel is locked out of automation even though the
+  // public sales bot still answers it in a plain private chat.
+  if (Number(businessUserId || 0) > 0) {
+    return { locked: true, reason: "no_plan", endsAt: 0, daysLeft: null, customer: null };
+  }
+  if (String(settings.subscription_required || "0") === "1") {
+    const endsAt = Number(settings.owner_subscription_expires || 0);
+    if (!endsAt || endsAt <= Date.now()) {
+      return { locked: true, reason: "expired", endsAt, daysLeft: 0, customer: null };
+    }
+    return { ...unlockedState(), endsAt, daysLeft: Math.ceil((endsAt - Date.now()) / 86400_000) };
+  }
+  return unlockedState();
+}
+
+function lockedText(settings, reason) {
+  const support = String(settings.billing_support || "").trim();
+  const body =
+    reason === "suspended"
+      ? "⛔️ حساب شما غیرفعال است و منشی خودکار پاسخ نمی‌دهد."
+      : reason === "no_plan"
+        ? "⛔️ برای استفاده از منشی باید اشتراک فعال داشته باشید.\nاز منوی /start اشتراک بگیرید تا ربات برای شما فعال شود."
+        : "⛔️ اشتراک شما به پایان رسید و منشی خودکار متوقف شد.\nبا تمدید اشتراک، ربات بلافاصله دوباره فعال می‌شود.";
+  return support ? `${body}\n\nپشتیبانی: ${support}` : body;
+}
+
+async function notifyLocked(env, settings, gate, { chatId, botId = "main", token = null, businessConnectionId = null } = {}) {
+  await logAudit(env, "subscription.blocked", `${gate.reason} · bot=${botId} · chat=${chatId}`, "telegram");
+  const bucket = Math.floor(Date.now() / (12 * 3600_000));
+  if (gate.customer && (await onceNotice(env, gate.customer.id, "stopped", `${gate.reason}-${bucket}`))) {
+    await notifyCustomer(env, gate.customer, lockedText(settings, gate.reason));
+  }
+  if (String(settings.subscription_notice || "1") !== "1") return;
+  if (!(await onceNotice(env, 0, `locked-${gate.reason}-${botId}`, `${chatId}|${bucket}`))) return;
+  await sendAndStore(env, chatId, lockedText(settings, gate.reason), "out", null, {
+    businessConnectionId,
+    botId,
+    token,
+  });
+}
+
+/* Flip plans to expired the moment they end, and back to active after a
+ * renewal, so the panel, the portal and the gate all agree. */
+async function enforceSubscriptionStatuses(env) {
+  const now = Date.now();
+  // Materialise the one-month free cap so the panel, the portal and the gate
+  // all show the same end date instead of «بدون انقضا».
+  await env.DB.prepare(
+    `UPDATE customers SET expires_at = created_at + ?
+      WHERE expires_at = 0 AND created_at > 0 AND price = 0 AND created_at + ? <= ?`
+  )
+    .bind(FREE_PLAN_DAYS * 86400_000, FREE_PLAN_DAYS * 86400_000, now)
+    .run();
+  const { results: ended } = await env.DB.prepare(
+    "SELECT * FROM customers WHERE status = 'active' AND expires_at > 0 AND expires_at <= ?"
+  )
+    .bind(now)
+    .all();
+  for (const customer of ended || []) {
+    await env.DB.prepare("UPDATE customers SET status = 'expired' WHERE id = ?").bind(customer.id).run();
+    await logAudit(env, "subscription.expired", `#${customer.id} ${customer.username}`, "billing");
+    const stamp = new Date(Number(customer.expires_at)).toISOString().slice(0, 10);
+    if (await onceNotice(env, customer.id, "expired", stamp)) {
+      await notifyCustomer(env, customer, lockedText({}, "expired"));
+    }
+  }
+  const { results: revived } = await env.DB.prepare(
+    "SELECT id, username FROM customers WHERE status = 'expired' AND expires_at > ?"
+  )
+    .bind(now)
+    .all();
+  for (const row of revived || []) {
+    await env.DB.prepare("UPDATE customers SET status = 'active' WHERE id = ?").bind(row.id).run();
+  }
+  return { expired: (ended || []).length, revived: (revived || []).length };
+}
+
+/* Repeat protection: the same automatic answer is not sent again to the same
+ * contact inside the cooldown window, while a different answer still goes out. */
+async function isDuplicateReply(env, chatId, botId, body, settings, now = Date.now()) {
+  const seconds = Math.max(0, Math.min(3600, Number(settings.reply_cooldown_sec || 0)));
+  if (!seconds) return false;
+  const row = await env.DB.prepare(
+    "SELECT text, created_at FROM messages WHERE chat_id = ? AND bot_id = ? AND direction = 'auto' ORDER BY id DESC LIMIT 1"
+  )
+    .bind(chatId, botId)
+    .first();
+  return Boolean(row && now - Number(row.created_at) < seconds * 1000 && String(row.text) === String(body));
+}
+
+function dayStamp(ms = Date.now(), timeZone = "Asia/Tehran") {
+  try {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: timeZone || "Asia/Tehran",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date(ms));
+  } catch {
+    return new Date(ms).toISOString().slice(0, 10);
+  }
+}
+
+function holidayToday(settings, now = Date.now()) {
+  if (String(settings.feature_holidays || "0") !== "1") return false;
+  const dates = String(settings.holiday_dates || "")
+    .split(/[,\s]+/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+  if (!dates.length) return false;
+  return dates.includes(dayStamp(now, settings.timezone || "Asia/Tehran"));
+}
+
+function inQuietHours(settings, now = Date.now()) {
+  if (String(settings.notify_quiet_hours || "0") !== "1") return false;
+  const { minutes } = localTimeParts(settings.timezone || "Asia/Tehran", now);
+  const from = clockToMinutes(settings.quiet_from || "23:00");
+  const to = clockToMinutes(settings.quiet_to || "08:00");
+  if (from === to) return false;
+  return from < to ? minutes >= from && minutes < to : minutes >= from || minutes < to;
+}
+
+function parseTagRules(raw) {
+  return String(raw || "")
+    .split(/\r?\n/)
+    .map((line) => {
+      const [keyword, tag] = line.split("|");
+      return { keyword: String(keyword || "").trim(), tag: String(tag || "").trim().slice(0, 32) };
+    })
+    .filter((item) => item.keyword && item.tag);
+}
+
+async function autoTagContact(env, settings, { chatId, botId, text }) {
+  if (String(settings.feature_auto_tag || "1") !== "1") return "";
+  const rules = parseTagRules(settings.auto_tag_rules);
+  if (!rules.length) return "";
+  const row = await env.DB.prepare("SELECT tags FROM contacts WHERE chat_id = ? AND bot_id = ?")
+    .bind(chatId, botId)
+    .first();
+  if (!row) return "";
+  const tags = String(row.tags || "")
+    .split(",")
+    .map((tag) => tag.trim())
+    .filter(Boolean);
+  const lower = String(text || "").toLowerCase();
+  let added = "";
+  for (const rule of rules) {
+    if (!lower.includes(rule.keyword.toLowerCase())) continue;
+    if (tags.includes(rule.tag)) continue;
+    tags.push(rule.tag);
+    added = rule.tag;
+  }
+  if (!added) return "";
+  await env.DB.prepare("UPDATE contacts SET tags = ? WHERE chat_id = ? AND bot_id = ?")
+    .bind(tags.slice(0, 20).join(","), chatId, botId)
+    .run();
+  return added;
+}
+
+function phoneIn(text) {
+  const match = String(text || "").match(/(?:\+98|0098|0)?9\d{9}/);
+  if (!match) return "";
+  const digits = match[0].replace(/\D/g, "");
+  if (digits.length === 11 && digits.startsWith("0")) return digits;
+  if (digits.length === 10) return `0${digits}`;
+  if (digits.length === 12 && digits.startsWith("98")) return `0${digits.slice(2)}`;
+  if (digits.length === 14 && digits.startsWith("0098")) return `0${digits.slice(4)}`;
+  return "";
+}
+
+async function captureLead(env, settings, { from, text, botId }) {
+  if (String(settings.feature_lead_capture || "1") !== "1") return false;
+  const phone = phoneIn(text);
+  if (!phone) return false;
+  const existing = await env.DB.prepare("SELECT id FROM leads WHERE contact = ? AND created_at >= ?")
+    .bind(phone, Date.now() - 30 * 86400_000)
+    .first();
+  if (existing) return false;
+  const name = [from?.first_name, from?.last_name].filter(Boolean).join(" ").slice(0, 80) || "مخاطب تلگرام";
+  await env.DB.prepare(
+    "INSERT INTO leads(name, contact, message, source, status, note, ip, created_at, updated_at) VALUES (?, ?, ?, ?, 'new', '', '', ?, ?)"
+  )
+    .bind(name, phone, String(text || "").slice(0, 500), botId === "main" ? "bot" : `bot:${botId}`, Date.now(), Date.now())
+    .run();
+  return true;
+}
+
+async function escalateUrgent(env, settings, { chatId, from, text, botId }) {
+  if (String(settings.feature_urgent || "1") !== "1") return false;
+  const keywords = String(settings.urgent_keywords || "")
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
+  if (!keywords.length) return false;
+  const lower = String(text || "").toLowerCase();
+  const hit = keywords.find((keyword) => lower.includes(keyword.toLowerCase()));
+  if (!hit) return false;
+  const adminId = String(settings.admin_chat_id || "").trim();
+  if (!adminId) return false;
+  const who = [from?.first_name, from?.last_name].filter(Boolean).join(" ") || "کاربر";
+  await tg(env, "sendMessage", {
+    chat_id: /^-?\d+$/.test(adminId) ? Number(adminId) : adminId,
+    text: `🚨 پیام فوری (${hit})\n\n👤 ${who}${from?.username ? ` (@${from.username})` : ""}\n🆔 ${chatId}\n\n${String(text).slice(0, 800)}`,
+    link_preview_options: { is_disabled: true },
+  });
+  await autoTagContact(env, settings, { chatId, botId, text: hit });
+  return true;
+}
+
+async function engageContact(env, settings, { chatId, from, text, botId, contact }) {
+  if (!contact) return;
+  await autoTagContact(env, settings, { chatId, botId, text });
+  await captureLead(env, settings, { from, text, botId });
+  await escalateUrgent(env, settings, { chatId, from, text, botId });
+}
+
+/* ---- chats the bot sits in, and the cleanup of stale ones ---------- */
+
+const CHAT_SCOPES = {
+  groups: ["group", "supergroup"],
+  channels: ["channel"],
+  both: ["group", "supergroup", "channel"],
+};
+
+async function trackBotChat(env, botId, chat) {
+  const chatId = String(chat?.id ?? "").trim();
+  if (!/^-?\d{3,20}$/.test(chatId)) return null;
+  const type = String(chat.type || "group");
+  if (type === "private") return null;
+  const now = Date.now();
+  await env.DB.prepare(
+    `INSERT INTO bot_chats(bot_id, chat_id, title, type, username, status, auto_leave, last_activity_at, added_at)
+     VALUES (?, ?, ?, ?, ?, 'active', 1, ?, ?)
+     ON CONFLICT(bot_id, chat_id) DO UPDATE SET
+       title = excluded.title,
+       type = excluded.type,
+       username = excluded.username,
+       status = CASE WHEN bot_chats.status = 'left' THEN 'active' ELSE bot_chats.status END,
+       last_activity_at = excluded.last_activity_at`
+  )
+    .bind(botId, chatId, String(chat.title || chat.username || "").slice(0, 120), type, String(chat.username || ""), now, now)
+    .run();
+  return chatId;
+}
+
+async function handleMyChatMember(env, update, botId = "main") {
+  const chat = update?.chat;
+  const status = String(update?.new_chat_member?.status || "");
+  if (!chat || !status) return;
+  if (["member", "administrator", "creator", "restricted"].includes(status)) {
+    await trackBotChat(env, botId, chat);
+    return;
+  }
+  if (["left", "kicked"].includes(status)) {
+    await env.DB.prepare("UPDATE bot_chats SET status = 'left', left_at = ? WHERE bot_id = ? AND chat_id = ?")
+      .bind(Date.now(), botId, String(chat.id))
+      .run();
+  }
+}
+
+async function chatCleanupCandidates(env, { botId = "main", days = 30, scope = "both" } = {}) {
+  const types = CHAT_SCOPES[scope] || CHAT_SCOPES.both;
+  const windowDays = Math.max(1, Math.min(365, Number(days) || 30));
+  const cutoff = Date.now() - windowDays * 86400_000;
+  const { results } = await env.DB.prepare(
+    `SELECT * FROM bot_chats WHERE bot_id = ? AND status = 'active' AND auto_leave = 1
+       AND type IN (${types.map(() => "?").join(",")}) AND last_activity_at < ?
+     ORDER BY last_activity_at ASC LIMIT 100`
+  )
+    .bind(botId, ...types, cutoff)
+    .all();
+  return results || [];
+}
+
+async function leaveBotChat(env, row) {
+  const token = row.bot_id === "main" ? await resolveMainBotToken(env) : await botToken(env, row.bot_id);
+  if (!token) return { ok: false, error: "توکن ربات در دسترس نیست." };
+  const chatId = /^-?\d+$/.test(String(row.chat_id)) ? Number(row.chat_id) : row.chat_id;
+  const result = await tg(env, "leaveChat", { chat_id: chatId }, token);
+  if (result.ok || result.simulated) {
+    await env.DB.prepare("UPDATE bot_chats SET status = 'left', left_at = ? WHERE id = ?")
+      .bind(Date.now(), row.id)
+      .run();
+    return { ok: true };
+  }
+  return { ok: false, error: String(result.description || "leaveChat ناموفق بود.") };
+}
+
+function chatRowView(row) {
+  return {
+    id: Number(row.id),
+    chatId: row.chat_id,
+    title: row.title || "",
+    type: row.type,
+    username: row.username || "",
+    status: row.status,
+    autoLeave: Number(row.auto_leave) === 1,
+    lastActivityAt: Number(row.last_activity_at || 0),
+    leftAt: Number(row.left_at || 0),
+    daysIdle: Math.floor((Date.now() - Number(row.last_activity_at || 0)) / 86400_000),
+  };
+}
+
+async function runChatCleanup(env, { botId = "main", days, scope, mode = "preview", ids = null } = {}) {
+  const candidates = await chatCleanupCandidates(env, { botId, days, scope });
+  const wanted = Array.isArray(ids) && ids.length ? ids.map(String) : null;
+  const list = wanted ? candidates.filter((row) => wanted.includes(String(row.chat_id))) : candidates;
+  const preview = list.map(chatRowView);
+  if (mode !== "run") return { botId, mode: "preview", candidates: preview, left: [] };
+  const left = [];
+  const errors = [];
+  for (const row of list) {
+    const result = await leaveBotChat(env, row);
+    if (result.ok) left.push(row.chat_id);
+    else errors.push({ chatId: row.chat_id, error: result.error });
+  }
+  await saveSettings(env, { cleanup_last_run: String(Date.now()) });
+  await logAudit(env, "chats.cleanup", `${botId} · ${left.length}/${list.length}`, "panel");
+  return { botId, mode: "run", candidates: preview, left, errors };
+}
+
+async function runChatCleanupJobs(env) {
+  const settings = await getSettings(env);
+  if (String(settings.cleanup_enabled || "0") !== "1" || settings.cleanup_mode !== "auto") return;
+  const now = Date.now();
+  if (now - Number(settings.cleanup_last_run || 0) < 86400_000) return;
+  await saveSettings(env, { cleanup_last_run: String(now) });
+  const { results } = await env.DB.prepare("SELECT DISTINCT bot_id FROM bot_chats").all();
+  for (const row of results || []) {
+    const result = await runChatCleanup(env, {
+      botId: row.bot_id,
+      days: Number(settings.cleanup_days || 30),
+      scope: settings.cleanup_scope || "both",
+      mode: "run",
+    });
+    const owner = await tenantOfBot(env, row.bot_id);
+    if (owner && result.left.length) {
+      await notifyCustomer(env, owner, `🧹 ${result.left.length} گروه/کانال بی‌استفاده پاک‌سازی شد.`);
+    }
+  }
+}
+
+/* ---- follow-ups, digests and the feature job loop ------------------ */
+
+async function runFollowupJobs(env) {
+  const settings = await getSettings(env);
+  if (String(settings.feature_followup || "0") !== "1") return;
+  const hours = Math.max(1, Math.min(168, Number(settings.followup_hours || 24)));
+  const text = String(settings.followup_text || "").trim();
+  if (!text) return;
+  const now = Date.now();
+  const cutoff = now - hours * 3600_000;
+  const { results } = await env.DB.prepare(
+    `SELECT c.chat_id, c.bot_id, c.last_seen FROM contacts c
+       JOIN bots b ON b.id = c.bot_id
+       JOIN customers cu ON cu.id = b.customer_id
+     WHERE c.unread > 0 AND c.blocked = 0
+       AND c.last_seen < ? AND c.last_seen > ?
+       AND c.last_followup_at < c.last_seen
+       AND cu.status = 'active' AND cu.expires_at > ?
+     ORDER BY c.last_seen ASC LIMIT 20`
+  )
+    .bind(cutoff, now - 30 * 86400_000, now)
+    .all();
+  for (const row of results || []) {
+    const token = await botToken(env, row.bot_id);
+    if (!token) continue;
+    const sent = await sendAndStore(env, row.chat_id, text, "auto", null, { botId: row.bot_id, token });
+    if (!sent.ok) continue;
+    await env.DB.prepare("UPDATE contacts SET last_followup_at = ? WHERE chat_id = ? AND bot_id = ?")
+      .bind(now, row.chat_id, row.bot_id)
+      .run();
+  }
+}
+
+async function sendDailyDigests(env) {
+  const settings = await getSettings(env);
+  if (String(settings.feature_digest || "0") !== "1") return;
+  const now = Date.now();
+  if (now - Number(settings.digest_last_run || 0) < 7200_000) return;
+  const { minutes } = localTimeParts(settings.timezone || "Asia/Tehran", now);
+  const hour = Math.max(0, Math.min(23, Number(settings.digest_hour || 21)));
+  if (minutes < hour * 60) return;
+  await saveSettings(env, { digest_last_run: String(now) });
+  const stamp = dayStamp(now, settings.timezone || "Asia/Tehran");
+  const { results } = await env.DB.prepare(
+    "SELECT * FROM customers WHERE status = 'active' AND notify_telegram = 1 AND telegram_chat_id != ''"
+  ).all();
+  for (const customer of results || []) {
+    if (!(await onceNotice(env, customer.id, "digest", stamp))) continue;
+    const value = await valueStatsFor(env, customer.id, 1);
+    await notifyCustomer(
+      env,
+      customer,
+      `📋 خلاصهٔ امروز\n${value.incoming} پیام دریافتی\n${value.autoReplies} پاسخ خودکار\n${value.conversations} گفتگوی فعال\nحدود ${value.minutesSaved} دقیقه صرفه‌جویی.`
+    );
+  }
+}
+
+async function runFeatureJobs(env) {
+  const settings = await getSettings(env);
+  if (Date.now() - Number(settings.feature_checked_at || 0) >= 15 * 60_000) {
+    await saveSettings(env, { feature_checked_at: String(Date.now()) });
+    await enforceSubscriptionStatuses(env);
+    await runFollowupJobs(env);
+  }
+  await sendDailyDigests(env);
+  await runChatCleanupJobs(env);
+}
+
+/* ---- admin API helpers -------------------------------------------- */
+
+async function adminChats(env, botId = "main") {
+  const settings = await getSettings(env);
+  const scope = ["groups", "channels", "both"].includes(botId) ? "main" : botId;
+  const { results } = await env.DB.prepare(
+    "SELECT * FROM bot_chats WHERE bot_id = ? ORDER BY status ASC, last_activity_at ASC LIMIT 300"
+  )
+    .bind(scope)
+    .all();
+  const days = Number(settings.cleanup_days || 30);
+  const types = CHAT_SCOPES[settings.cleanup_scope || "both"] || CHAT_SCOPES.both;
+  const cutoff = Date.now() - days * 86400_000;
+  return {
+    botId: scope,
+    days,
+    scope: settings.cleanup_scope || "both",
+    mode: settings.cleanup_mode || "preview",
+    enabled: settings.cleanup_enabled === "1",
+    lastRun: Number(settings.cleanup_last_run || 0),
+    chats: (results || []).map((row) => ({
+      ...chatRowView(row),
+      stale: row.status === "active" && Number(row.auto_leave) === 1 && types.includes(row.type) && Number(row.last_activity_at) < cutoff,
+    })),
+  };
+}
+
+async function adminChatCleanup(request, env) {
+  const body = (await readJson(request)) || {};
+  const settings = await getSettings(env);
+  const botId = String(body.botId || "main").trim() || "main";
+  const result = await runChatCleanup(env, {
+    botId,
+    days: Number(body.days || settings.cleanup_days || 30),
+    scope: String(body.scope || settings.cleanup_scope || "both"),
+    mode: body.mode === "run" ? "run" : "preview",
+    ids: Array.isArray(body.ids) ? body.ids : null,
+  });
+  return { ok: true, ...result, ...(await adminChats(env, botId)) };
+}
+
+async function adminChatAction(request, env, chatId, action) {
+  const row = await env.DB.prepare("SELECT * FROM bot_chats WHERE chat_id = ? ORDER BY id DESC LIMIT 1")
+    .bind(String(chatId))
+    .first();
+  if (!row) throw new ApiError(404, "چت پیدا نشد.");
+  if (action === "keep") {
+    const next = row.status === "kept" ? "active" : "kept";
+    await env.DB.prepare("UPDATE bot_chats SET status = ?, auto_leave = ? WHERE id = ?")
+      .bind(next, next === "kept" ? 0 : 1, row.id)
+      .run();
+    await logAudit(env, "chats.keep", `${row.chat_id} · ${next}`, clientIp(request));
+    return { ok: true, status: next, ...(await adminChats(env, row.bot_id)) };
+  }
+  if (action === "leave") {
+    const result = await leaveBotChat(env, row);
+    if (!result.ok) throw new ApiError(409, result.error);
+    await logAudit(env, "chats.leave", row.chat_id, clientIp(request));
+    return { ok: true, ...(await adminChats(env, row.bot_id)) };
+  }
+  if (action === "delete") {
+    await env.DB.prepare("DELETE FROM bot_chats WHERE id = ?").bind(row.id).run();
+    await logAudit(env, "chats.delete", row.chat_id, clientIp(request));
+    return { ok: true, ...(await adminChats(env, row.bot_id)) };
+  }
+  throw new ApiError(400, "عملیات نامعتبر است.");
+}
+
+async function adminSubscriptions(env) {
+  const settings = await getSettings(env);
+  const { results } = await env.DB.prepare("SELECT * FROM customers ORDER BY expires_at ASC LIMIT 500").all();
+  const { results: bots } = await env.DB.prepare("SELECT customer_id FROM bots").all();
+  const counts = new Map();
+  for (const bot of bots || []) {
+    const key = Number(bot.customer_id || 0);
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  return {
+    enforcement: settings.subscription_enforcement === "1",
+    customers: (results || []).map((row) => {
+      const state = subscriptionState(row);
+      return {
+        id: Number(row.id),
+        username: row.username,
+        name: row.name || "",
+        plan: row.plan,
+        status: row.status,
+        expiresAt: effectiveEndsAt(row),
+        daysLeft: state.daysLeft,
+        locked: state.locked,
+        reason: state.reason,
+        bots: counts.get(Number(row.id)) || 0,
+        telegram: row.telegram_chat_id || "",
+      };
+    }),
+  };
+}
+
+async function adminSubscriptionAction(request, env, id) {
+  const customer = await env.DB.prepare("SELECT * FROM customers WHERE id = ?").bind(id).first();
+  if (!customer) throw new ApiError(404, "مشتری پیدا نشد.");
+  let body = {};
+  try {
+    body = (await readJson(request)) || {};
+  } catch {
+    body = {};
+  }
+  const action = String(body.action || "").trim();
+  const months = Math.max(1, Math.min(24, Number(body.months || 1) || 1));
+  if (action === "renew" || action === "activate") {
+    const expires = await renewCustomer(env, customer, months);
+    await notifyCustomer(
+      env,
+      customer,
+      `✅ اشتراک شما تمدید شد و ربات دوباره فعال است.\nاعتبار تا ${new Date(expires).toISOString().slice(0, 10)}`
+    );
+    await logAudit(env, "subscription.renew", `#${customer.id} · ${months} ماه`, clientIp(request));
+    return { ok: true, expiresAt: expires, ...(await adminSubscriptions(env)) };
+  }
+  if (action === "stop") {
+    await env.DB.prepare("UPDATE customers SET status = 'expired', expires_at = ? WHERE id = ?")
+      .bind(Date.now(), customer.id)
+      .run();
+    await notifyCustomer(env, customer, lockedText({}, "expired"));
+    await logAudit(env, "subscription.stop", `#${customer.id} ${customer.username}`, clientIp(request));
+    return { ok: true, ...(await adminSubscriptions(env)) };
+  }
+  throw new ApiError(400, "عملیات نامعتبر است (renew | activate | stop).");
+}
+
+/* Validation for the newer settings keys; called from sanitizeSettings. */
+function applyFeatureSettings(input, out) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return out;
+  for (const key of ["followup_text", "auto_tag_rules", "urgent_keywords", "holiday_dates"]) {
+    if (input[key] === undefined) continue;
+    if (typeof input[key] !== "string") throw new ApiError(400, `مقدار ${key} باید متن باشد.`);
+    out[key] = input[key].slice(0, 1200);
+  }
+  const numbers = {
+    reply_cooldown_sec: [0, 3600],
+    followup_hours: [1, 168],
+    digest_hour: [0, 23],
+    cleanup_days: [1, 365],
+  };
+  for (const [key, range] of Object.entries(numbers)) {
+    if (input[key] === undefined) continue;
+    const value = Number(input[key]);
+    if (!Number.isFinite(value)) throw new ApiError(400, `مقدار ${key} نامعتبر است.`);
+    out[key] = String(Math.min(range[1], Math.max(range[0], Math.round(value))));
+  }
+  if (input.cleanup_mode !== undefined) {
+    out.cleanup_mode = ["off", "preview", "auto"].includes(input.cleanup_mode) ? input.cleanup_mode : "preview";
+  }
+  if (input.cleanup_scope !== undefined) {
+    out.cleanup_scope = ["groups", "channels", "both"].includes(input.cleanup_scope)
+      ? input.cleanup_scope
+      : "both";
+  }
+  if (input.quiet_from !== undefined) out.quiet_from = validClock(input.quiet_from);
+  if (input.quiet_to !== undefined) out.quiet_to = validClock(input.quiet_to);
+  for (const key of [
+    "subscription_enforcement",
+    "subscription_notice",
+    "cleanup_enabled",
+    "feature_cooldown",
+    "feature_auto_tag",
+    "feature_lead_capture",
+    "feature_urgent",
+    "feature_followup",
+    "feature_holidays",
+    "notify_quiet_hours",
+    "feature_digest",
+  ]) {
+    if (input[key] === undefined) continue;
+    out[key] = input[key] === "1" || input[key] === 1 || input[key] === true ? "1" : "0";
+  }
+  return out;
 }
 
 async function runBillingJobs(env) {
@@ -5329,7 +6597,7 @@ async function siteSignup(request, env, url) {
     (await env.DB.prepare("SELECT 1 AS x FROM customer_users WHERE username = ?").bind(username).first());
   if (clash) throw new ApiError(409, "این نام کاربری قبلاً استفاده شده است؛ یکی دیگر انتخاب کنید.");
   const settings = await getSettings(env);
-  const trialDays = Math.max(1, Math.min(30, Number(settings.trial_days || 7) || 7));
+  const trialDays = Math.max(1, Math.min(30, Number(settings.trial_days || 30) || 30));
   const referrer = refCode
     ? await env.DB.prepare("SELECT * FROM customers WHERE referral_code = ?")
         .bind(refCode)
@@ -5482,7 +6750,7 @@ async function adminBotConnect(request, env) {
   await saveSettings(env, { webhook_secret: secret, public_origin: origin });
   const ip = clientIp(request);
 
-  if (!String(env.TELEGRAM_BOT_TOKEN || "").trim()) {
+  if (!(await resolveMainBotToken(env))) {
     await logAudit(env, "bot.connect", "simulated (no token)", ip);
     return json({
       ok: true,
@@ -5519,6 +6787,36 @@ async function adminBotConnect(request, env) {
   return json({ ok: true, simulated: false, username, webhookUrl });
 }
 
+async function updateBioClock(env) {
+  const settings = await getSettings(env);
+  if (String(settings.feature_bio_clock || "0") !== "1") return { ok: true, skipped: true };
+  const tz = settings.timezone || "Asia/Tehran";
+  let nowStr = "";
+  try {
+    nowStr = new Date().toLocaleString("fa-IR", { timeZone: tz, hour: "2-digit", minute: "2-digit", weekday: "long" });
+  } catch {
+    nowStr = new Date().toLocaleString("fa-IR", { hour: "2-digit", minute: "2-digit" });
+  }
+  const base = String(settings.bot_description || "").slice(0, 400);
+  const description = `${base}\n⏰ ${nowStr}`.slice(0, 512);
+  const about = (String(settings.bot_about || "") + ` · ${nowStr}`).slice(0, 120);
+  const results = [];
+  for (const [method, payload] of [
+    ["setMyDescription", { description }],
+    ["setMyShortDescription", { short_description: about }],
+  ]) {
+    const r = await tg(env, method, payload);
+    results.push({ method, ok: !!r.ok, simulated: !!r.simulated, description: r.description || "" });
+  }
+  await logAudit(env, "bot.bio_clock", nowStr, "cron");
+  return { ok: true, results };
+}
+
+async function adminBioClock(request, env) {
+  const result = await updateBioClock(env);
+  return json({ ok: true, ...result });
+}
+
 async function adminBotProfile(request, env) {
   const body = await readJson(request);
   const patch = sanitizeSettings(body?.profile ?? body);
@@ -5546,7 +6844,7 @@ async function adminBotProfile(request, env) {
     ["setMyShortDescription", { short_description: about }],
     ["setChatMenuButton", { menu_button: { type: "commands" } }],
   ];
-  if (commands.length) calls.push(["setMyCommands", { commands }]);
+  if (commands.length && (await getSettings(env)).feature_commands === "1") calls.push(["setMyCommands", { commands }]);
 
   for (const [method, payload] of calls) {
     const result = await tg(env, method, payload);
@@ -5605,7 +6903,7 @@ async function botSummaryForTelegram(env) {
   const { results } = await env.DB.prepare("SELECT * FROM bots ORDER BY created_at DESC").all();
   const rows = results || [];
   const settings = await getSettings(env);
-  const tokenReady = Boolean(String(env.TELEGRAM_BOT_TOKEN || "").trim());
+  const tokenReady = Boolean(await resolveMainBotToken(env));
   const lines = [
     `• @${settings.bot_username || "ربات اصلی"} — ${tokenReady ? "توکن دارد" : "بدون توکن"} (اصلی)`,
   ];
@@ -5733,9 +7031,10 @@ async function collectBotHealth(env) {
 
 async function botList(env, origin = "") {
   const settings = await getSettings(env);
-  const tokenConfigured = Boolean(String(env.TELEGRAM_BOT_TOKEN || "").trim());
+  const resolvedToken = await resolveMainBotToken(env);
+  const tokenConfigured = Boolean(resolvedToken);
   const hook = tokenConfigured
-    ? await webhookHealth(env, env.TELEGRAM_BOT_TOKEN, settings.webhook_secret)
+    ? await webhookHealth(env, resolvedToken, settings.webhook_secret)
     : {
         checked: false,
         configured: false,
@@ -6127,7 +7426,7 @@ async function createSiteLead(request, env, url) {
           text: `📬 سرنخ تازه از سایت\n\n${name}\n${contact}\n\n${message || "—"}`,
           link_preview_options: { is_disabled: true },
         },
-        String(env.TELEGRAM_BOT_TOKEN || "").trim() || null
+        (await resolveMainBotToken(env)) || null
       );
     } catch {
       /* notification is best effort */
@@ -6300,6 +7599,7 @@ async function handleAdminApi(request, env, url, session = null) {
   if (path === "/api/admin/overview" && method === "GET") return json(await adminOverview(env, url.origin));
   if (path === "/api/admin/settings" && method === "GET") return json(await adminSettings(env));
   if (path === "/api/admin/settings" && method === "PUT") return json(await adminSaveSettings(request, env));
+  if (path === "/api/admin/bio-clock" && method === "POST") return json(await adminBioClock(request, env));
   if (path === "/api/admin/rules" && method === "GET") return json(await adminRules(env));
   if (path === "/api/admin/rules" && method === "POST") return json(await adminCreateRule(request, env));
   if ((match = path.match(/^\/api\/admin\/rules\/(\d+)$/))) {
@@ -6387,6 +7687,15 @@ async function handleAdminApi(request, env, url, session = null) {
     if (!isAdmin) throw new ApiError(403, "مدیریت تخفیف‌ها فقط برای نقش مدیر مجاز است.");
     if (method === "DELETE") return json(await adminDeleteDiscount(request, env, match[1]));
   }
+  if (path === "/api/admin/gift-codes") {
+    if (!isAdmin) throw new ApiError(403, "مدیریت کدهای هدیه فقط برای مدیر مجاز است.");
+    if (method === "GET") return json(await adminGiftCodes(env));
+    if (method === "POST") return json(await adminCreateGiftCode(request, env));
+  }
+  if ((match = path.match(/^\/api\/admin\/gift-codes\/([A-Za-z0-9_-]{2,24})$/))) {
+    if (!isAdmin) throw new ApiError(403, "مدیریت کدهای هدیه فقط برای مدیر مجاز است.");
+    if (method === "DELETE") return json(await adminDeleteGiftCode(request, env, match[1]));
+  }
   if (path === "/api/admin/site" || path === "/api/admin/site/stats") {
     if (!isAdmin) throw new ApiError(403, "مدیریت سایت فقط برای مدیر سایت مجاز است.");
     if (method === "GET") return json(await adminSite(env));
@@ -6425,6 +7734,24 @@ async function handleAdminApi(request, env, url, session = null) {
     if (method === "DELETE") return json(await botRemove(request, env, match[1]));
   }
 
+  if (path === "/api/admin/chats" && method === "GET") {
+    return json(await adminChats(env, String(url.searchParams.get("botId") || "main")));
+  }
+  if (path === "/api/admin/chats/cleanup" && method === "POST") {
+    return json(await adminChatCleanup(request, env));
+  }
+  if ((match = path.match(/^\/api\/admin\/chats\/(-?\d{3,20})\/(keep|leave|delete)$/))) {
+    if (method === "POST" || method === "DELETE") {
+      return json(await adminChatAction(request, env, match[1], match[2]));
+    }
+  }
+  if (path === "/api/admin/subscriptions" && method === "GET") {
+    return json(await adminSubscriptions(env));
+  }
+  if ((match = path.match(/^\/api\/admin\/customers\/(\d+)\/subscription$/)) && method === "POST") {
+    if (!isAdmin) throw new ApiError(403, "مدیریت اشتراک فقط برای نقش مدیر مجاز است.");
+    return json(await adminSubscriptionAction(request, env, Number(match[1])));
+  }
   throw new ApiError(404, "مسیر پیدا نشد.");
 }
 
@@ -6464,6 +7791,10 @@ async function handlePortalApi(request, env, url, session) {
   if (path === "/api/portal/billing/checkout" && method === "POST") {
     requirePortalOwner(session);
     return json(await portalCheckout(request, env, session, url));
+  }
+  if (path === "/api/portal/billing/coin" && method === "POST") {
+    requirePortalOwner(session);
+    return json(await portalCoinSubscribe(request, env, session));
   }
   if (path === "/api/portal/account" && method === "PUT") {
     return json(await portalSaveAccount(request, env, session));
@@ -6538,7 +7869,7 @@ async function handlePortalApi(request, env, url, session) {
 /* public API + webhook                                                */
 /* ------------------------------------------------------------------ */
 
-async function handleWebhook(request, env, secret) {
+async function handleWebhook(request, env, secret, ctx = null) {
   const settings = await getSettings(env);
   let botId = "main";
   let token = null;
@@ -6567,11 +7898,31 @@ async function handleWebhook(request, env, secret) {
   } catch {
     return json({ ok: false, error: "invalid_json" }, 400);
   }
-  try {
-    await handleTelegramUpdate(env, update, { botId, token, origin: new URL(request.url).origin });
-  } catch (error) {
-    await logAudit(env, "webhook.error", String(error?.message || error), "telegram");
+  const processUpdate = async () => {
+    try {
+      await handleTelegramUpdate(env, update, { botId, token, origin: new URL(request.url).origin });
+    } catch (error) {
+      // Telegram retries an update only when the webhook itself fails, but the
+      // duplicate guard would then drop it. Freeing the id lets the retry do
+      // the work instead of losing the customer's message.
+      if (update.update_id != null) {
+        await env.DB.prepare("DELETE FROM processed_updates WHERE update_id = ?")
+          .bind(update.update_id)
+          .run()
+          .catch(() => {});
+      }
+      await logAudit(env, "webhook.error", String(error?.message || error), "telegram");
+    }
+  };
+  // Answering Telegram before the rules run keeps the webhook quick, so a slow
+  // D1 query never becomes a Telegram timeout and a resent update. Workers keep
+  // the request alive through waitUntil; the plain node runtime used by the
+  // local preview has none and simply waits, which keeps it deterministic.
+  if (ctx && typeof ctx.waitUntil === "function") {
+    ctx.waitUntil(processUpdate());
+    return json({ ok: true });
   }
+  await processUpdate();
   return json({ ok: true });
 }
 
@@ -6580,9 +7931,25 @@ async function handleApi(request, env, url, ctx) {
   const method = request.method.toUpperCase();
   const path = url.pathname;
 
+  // سلف‌بات: موتور پایتون با ENGINE_TOKEN به صف کارها وصل می‌شود و پنل مالک
+  // با نشست پنل مادر. هیچ مسیر مشتری/مستأجر در این بخش وجود ندارد.
+  if (path.startsWith("/api/selfbot/")) {
+    await ensureSelfBotSchema(env);
+    const engineRoute = path.startsWith("/api/selfbot/engine/");
+    const session = engineRoute ? null : await isAuthed(request, env);
+    if (!engineRoute && !session) {
+      return json({ error: "unauthorized", message: "ابتدا وارد شوید." }, 401);
+    }
+    if (!engineRoute && method !== "GET" && method !== "HEAD") {
+      const origin = request.headers.get("origin");
+      if (origin && origin !== url.origin) return json({ error: "forbidden_origin" }, 403);
+    }
+    return handleSelfBotRequest(request, env, url, { isOwner: Boolean(session) });
+  }
+
   if (path === "/api/public/config" && method === "GET") {
     const settings = await getSettings(env);
-    const tokenConfigured = Boolean(String(env.TELEGRAM_BOT_TOKEN || "").trim());
+    const tokenConfigured = Boolean(await resolveMainBotToken(env));
     const business = await env.DB.prepare(
       "SELECT 1 AS ok FROM business_connections WHERE is_enabled = 1 LIMIT 1"
     ).first();
@@ -6637,7 +8004,7 @@ async function handleApi(request, env, url, ctx) {
   }
 
   const webhookMatch = path.match(/^\/api\/tg\/([A-Za-z0-9_-]{8,128})$/);
-  if (webhookMatch && method === "POST") return handleWebhook(request, env, webhookMatch[1]);
+  if (webhookMatch && method === "POST") return handleWebhook(request, env, webhookMatch[1], ctx);
 
   if (path.startsWith("/api/portal/")) {
     const session = await portalAuthed(request, env);
@@ -6685,6 +8052,11 @@ async function handleApi(request, env, url, ctx) {
       if (ctx?.waitUntil) ctx.waitUntil(billing);
       else await billing;
     }
+    // Subscription expiry, follow-ups, digests and the daily cleanup also run
+    // here so hosts without a cron trigger still enforce the plan.
+    const featureSweep = runFeatureJobs(env).catch(() => {});
+    if (ctx?.waitUntil) ctx.waitUntil(featureSweep);
+    else await featureSweep;
     return handleAdminApi(request, env, url, session);
   }
 
@@ -6700,6 +8072,30 @@ async function servePanel(request, env) {
   const asset = await env.ASSETS.fetch(new Request(assetUrl.toString(), { method: "GET" }));
   if (!asset.ok) {
     return new Response("پنل ساخته نشده است. ابتدا build بگیرید.", { status: 503 });
+  }
+  const headers = new Headers(asset.headers);
+  headers.set("content-type", "text/html; charset=utf-8");
+  headers.set("cache-control", "no-store, max-age=0");
+  headers.set("x-robots-tag", "noindex, nofollow, noarchive");
+  headers.set("referrer-policy", "no-referrer");
+  headers.set("x-frame-options", "DENY");
+  headers.set("x-content-type-options", "nosniff");
+  headers.set("content-security-policy", PANEL_CSP);
+  // The self-bot dashboard is its own page; link it from the secret panel only.
+  const html = (await asset.text()).replace(
+    "{{SELFBOT_LINK}}",
+    `/p/${encodeURIComponent((env.PANEL_SECRET || "").trim())}/selfbot`
+  );
+  return new Response(html, { status: 200, headers });
+}
+
+async function serveSelfBotPanel(request, env) {
+  const assetUrl = new URL(request.url);
+  assetUrl.pathname = "/selfbot.html";
+  assetUrl.search = "";
+  const asset = await env.ASSETS.fetch(new Request(assetUrl.toString(), { method: "GET" }));
+  if (!asset.ok) {
+    return new Response("پنل سلف‌بات ساخته نشده است. ابتدا build بگیرید.", { status: 503 });
   }
   const headers = new Headers(asset.headers);
   headers.set("content-type", "text/html; charset=utf-8");
@@ -6758,7 +8154,9 @@ export default {
       await ensureSchema(env);
       await processPendingBroadcasts(env);
       await runBillingJobs(env);
+      await runFeatureJobs(env);
       await refreshBusinessConnections(env, { notify: true });
+      await updateBioClock(env).catch(() => {});
       await saveSettings(env, { business_checked_at: String(Date.now()) });
     } catch (error) {
       await logAudit(env, "business.check_failed", String(error?.message || error), "cron");
@@ -6784,6 +8182,10 @@ export default {
         if (path === portalPath || path === `${portalPath}/`) {
           return await servePortal(request, env);
         }
+        const selfBotPath = `${panelPath}/selfbot`;
+        if (path === selfBotPath || path === `${selfBotPath}/`) {
+          return await serveSelfBotPanel(request, env);
+        }
         if (path === "/p" || path.startsWith("/p/")) {
           return new Response("Not found", { status: 404 });
         }
@@ -6797,7 +8199,9 @@ export default {
         path === "/admin" ||
         path === "/panel" ||
         path === "/customer.html" ||
-        path === "/customer"
+        path === "/customer" ||
+        path === "/selfbot.html" ||
+        path === "/selfbot"
       ) {
         return new Response("Not found", { status: 404 });
       }

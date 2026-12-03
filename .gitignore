@@ -15,3 +15,14 @@ public/*.zip
 # local Cloudflare panel credentials
 .cloudflare-panel.txt
 .telegram-token
+
+# python
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# deployment artifacts
+deploy/k8s/secret.yaml
+*.sqlite
+*.sqlite-*
+backups/

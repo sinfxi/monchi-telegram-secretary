@@ -1996,3 +1996,152 @@ ol {
     grid-template-columns: 1fr;
   }
 }
+
+/* ---------------- 3D enhancement ---------------- */
+body {
+  perspective: 1000px;
+  overflow-x: hidden;
+}
+
+.layer-3d {
+  perspective: 1000px;
+  overflow: visible;
+}
+
+.layer-3d > * {
+  transform-style: preserve-3d;
+}
+
+.glass-card {
+  transform-style: preserve-3d;
+  transition: transform 0.3s cubic-bezier(0.23, 1, 0.32, 1), box-shadow 0.3s ease;
+}
+
+.glass-card:hover {
+  transform: translateZ(12px) scale(1.01);
+  box-shadow: 0 30px 60px rgba(45, 71, 53, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+}
+
+/* -- feature-card base (glass via .glass-card class) -- */
+.feature-card {
+  padding: 24px;
+  border-radius: 24px;
+  transform-style: preserve-3d;
+  transition: transform 0.3s cubic-bezier(0.23, 1, 0.32, 1), box-shadow 0.3s ease;
+}
+
+.feature-card:hover {
+  transform: translateZ(10px) scale(1.02);
+  box-shadow: 0 32px 64px rgba(45, 71, 53, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+}
+
+/* -- stat-card base -- */
+.stat-card {
+  padding: 16px;
+  border-radius: 16px;
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.76), rgba(255, 255, 255, 0.4));
+  border: 1px solid var(--glass-line);
+  box-shadow: 0 22px 55px rgba(45, 71, 53, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  transform-style: preserve-3d;
+  transition: transform 0.3s ease, box-shadow 0.3s ease;
+}
+
+.stat-card:hover {
+  transform: translateZ(6px) scale(1.01);
+  box-shadow: 0 24px 48px rgba(45, 71, 53, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+}
+
+.btn {
+  transform-style: preserve-3d;
+}
+
+.btn:active {
+  transform: translateZ(2px) scale(0.98);
+}
+
+.panel-lock {
+  transform-style: preserve-3d;
+  transition: transform 0.3s ease, box-shadow 0.3s ease;
+}
+
+.panel-lock:hover {
+  transform: translateZ(8px);
+  box-shadow: 0 40px 80px rgba(45, 71, 53, 0.2), inset 0 1px 0 #fff;
+}
+
+.reason {
+  transform-style: preserve-3d;
+  transition: transform 0.25s ease, box-shadow 0.25s ease;
+}
+
+.reason:hover {
+  transform: translateZ(10px) scale(1.02);
+  box-shadow: 0 30px 60px rgba(45, 71, 53, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+}
+
+.step {
+  transform-style: preserve-3d;
+  transition: transform 0.25s ease, box-shadow 0.25s ease;
+}
+
+.step:hover {
+  transform: translateZ(8px);
+  box-shadow: 0 26px 52px rgba(45, 71, 53, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+}
+
+.faq-item {
+  transform-style: preserve-3d;
+  transition: transform 0.18s ease, box-shadow 0.18s ease;
+}
+
+.faq-item:hover {
+  transform: translateZ(6px);
+}
+
+.hero-visual {
+  transform-style: preserve-3d;
+  perspective: 1000px;
+}
+
+.link-panel {
+  transform-style: preserve-3d;
+  transition: transform 0.3s ease, box-shadow 0.3s ease;
+}
+
+.link-panel:hover {
+  transform: translateZ(8px) rotateY(2deg);
+  box-shadow: 0 40px 80px rgba(45, 71, 53, 0.2), inset 0 1px 0 #fff;
+}
+
+.aurora span {
+  backface-visibility: hidden;
+  box-shadow: 0 0 80px rgba(0, 0, 0, 0.1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .glass-card:hover,
+  .feature-card:hover,
+  .stat-card:hover,
+  .panel-lock:hover,
+  .reason:hover,
+  .step:hover,
+  .faq-item:hover,
+  .link-panel:hover {
+    transform: none !important;
+  }
+}
+
+@media (max-width: 940px) {
+  .link-panel:hover {
+    transform: none;
+  }
+}
+
+/* Glassmorphism global */
+.glass { background: rgba(255,255,255,0.06); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); border: 1px solid rgba(255,255,255,0.12); border-radius: 12px; }
+.dark .glass { background: rgba(15,23,42,0.5); border-color: rgba(255,255,255,0.06); }
+.glass-card { background: rgba(255,255,255,0.08); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); border: 1px solid rgba(255,255,255,0.14); border-radius: 10px; }
+.glass-card:hover { box-shadow: 0 8px 25px rgba(0,0,0,0.12); }
+.glass-input { background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.1); border-radius: 8px; }
+.glass-input:focus { border-color: #6366f1; box-shadow: 0 0 0 3px rgba(99,102,241,0.15); }
+@media (prefers-reduced-motion: reduce) { .glass-card { transition: none; } }

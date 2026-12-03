@@ -94,6 +94,16 @@ let result = await json("/api/auth/login", {
 cookie = String(result.response.headers.get("set-cookie") || "").split(";")[0];
 check("ورود برقرار است", result.response.status === 200 && cookie.includes("monchi_session"));
 
+// Automation now requires a paid panel, so this owner account is a customer.
+const seedNow = Date.now();
+await env.DB.prepare(
+  "INSERT INTO customers(username, name, pass_hash, plan, status, price, bot_limit, expires_at, session_epoch, note, created_at, last_login) VALUES (?, ?, ?, ?, 'active', ?, ?, ?, 0, '', ?, 0)"
+)
+  .bind("bizowner", "Owner", "x", "pro", 0, 5, seedNow + 30 * 86400_000, seedNow)
+  .run();
+await env.DB.prepare("UPDATE customers SET telegram_chat_id = '42', notify_telegram = 1 WHERE username = 'bizowner'")
+  .run();
+
 result = await json("/api/admin/bot/connect", { method: "POST" });
 const setWebhook = calls.find((item) => item.method === "setWebhook");
 check("اتصال ربات موفق است", result.response.status === 200 && result.data.simulated === false);
@@ -288,6 +298,48 @@ check(
   "اتصال و قطع اتصال در رویدادها ثبت شده",
   result.data.events.some((event) => event.action === "business.connected") &&
     result.data.events.some((event) => event.action === "business.disabled")
+);
+
+/* expired subscription must stop automation even with Business connected */
+connection = { ...connection, is_enabled: true, rights: { can_reply: true } };
+await call(webhookPath, {
+  method: "POST",
+  body: { update_id: 906, business_connection: connection },
+  useCookie: false,
+});
+await env.DB.prepare("UPDATE customers SET expires_at = ? WHERE username = 'bizowner'")
+  .bind(Date.now() - 1000)
+  .run();
+const beforeExpired = businessSends().length;
+await call(webhookPath, {
+  method: "POST",
+  body: {
+    update_id: 907,
+    business_message: {
+      message_id: 14,
+      business_connection_id: connection.id,
+      from: { id: 777, is_bot: false, first_name: "Customer", username: "customer" },
+      chat: { id: 777, type: "private", first_name: "Customer", username: "customer" },
+      date: Math.floor(Date.now() / 1000),
+      text: "قیمت چنده؟",
+    },
+  },
+  useCookie: false,
+});
+const expiredSend = businessSends().at(-1);
+check(
+  "اشتراک منقضی، پاسخ خودکار Business را متوقف می‌کند",
+  businessSends().length === beforeExpired + 1 &&
+    expiredSend?.body.text.includes("اشتراک") &&
+    !expiredSend?.body.text.includes("۲۵۰"),
+  JSON.stringify(expiredSend?.body?.text || "")
+);
+const expiredMessages = await json("/api/admin/conversations/777/messages");
+const latestMessage = (expiredMessages.data?.messages || []).at(-1);
+check(
+  "آخرین پیام در حالت منقضی، پاسخ قاعده نیست",
+  Boolean(latestMessage) && !String(latestMessage.text || "").includes("۲۵۰"),
+  JSON.stringify(latestMessage?.text || "")
 );
 
 globalThis.fetch = originalFetch;
