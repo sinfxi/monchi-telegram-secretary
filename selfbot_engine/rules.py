@@ -25,6 +25,7 @@ class Rule:
     response: str
     cooldown_seconds: int
     max_per_hour: int
+    forward_to: str = ""
     _regex: re.Pattern | None = field(default=None, compare=False, repr=False)
 
     def allows_scope(self, chat_type: str) -> bool:
@@ -73,6 +74,11 @@ def _parse_rule(raw: dict) -> Rule:
     response = str(raw.get("response") or "")
     if action == "reply" and not response.strip():
         raise ValueError("برای پاسخ، متن پاسخ لازم است.")
+    forward_to = ""
+    if action == "forward":
+        forward_to = str(raw.get("forward_to") or "").strip()[:64]
+        if not forward_to:
+            raise ValueError("برای بازفرست، مقصد لازم است.")
     return Rule(
         id=int(raw.get("id") or 0),
         name=str(raw.get("name") or "قاعده"),
@@ -83,6 +89,7 @@ def _parse_rule(raw: dict) -> Rule:
         response=response[:MAX_TEXT],
         cooldown_seconds=_clamp(raw.get("cooldown_seconds"), 0, 86_400, 30),
         max_per_hour=_clamp(raw.get("max_per_hour"), 1, 600, 20),
+        forward_to=forward_to,
         _regex=regex,
     )
 

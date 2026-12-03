@@ -173,11 +173,21 @@ function ruleForm() {
     chat_scope: $("#sbRuleScope").value,
     action: $("#sbRuleAction").value,
     response: $("#sbRuleResponse").value.trim(),
+    forward_to: $("#sbRuleForward").value.trim(),
     cooldown_seconds: Number($("#sbRuleCooldown").value || 30),
     max_per_hour: Number($("#sbRuleMax").value || 20),
     enabled: $("#sbRuleEnabled").checked,
   };
 }
+
+function syncForwardField() {
+  const isForward = $("#sbRuleAction").value === "forward";
+  $("#sbRuleForwardField").classList.toggle("hidden", !isForward);
+  $("#sbRuleForward").required = isForward;
+}
+
+$("#sbRuleAction").addEventListener("change", syncForwardField);
+syncForwardField();
 
 async function loadRules() {
   const data = await api("/api/selfbot/rules");
@@ -196,7 +206,11 @@ async function loadRules() {
           <p class="sb-item-meta">
             ${escapeHtml(MATCH_LABELS[rule.match_type] || rule.match_type)}: ${escapeHtml(match)} ·
             ${escapeHtml(SCOPE_LABELS[rule.chat_scope] || rule.chat_scope)} ·
-            ${escapeHtml(ACTION_LABELS[rule.action] || rule.action)} ·
+            ${escapeHtml(ACTION_LABELS[rule.action] || rule.action)}${
+              rule.action === "forward" && rule.forward_to
+                ? ` → ${escapeHtml(rule.forward_to)}`
+                : ""
+            } ·
             ${faNum.format(rule.max_per_hour)} در ساعت
           </p>
           ${rule.response ? `<p class="sb-item-body">${escapeHtml(rule.response)}</p>` : ""}
@@ -220,7 +234,9 @@ $("#sbRuleForm").addEventListener("submit", async (event) => {
     $("#sbRuleForm").reset();
     $("#sbRuleCooldown").value = "30";
     $("#sbRuleMax").value = "20";
+    $("#sbRuleForward").value = "";
     $("#sbRuleEnabled").checked = true;
+    syncForwardField();
     await Promise.all([loadRules(), loadOverview()]);
   } catch (error) {
     toast(error.message);

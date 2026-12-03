@@ -160,6 +160,27 @@ def test_incoming_scope_and_global_cap():
     assert asyncio.run(bot.on_incoming(third)) is False
 
 
+def test_forward_action_uses_the_rule_target():
+    rules = [
+        {
+            "id": 4,
+            "name": "بازفرست فاکتور",
+            "match_type": "keyword",
+            "pattern": "فاکتور",
+            "chat_scope": "all",
+            "action": "forward",
+            "response": "",
+            "forward_to": "123456",
+            "cooldown_seconds": 0,
+            "max_per_hour": 10,
+        }
+    ]
+    bot = make_engine(api=FakeApi(rules=rules))
+    event = FakeEvent("فاکتور را بفرست")
+    assert asyncio.run(bot.on_incoming(event)) is True
+    assert event.forwarded == [123456]
+
+
 def test_mark_read_action():
     rules = [
         {

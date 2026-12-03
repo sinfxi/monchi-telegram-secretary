@@ -224,7 +224,61 @@ const run = (async () => {
   });
   check("شناسهٔ گفتگوی نامعتبر رد می‌شود", result.status === 400, `status=${result.status}`);
 
-  // 9. panel routes stay closed on the public paths
+  // 9. forward rules need a real destination
+  result = await call("/api/selfbot/rules", {
+    method: "POST",
+    body: { name: "بازفرست", match_type: "keyword", pattern: "فاکتور", action: "forward" },
+  });
+  check("بازفرست بدون مقصد رد می‌شود", result.status === 400, `status=${result.status}`);
+
+  result = await call("/api/selfbot/rules", {
+    method: "POST",
+    body: {
+      name: "بازفرست فاکتور",
+      match_type: "keyword",
+      pattern: "فاکتور",
+      action: "forward",
+      forward_to: "@myarchive",
+    },
+  });
+  check("بازفرست با مقصد ذخیره می‌شود", result.status === 200 && result.data?.id > 0);
+  const forwardRuleId = result.data?.id || 0;
+  result = await call("/api/selfbot/engine/rules", { token: vars.ENGINE_TOKEN });
+  const forwardRule = (result.data?.rules || []).find((item) => item.id === forwardRuleId);
+  check("مقصد بازفرست به موتور می‌رسد", forwardRule?.forward_to === "@myarchive");
+
+  // 10. a job left behind by a disconnected engine is recovered
+  result = await call("/api/selfbot/send", {
+    method: "POST",
+    body: { chat_id: "555", text: "پیام بازیابی" },
+  });
+  const staleJobId = result.data?.id || 0;
+  await call("/api/selfbot/engine/jobs/next", { method: "POST", token: vars.ENGINE_TOKEN });
+  await env.DB.prepare("UPDATE selfbot_jobs SET updated_at = ? WHERE id = ?")
+    .bind(Date.now() - 600_000, staleJobId)
+    .run();
+  result = await call("/api/selfbot/engine/jobs/next", { method: "POST", token: vars.ENGINE_TOKEN });
+  check("کار نیمه‌کارهٔ موتور قطع‌شده دوباره تحویل داده می‌شود", result.data?.job?.id === staleJobId);
+
+  let recovered = null;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    await env.DB.prepare(
+      "UPDATE selfbot_jobs SET updated_at = ? WHERE id = ? AND status = 'running'"
+    )
+      .bind(Date.now() - 600_000, staleJobId)
+      .run();
+    const next = await call("/api/selfbot/engine/jobs/next", {
+      method: "POST",
+      token: vars.ENGINE_TOKEN,
+    });
+    recovered = next.data?.job || null;
+    if (!recovered) break;
+  }
+  check("پس از سه تلاش، کار رهاشده ناموفق اعلام می‌شود", recovered === null);
+  result = await call("/api/selfbot/overview");
+  check("کار رهاشده در شمار ناموفق‌ها می‌آید", (result.data?.counts?.jobsFailed || 0) >= 1);
+
+  // 11. panel routes stay closed on the public paths
   const panel = await worker.fetch(new Request(`${base}/p/${vars.PANEL_SECRET}/selfbot`), env);
   check("مسیر پنل سلف‌بات صفحه را می‌دهد یا ۵۰۳ ساخت است", [200, 503].includes(panel.status), `status=${panel.status}`);
   const guard = await worker.fetch(new Request(`${base}/selfbot.html`), env);

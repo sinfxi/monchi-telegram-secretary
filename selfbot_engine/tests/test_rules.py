@@ -67,6 +67,13 @@ def test_invalid_rules_are_skipped_without_crashing():
     assert skipped == ["rule.skip", "rule.skip"]
 
 
+def test_forward_rule_requires_and_keeps_its_target():
+    assert parse_rules([rule(action="forward")]) == []
+    (parsed,) = parse_rules([rule(action="forward", forward_to="@archive")])
+    assert parsed.action == "forward"
+    assert parsed.forward_to == "@archive"
+
+
 def test_unknown_action_is_rejected():
     assert parse_rules([rule(action="hack")]) == []
 

@@ -16,6 +16,9 @@
 
 const ENGINE_HEADER = "x-engine-token";
 const ENGINE_OFFLINE_AFTER_MS = 90_000;
+// A job claimed by an engine that then disappears is returned to the queue.
+const STALE_JOB_MS = 120_000;
+const MAX_JOB_ATTEMPTS = 3;
 const RULE_ACTIONS = new Set(["reply", "forward", "delete", "mark_read", "notify"]);
 const MATCH_TYPES = new Set(["keyword", "regex", "any"]);
 const CHAT_SCOPES = new Set(["all", "private", "group", "channel", "bot"]);
@@ -119,6 +122,7 @@ export async function ensureSelfBotSchema(env) {
         chat_scope TEXT NOT NULL DEFAULT 'all',
         action TEXT NOT NULL DEFAULT 'reply',
         response TEXT NOT NULL DEFAULT '',
+        forward_to TEXT NOT NULL DEFAULT '',
         cooldown_seconds INTEGER NOT NULL DEFAULT 30,
         max_per_hour INTEGER NOT NULL DEFAULT 20,
         created_at INTEGER NOT NULL,
@@ -156,6 +160,13 @@ export async function ensureSelfBotSchema(env) {
       )`
     ),
   ]);
+  // Databases created before the forward action existed get the column added.
+  const columns = await env.DB.prepare("PRAGMA table_info(selfbot_rules)").all();
+  if (!(columns.results || []).some((column) => column.name === "forward_to")) {
+    await env.DB.prepare(
+      "ALTER TABLE selfbot_rules ADD COLUMN forward_to TEXT NOT NULL DEFAULT ''"
+    ).run();
+  }
 }
 
 export async function selfBotLog(env, level, event, detail = "") {
@@ -254,6 +265,18 @@ async function handleEngine(request, env, url, method) {
   }
 
   if (url.pathname === "/api/selfbot/engine/jobs/next" && method === "POST") {
+    // Reclaim jobs the engine claimed but never finished (crash, disconnect).
+    const staleBefore = now - STALE_JOB_MS;
+    await env.DB.batch([
+      env.DB.prepare(
+        `UPDATE selfbot_jobs SET status = 'failed', result = ?, updated_at = ?
+          WHERE status = 'running' AND updated_at < ? AND attempts >= ?`
+      ).bind("موتور هنگام اجرا قطع شد.", now, staleBefore, MAX_JOB_ATTEMPTS),
+      env.DB.prepare(
+        `UPDATE selfbot_jobs SET status = 'pending', updated_at = ?
+          WHERE status = 'running' AND updated_at < ? AND attempts < ?`
+      ).bind(now, staleBefore, MAX_JOB_ATTEMPTS),
+    ]);
     const row = await env.DB.prepare(
       "SELECT id, kind, payload FROM selfbot_jobs WHERE status = 'pending' ORDER BY id LIMIT 1"
     ).first();
@@ -318,6 +341,7 @@ function rulePayload(row) {
     chat_scope: row.chat_scope,
     action: row.action,
     response: row.response,
+    forward_to: row.forward_to || "",
     cooldown_seconds: Number(row.cooldown_seconds || 0),
     max_per_hour: Number(row.max_per_hour || 1),
   };
@@ -379,8 +403,8 @@ async function handleOwner(request, env, url, method) {
     const created = await env.DB.prepare(
       `INSERT INTO selfbot_rules
          (name, enabled, match_type, pattern, chat_scope, action, response,
-          cooldown_seconds, max_per_hour, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          forward_to, cooldown_seconds, max_per_hour, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
       .bind(
         rule.name,
@@ -390,6 +414,7 @@ async function handleOwner(request, env, url, method) {
         rule.chat_scope,
         rule.action,
         rule.response,
+        rule.forward_to,
         rule.cooldown_seconds,
         rule.max_per_hour,
         now,
@@ -407,7 +432,8 @@ async function handleOwner(request, env, url, method) {
     await env.DB.prepare(
       `UPDATE selfbot_rules
           SET name = ?, enabled = ?, match_type = ?, pattern = ?, chat_scope = ?,
-              action = ?, response = ?, cooldown_seconds = ?, max_per_hour = ?, updated_at = ?
+              action = ?, response = ?, forward_to = ?, cooldown_seconds = ?, max_per_hour = ?,
+              updated_at = ?
         WHERE id = ?`
     )
       .bind(
@@ -418,6 +444,7 @@ async function handleOwner(request, env, url, method) {
         rule.chat_scope,
         rule.action,
         rule.response,
+        rule.forward_to,
         rule.cooldown_seconds,
         rule.max_per_hour,
         now,
@@ -523,6 +550,12 @@ function normalizeRule(body) {
   if (action === "reply" && !response) {
     throw new SelfBotError(400, "برای پاسخ، متن پاسخ را بنویسید.");
   }
+  let forwardTo = "";
+  if (action === "forward") {
+    const target = String(body?.forward_to ?? "").trim();
+    if (!target) throw new SelfBotError(400, "برای بازفرست، مقصد را مشخص کنید.");
+    forwardTo = normalizeChatId(target);
+  }
   return {
     name,
     enabled: body?.enabled === false || body?.enabled === 0 || body?.enabled === "0" ? 0 : 1,
@@ -531,6 +564,7 @@ function normalizeRule(body) {
     chat_scope: scope,
     action,
     response,
+    forward_to: forwardTo,
     cooldown_seconds: asInt(body?.cooldown_seconds, { min: 0, max: 86_400, fallback: 30 }),
     max_per_hour: asInt(body?.max_per_hour, { min: 1, max: 600, fallback: 20 }),
   };

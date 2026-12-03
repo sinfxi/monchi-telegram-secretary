@@ -19,6 +19,14 @@ def _log_rule(level: str, event: str, detail: str) -> None:
     log.log(LEVELS.get(level, logging.INFO), "%s %s", event, detail)
 
 
+def _peer(target: str):
+    """آیدی عددی را int می‌کند تا Telethon آن را به‌عنوان شناسه بگیرد."""
+    text = str(target or "").strip()
+    if text.lstrip("-").isdigit():
+        return int(text)
+    return text.lstrip("@")
+
+
 class SelfBotEngine:
     def __init__(
         self,
@@ -182,7 +190,7 @@ class SelfBotEngine:
             elif rule.action == "delete":
                 await event.delete()
             elif rule.action == "forward":
-                log.warning("قاعدهٔ «%s» بازفرست می‌خواهد ولی مقصدی ندارد.", rule.name)
+                await event.forward_to(_peer(rule.forward_to))
             elif rule.action == "notify":
                 log.info("اعلان قاعدهٔ «%s» برای گفتگوی %s", rule.name, event.chat_id)
         except Exception as error:  # noqa: BLE001 - هر خطای تلگرام باید لاگ شود
