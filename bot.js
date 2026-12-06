@@ -635,6 +635,7 @@ async function ensureSchema(env) {
       await ensureColumn(env, "customers", "referral_rewarded", "INTEGER NOT NULL DEFAULT 0");
       await ensureColumn(env, "customers", "message_limit", "INTEGER NOT NULL DEFAULT 0");
       await ensureColumn(env, "customers", "parent_id", "INTEGER NOT NULL DEFAULT 0");
+      await ensureColumn(env, "customer_users", "session_epoch", "INTEGER NOT NULL DEFAULT 0");
       await ensureColumn(env, "rules", "bot_id", "TEXT NOT NULL DEFAULT 'main'");
       await ensureColumn(env, "rules", "window_from", "TEXT NOT NULL DEFAULT ''");
       await ensureColumn(env, "rules", "window_to", "TEXT NOT NULL DEFAULT ''");
@@ -887,6 +888,7 @@ async function createPortalSession(env, customer, operator = null) {
         e: Number(customer.session_epoch || 0),
         r: "customer",
         o: operator ? Number(operator.id) : 0,
+        oe: operator ? Number(operator.session_epoch || 0) : 0,
       })
     )
   );
@@ -931,6 +933,7 @@ async function verifyPortalSession(env, token) {
         .bind(Number(data.o), Number(customer.id))
         .first();
       if (!row) return null;
+      if (Number(data.oe ?? 0) !== Number(row.session_epoch || 0)) return null;
       operator = {
         id: Number(row.id),
         username: row.username,
@@ -4385,7 +4388,7 @@ async function handlePortalLogin(request, env, url) {
       customer = await env.DB.prepare("SELECT * FROM customers WHERE id = ?")
         .bind(row.tenant_id)
         .first();
-      operator = { id: row.id, username: row.username, name: row.name || row.username, role: row.role };
+      operator = { id: row.id, username: row.username, name: row.name || row.username, role: row.role, session_epoch: row.session_epoch };
       if (customer) {
         await env.DB.prepare("UPDATE customer_users SET last_login = ? WHERE id = ?")
           .bind(Date.now(), row.id)
@@ -8244,11 +8247,28 @@ async function portalChangePassword(request, env, session) {
     if (!row || !(await verifyPassword(current, row.pass_hash))) {
       throw new ApiError(401, "رمز فعلی درست نیست.");
     }
-    await env.DB.prepare("UPDATE customer_users SET pass_hash = ? WHERE id = ?")
+    await env.DB.prepare(
+      "UPDATE customer_users SET pass_hash = ?, session_epoch = session_epoch + 1 WHERE id = ?"
+    )
       .bind(await hashPassword(next), row.id)
       .run();
+    const stored = await env.DB.prepare("SELECT * FROM customer_users WHERE id = ?")
+      .bind(row.id)
+      .first();
     await logAudit(env, "portal.password", session.username, ip);
-    return json({ ok: true }, 200, { "set-cookie": await cookieFor(session.customer) });
+    return json({ ok: true, otherSessionsSignedOut: true }, 200, {
+      "set-cookie":
+        PORTAL_COOKIE +
+        "=" +
+        (await createPortalSession(env, session.customer, {
+          id: row.id,
+          username: row.username,
+          session_epoch: Number(stored?.session_epoch || 0),
+        })) +
+        "; Path=/; HttpOnly; SameSite=Strict; Max-Age=" +
+        PORTAL_MAX_AGE +
+        (new URL(request.url).protocol === "https:" ? "; Secure" : ""),
+    });
   }
 
   if (!(await verifyPassword(current, session.customer.pass_hash))) {

@@ -1086,7 +1086,6 @@ function renderSettings() {
   }
   setSwitch($("#workHoursToggle"), settings.feature_work_hours === "1");
   setSwitch($("#commandsToggle"), settings.feature_commands === "1");
-  setSwitch($("#startAllToggle"), settings.feature_start_all_messages === "1");
   setSwitch($("#firstChatAdToggle"), settings.feature_first_chat_ad === "1");
   $("#firstChatAdText").value = settings.first_chat_ad_text || "";
   $("#adminChatId").value = settings.admin_chat_id || "";
@@ -1520,7 +1519,6 @@ $("#settingsForm").addEventListener("submit", async (event) => {
     ai_system_prompt: $("#aiSystemPrompt").value,
     feature_work_hours: $("#workHoursToggle").getAttribute("aria-pressed") === "true" ? "1" : "0",
     feature_commands: $("#commandsToggle").getAttribute("aria-pressed") === "true" ? "1" : "0",
-    feature_start_all_messages: $("#startAllToggle").getAttribute("aria-pressed") === "true" ? "1" : "0",
     feature_first_chat_ad: $("#firstChatAdToggle").getAttribute("aria-pressed") === "true" ? "1" : "0",
     first_chat_ad_text: $("#firstChatAdText").value,
     admin_chat_id: $("#adminChatId").value.trim(),
