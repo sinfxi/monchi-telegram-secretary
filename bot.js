@@ -9266,7 +9266,7 @@ async function updateBioClock(env) {
 
 async function adminBioClock(request, env) {
   const result = await updateBioClock(env);
-  return json({ ok: true, ...result });
+  return { ok: true, ...result };
 }
 
 async function adminBotProfile(request, env) {
