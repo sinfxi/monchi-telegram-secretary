@@ -2888,7 +2888,7 @@ async function handleSaleCallback(env, query, ctx) {
     const customer = await customerForTelegramUser(env, query.from?.id || chatId);
     if (!customer) { await answer("حسابی پیدا نشد.", true); return true; }
     const newPassword = "M-" + Math.random().toString(36).slice(2, 10);
-    await env.DB.prepare("UPDATE customers SET pass_hash = ?, session_epoch = session_epoch + 1 WHERE id = ?").bind(await hashPassword(newPassword), customer.id).run();
+    await env.DB.prepare("UPDATE customers SET pass_hash = ?, session_epoch = COALESCE(session_epoch, 0) + 1 WHERE id = ?").bind(await hashPassword(newPassword), customer.id).run();
     await tg(env, "sendMessage", { chat_id: chatId, text: "✅ اعتبارنامهٔ جدید:\n👤 " + customer.username + "\n🔑 " + newPassword + "\n\nپس از ورود، رمز را از پنل عوض کن." }, token);
     await answer("رمز جدید ارسال شد.");
     return true;
@@ -6095,7 +6095,7 @@ async function adminSaveCustomer(request, env) {
     await env.DB.prepare(
       `UPDATE customers SET username = ?, name = ?, email = ?, phone = ?, company = ?, plan = ?,
          status = ?, price = ?, bot_limit = ?, expires_at = ?, note = ?, pass_hash = ?,
-         session_epoch = session_epoch + ? WHERE id = ?`
+         session_epoch = COALESCE(session_epoch, 0) + ? WHERE id = ?`
     )
       .bind(
         customer.username,
@@ -8291,7 +8291,7 @@ async function portalChangePassword(request, env, session) {
       throw new ApiError(401, "رمز فعلی درست نیست.");
     }
     await env.DB.prepare(
-      "UPDATE customer_users SET pass_hash = ?, session_epoch = session_epoch + 1 WHERE id = ?"
+      "UPDATE customer_users SET pass_hash = ?, session_epoch = COALESCE(session_epoch, 0) + 1 WHERE id = ?"
     )
       .bind(await hashPassword(next), row.id)
       .run();
@@ -8320,7 +8320,7 @@ async function portalChangePassword(request, env, session) {
   // Bumping the epoch signs out every other device holding this account's
   // cookie; the caller gets a fresh cookie so this tab stays signed in.
   await env.DB.prepare(
-    "UPDATE customers SET pass_hash = ?, session_epoch = session_epoch + 1 WHERE id = ?"
+    "UPDATE customers SET pass_hash = ?, session_epoch = COALESCE(session_epoch, 0) + 1 WHERE id = ?"
   )
     .bind(await hashPassword(next), session.customerId)
     .run();
