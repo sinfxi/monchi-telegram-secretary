@@ -256,8 +256,12 @@ const noAdminNotice = calls
   .slice(beforeNoAdmin)
   .find((item) => item.method === "sendMessage" && Number(item.body.chat_id) === 779);
 check(
-  "بدون ادمین، به مشتری گفته نمی‌شود برای مدیر رفت",
-  Boolean(noAdminNotice) && !String(noAdminNotice.body.text).includes("برای مدیر") && !String(noAdminNotice.body.text).includes("بعد از بررسی"),
+  "بدون ادمین، وضعیت واقعی ارسال نشدن به مشتری گفته می‌شود",
+  Boolean(noAdminNotice) &&
+    String(noAdminNotice.body.text).includes("ثبت شد") &&
+    String(noAdminNotice.body.text).includes("ارسال نشد") &&
+    !String(noAdminNotice.body.text).includes("ارسال شد") &&
+    !String(noAdminNotice.body.text).includes("بعد از بررسی"),
   JSON.stringify(noAdminNotice?.body || {})
 );
 

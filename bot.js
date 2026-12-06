@@ -2552,7 +2552,10 @@ async function sendSaleMenu(env, chatId, token, settings, extra = "") {
   const intro =
     "سلام 👋\n" +
     "من منشی‌ام؛ دستیار پاسخگویی تلگرام. کارم اینه که وقتی نیستی، مشتری‌ات بی‌جواب نمونه.\n\n" +
-    "اگر می‌خوای اشتراک بگیری، از دکمهٔ پایین شروع کن. رسیدت را که فرستادی، خودم می‌برم برای مدیر و بعد از تأیید، پنل و رباتت فعال می‌شه.";
+    "اگر می‌خوای اشتراک بگیری، از دکمهٔ پایین شروع کن. " +
+    (Boolean(String(settings?.admin_chat_id || "").trim())
+      ? "رسیدت را که فرستادی، خودم می‌برم برای مدیر و بعد از تأیید، پنل و رباتت فعال می‌شه."
+      : "رسیدت را که فرستادی، ثبت می‌شه؛ اما ارسال به مدیر هنوز فعال نیست.");
   await tg(
     env,
     "sendMessage",
@@ -2789,7 +2792,9 @@ async function handleSaleCallback(env, query, ctx) {
       (settingsNow.billing_card
         ? `کارت: ${settingsNow.billing_card}\n${settingsNow.billing_holder ? `به نام: ${settingsNow.billing_holder}\n` : ""}\n`
         : "شمارهٔ کارت را از پشتیبانی بگیر.\n\n") +
-      "بعد از واریز، عکس رسید را همین‌جا بفرست. من می‌برم برای مدیر؛ بعد از تأیید، پنل و مشخصات ورودت را همین‌جا می‌فرستم.";
+      (Boolean(String(settingsNow.admin_chat_id || "").trim())
+        ? "بعد از واریز، عکس رسید را همین‌جا بفرست. من می‌برم برای مدیر؛ بعد از تأیید، پنل و مشخصات ورودت را همین‌جا می‌فرستم."
+        : "بعد از واریز، عکس رسید را همین‌جا بفرست. رسیدت ثبت می‌شه، اما ارسال به مدیر هنوز فعال نیست.");
     await tg(
       env,
       "sendMessage",
@@ -2946,10 +2951,14 @@ async function createReceipt(
   }
   const confirmPayload = {
     chat_id: chatId,
-    text:
-      `✅ رسید شما ثبت شد${forwarded ? " و برای مدیر ارسال شد" : ""}.\n` +
-      `کد پیگیری: #${id}\n` +
-      (forwarded ? "بعد از بررسی، نتیجه را همین‌جا اطلاع می‌دهیم." : ""),
+    text: forwarded
+      ? `✅ رسید شما ثبت شد و برای مدیر ارسال شد.\n` +
+        `کد پیگیری: #${id}\n` +
+        "بعد از بررسی، نتیجه را همین‌جا اطلاع می‌دهیم."
+      : `✅ رسید شما ثبت شد، اما برای مدیر ارسال نشد${
+          adminId ? " (ارسال ناموفق بود)" : " (ارسال به مدیر فعال نیست)"
+        }.\n` +
+        `کد پیگیری: #${id}`,
     link_preview_options: { is_disabled: true },
   };
   if (connectionId) confirmPayload.business_connection_id = connectionId;
@@ -3116,6 +3125,7 @@ async function handleSaleReceipt(env, message, { botId = "main", token = null, s
     .bind(fileId, message.photo ? "photo" : "document", Date.now(), draft.id)
     .run();
   const ownerChat = String(settings.admin_chat_id || "").trim();
+  let forwardedToOwner = false;
   const details =
     `🧾 درخواست اشتراک #${draft.id}\n` +
     `نام: ${[message.from?.first_name, message.from?.last_name].filter(Boolean).join(" ") || "—"}\n` +
@@ -3145,13 +3155,15 @@ async function handleSaleReceipt(env, message, { botId = "main", token = null, s
       },
       token
     );
+    forwardedToOwner = !!copied.ok;
     if (!copied.ok) {
-      await tg(
+      const sent = await tg(
         env,
         "sendMessage",
         { chat_id: ownerChat, text: `${details}\n\n(عکس رسید: ${fileId})`, reply_markup: buttons },
         token
       );
+      forwardedToOwner = !!sent.ok;
     }
   } else {
     await logAudit(env, "sale.receipt_no_owner", `#${draft.id} ${chatId}`, "telegram");
@@ -3161,11 +3173,13 @@ async function handleSaleReceipt(env, message, { botId = "main", token = null, s
     "sendMessage",
     {
       chat_id: chatId,
-      text: ownerChat
+      text: forwardedToOwner
         ? `✅ رسید سفارش #${draft.id} ثبت شد و برای مدیر رفت.\n` +
           "بعد از تأیید، همین‌جا خبرت می‌کنم و مشخصات ورود به پنل را می‌فرستم. معمولاً طولی نمی‌کشد."
-        : `✅ رسید سفارش #${draft.id} ثبت شد.\n` +
-          "بعد از بررسی، نتیجه را همین‌جا اطلاع می‌دهیم.",
+        : `✅ رسید سفارش #${draft.id} ثبت شد، اما برای مدیر ارسال نشد${
+            ownerChat ? " (ارسال ناموفق بود)" : " (ارسال به مدیر فعال نیست)"
+          }.\n` +
+          `کد پیگیری: #${draft.id}`,
     },
     token
   );
