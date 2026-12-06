@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "monchi-bot",
+  "name": "monchi-telegram-secretary",
   "main": "./bot.js",
   "compatibility_date": "2026-11-11",
   "assets": {
@@ -12,7 +12,7 @@
     {
       "binding": "DB",
       "database_name": "monchi",
-      "database_id": "00000000-0000-0000-0000-000000000000"
+      "database_id": "c35a7a7c-2506-4daa-bd0e-3ede300e6276"
     }
   ],
   "observability": {
