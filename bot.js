@@ -4040,6 +4040,7 @@ function sanitizeSettings(input) {
       throw new ApiError(400, "شناسه مدیر باید عددی باشد (مثل 123456789).");
     }
     out.admin_chat_id = value;
+  }
 
   if (input.main_bot_token !== undefined) {
     const value = String(input.main_bot_token || "").trim();
@@ -4047,7 +4048,6 @@ function sanitizeSettings(input) {
       throw new ApiError(400, "توکن ربات نامعتبر است (فرمت: 123456:ABC-DEF...).");
     }
     out.main_bot_token = value;
-  }
   }
 
   if (out.timezone) {
@@ -4109,13 +4109,24 @@ function sanitizeSettings(input) {
     if (!Array.isArray(hours) || hours.length !== 7) {
       throw new ApiError(400, "ساعات کاری باید برای ۷ روز ارسال شود.");
     }
+    // The panel may send days in display order (the customer panel starts with
+    // Saturday) and carry the real JS day in `d`. Store a day-indexed array so
+    // `hours[getDay()]` and both panels read the same day after a reload.
+    const byDay = new Map();
+    hours.forEach((entry, index) => {
+      if (!entry || typeof entry !== "object") return;
+      const rawDay = Number(entry.d);
+      const day = Number.isInteger(rawDay) && rawDay >= 0 && rawDay <= 6 ? rawDay : index;
+      if (day < 0 || day > 6 || byDay.has(day)) return;
+      byDay.set(day, {
+        d: day,
+        on: !!entry.on,
+        from: validClock(entry.from),
+        to: validClock(entry.to),
+      });
+    });
     out.work_hours = JSON.stringify(
-      hours.map((entry, index) => ({
-        d: index,
-        on: !!(entry && entry.on),
-        from: validClock(entry && entry.from),
-        to: validClock(entry && entry.to),
-      }))
+      Array.from({ length: 7 }, (_, day) => byDay.get(day) || { d: day, on: false, from: "09:00", to: "17:00" })
     );
   }
 

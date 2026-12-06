@@ -86,6 +86,20 @@ let result = await call("/api/auth/login", {
 let adminCookie = String(result.response.headers.get("set-cookie") || "").split(";")[0];
 check("ورود مدیر برقرار است", result.response.status === 200 && Boolean(adminCookie));
 
+result = await call("/api/admin/settings", {
+  method: "PUT",
+  cookie: adminCookie,
+  body: { settings: { admin_chat_id: "123456789", main_bot_token: "999999:probe-token-value" } },
+});
+result = await call("/api/admin/settings", {
+  method: "PUT",
+  cookie: adminCookie,
+  body: { settings: { main_bot_token: "" } },
+});
+check("پاک‌کردن توکن ذخیره‌شده از تنظیمات ذخیره می‌شود", result.response.status === 200, JSON.stringify(result.data));
+result = await call("/api/admin/settings", { cookie: adminCookie });
+check("توکن پاک‌شده دیگر پیکربندی‌شده نیست", result.data?.settings?.mainBotTokenConfigured === false, JSON.stringify(result.data?.settings || {}));
+
 result = await call("/api/admin/customers", {
   method: "POST",
   cookie: adminCookie,
@@ -191,6 +205,38 @@ check("مشتری تنظیمات ربات خودش را ذخیره می‌کند
 
 result = await call(`/api/portal/settings?botId=${encodeURIComponent(customerBot.id)}`, { cookie: portalCookie });
 check("تنظیمات ذخیره‌شده برای همان ربات برمی‌گردد", result.data.settings?.greeting_message === "سلام از فروشگاه یک");
+
+/* The customer panel lists Saturday first but each row carries its JS day in
+   `d`; the saved array must stay day-indexed so the values do not shift. */
+result = await call("/api/portal/settings", {
+  method: "PUT",
+  cookie: portalCookie,
+  body: {
+    botId: customerBot.id,
+    settings: {
+      work_hours: [
+        { d: 6, on: true, from: "10:00", to: "14:00" },
+        { d: 0, on: true, from: "08:00", to: "16:00" },
+        { d: 1, on: false, from: "09:00", to: "18:00" },
+        { d: 2, on: true, from: "08:00", to: "16:00" },
+        { d: 3, on: true, from: "08:00", to: "16:00" },
+        { d: 4, on: false, from: "09:00", to: "18:00" },
+        { d: 5, on: false, from: "09:00", to: "18:00" },
+      ],
+    },
+  },
+});
+check("ساعات کاری مشتری ذخیره می‌شود", result.response.status === 200, JSON.stringify(result.data).slice(0, 160));
+const savedHours = JSON.parse(result.data?.settings?.work_hours || "[]");
+check(
+  "روزهای ساعات کاری بعد از ذخیره جابه‌جا نمی‌شوند",
+  savedHours[6]?.on === true &&
+    savedHours[6]?.from === "10:00" &&
+    savedHours[0]?.on === true &&
+    savedHours[0]?.from === "08:00" &&
+    savedHours[4]?.on === false,
+  JSON.stringify(savedHours)
+);
 
 result = await call("/api/portal/rules", {
   method: "POST",
