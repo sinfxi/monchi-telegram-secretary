@@ -9173,7 +9173,7 @@ async function maybeUpdateBioClock(env) {
   try {
     const settings = await getSettings(env);
     if (String(settings.feature_bio_clock || "0") !== "1") return;
-    if (Date.now() - Number(settings.bio_clock_last_run || 0) < 10 * 60_000) return;
+    if (Date.now() - Number(settings.bio_clock_last_run || 0) < 60_000) return;
     // Claim the slot first to avoid concurrent runs from multiple visitors.
     await saveSettings(env, { bio_clock_last_run: String(Date.now()) });
     await updateBioClock(env).catch(() => {});
@@ -10766,3 +10766,5 @@ export default {
     }
   },
 };
+
+export { maybeUpdateBioClock };

@@ -19,7 +19,7 @@
   // invisible in the panel. Sites has no cron trigger; there the dashboard
   // refreshes a stale connection lazily instead.
   "triggers": {
-    "crons": ["*/15 * * * *"]
+    "crons": ["* * * * *"]
   },
   "observability": {
     "enabled": true
