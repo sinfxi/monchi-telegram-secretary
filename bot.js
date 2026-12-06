@@ -2032,6 +2032,7 @@ async function handleBusinessMessage(env, message, settings, { botId = "main", t
       settings,
       source: "business",
       businessConnectionId: connectionId,
+      allowWithoutHint: true,
     });
     if (receipt) return;
   }
@@ -2852,12 +2853,12 @@ function isReceiptMessage(message) {
 async function createReceipt(
   env,
   message,
-  { botId = "main", token = null, settings, source = "chat", businessConnectionId = "" } = {}
+  { botId = "main", token = null, settings, source = "chat", businessConnectionId = "", allowWithoutHint = false } = {}
 ) {
   const media = receiptMedia(message);
   const chatId = message?.chat?.id;
   if (!media || !chatId) return null;
-  if (!isReceiptMessage(message)) return null;
+  if (!allowWithoutHint && !isReceiptMessage(message)) return null;
   const from = message.from || {};
   const caption = String(message.caption || "").trim().slice(0, 900);
   const name = [from.first_name, from.last_name].filter(Boolean).join(" ").slice(0, 80);
@@ -3102,7 +3103,7 @@ async function handleSaleReceipt(env, message, { botId = "main", token = null, s
       "sendMessage",
       {
         chat_id: chatId,
-        text: "رسید رسید، ولی سفارشی در جریان نیست. اول پلن را انتخاب کن.",
+        text: "رسید گرفتم، ولی سفارشی در جریان نیست. اول پلن را انتخاب کن.",
         reply_markup: salePlanKeyboard(),
       },
       token
@@ -3160,9 +3161,11 @@ async function handleSaleReceipt(env, message, { botId = "main", token = null, s
     "sendMessage",
     {
       chat_id: chatId,
-      text:
-        `✅ رسید سفارش #${draft.id} ثبت شد و برای مدیر رفت.\n` +
-        "بعد از تأیید، همین‌جا خبرت می‌کنم و مشخصات ورود به پنل را می‌فرستم. معمولاً طولی نمی‌کشد.",
+      text: ownerChat
+        ? `✅ رسید سفارش #${draft.id} ثبت شد و برای مدیر رفت.\n` +
+          "بعد از تأیید، همین‌جا خبرت می‌کنم و مشخصات ورود به پنل را می‌فرستم. معمولاً طولی نمی‌کشد."
+        : `✅ رسید سفارش #${draft.id} ثبت شد.\n` +
+          "بعد از بررسی، نتیجه را همین‌جا اطلاع می‌دهیم.",
     },
     token
   );
@@ -3529,9 +3532,17 @@ async function handleTelegramUpdate(env, update, ctx = {}) {
   if ((message.photo || message.document) && (await handleSaleReceipt(env, message, { botId, token, settings }))) {
     return;
   }
-  // Tenant bots and non-store chats still get the receipt inbox.
-  if ((message.photo || message.document) && (await createReceipt(env, message, { botId, token, settings, source: "chat" }))) {
-    return;
+  // The main sales bot keeps its plan prompt. Only customer/tenant bots get
+  // the generic receipt inbox from a private chat.
+  if ((message.photo || message.document) && !(await isSalesBot(env, botId))) {
+    const receipt = await createReceipt(env, message, {
+      botId,
+      token,
+      settings,
+      source: "chat",
+      allowWithoutHint: true,
+    });
+    if (receipt) return;
   }
   if (!repliesAllowed(settings, contact)) return;
 

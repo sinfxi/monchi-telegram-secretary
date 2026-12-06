@@ -180,8 +180,8 @@ check(
   JSON.stringify(list.data)
 );
 
-/* A normal business photo is not a receipt. */
-const beforeNonReceipt = await env.DB.prepare("SELECT COUNT(*) AS c FROM receipts").first();
+/* A Business chat photo goes to the receipt inbox even without a caption. */
+const beforeBusinessPhoto = await env.DB.prepare("SELECT COUNT(*) AS c FROM receipts").first();
 await call(webhookPath, {
   method: "POST",
   body: {
@@ -198,8 +198,12 @@ await call(webhookPath, {
   },
   useCookie: false,
 });
-const afterNonReceipt = await env.DB.prepare("SELECT COUNT(*) AS c FROM receipts").first();
-check("عکس غیررسید ثبت نمی‌شود", Number(afterNonReceipt.c) === Number(beforeNonReceipt.c));
+const afterBusinessPhoto = await env.DB.prepare("SELECT COUNT(*) AS c FROM receipts").first();
+check(
+  "عکس چت Business بدون کپشن رسید هم ثبت می‌شود",
+  Number(afterBusinessPhoto.c) === Number(beforeBusinessPhoto.c) + 1,
+  `${beforeBusinessPhoto.c} -> ${afterBusinessPhoto.c}`
+);
 
 /* Sales bot with no open order must keep the plan prompt. */
 const beforeSales = calls.length;
@@ -212,6 +216,7 @@ await call(webhookPath, {
       from: { id: 900, is_bot: false, first_name: "سارا", username: "sara" },
       chat: { id: 900, type: "private" },
       date: Math.floor(Date.now() / 1000),
+      caption: "رسید واریز ۵۰۰ هزار تومان",
       photo: [{ file_id: "sale-photo" }],
     },
   },
