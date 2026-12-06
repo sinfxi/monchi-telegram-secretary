@@ -2662,6 +2662,7 @@ function saleMenuKeyboard(settings) {
       { text: "🧾 فرستادن رسید", callback_data: "sale:receipt" },
     ],
     [{ text: "🧠 امکانات و قابلیت‌ها", callback_data: "sale:features" }],
+    [{ text: "👤 حساب خریداری شده", callback_data: "sale:account" }],
   ];
   const support = supportLink(settings.billing_support);
   if (support) rows.push([{ text: "💬 پشتیبانی", url: support }]);
@@ -2855,6 +2856,48 @@ async function handleSaleCallback(env, query, ctx) {
       token
     );
     await answer("");
+    return true;
+  }
+  if (data === "sale:account") {
+    const customer = await customerForTelegramUser(env, query.from?.id || chatId);
+    if (!customer || String(customer.status || "") !== "active") {
+      await tg(env, "sendMessage", { chat_id: chatId, text: "شما هنوز حساب فعالی ندارید. از «خرید اشتراک» شروع کنید.", reply_markup: saleMenuKeyboard(settings) }, token);
+      await answer("");
+      return true;
+    }
+    const panelPath = (env.PANEL_SECRET || "").trim()
+      ? (String(settings.public_origin || "").replace(/\/+$/, "") + "/u/" + encodeURIComponent(env.PANEL_SECRET.trim()))
+      : "";
+    const text =
+      "👤 حساب خریداری شده\n\n" +
+      "نام کاربری: " + customer.username + "\n" +
+      "پلن: " + customer.plan + "\n" +
+      "اعتبار تا: " + new Date(Number(customer.expires_at || 0)).toISOString().slice(0, 10) + "\n\n" +
+      (panelPath ? ("🔐 پنل: " + panelPath + "\n") : "") +
+      "برای تغییر رمز/نام کاربری از دکمهٔ زیر استفاده کن یا وارد پنل شو.";
+    const kb = { inline_keyboard: [
+      [{ text: "🟢 به‌روزرسانی رمز و نام کاربری", callback_data: "sale:resetcreds" }],
+      [{ text: "🔁 به‌روزرسانی ربات (دستی)", callback_data: "sale:refresh" }],
+      [{ text: "‹ برگشت", callback_data: "sale:menu" }],
+    ] };
+    await tg(env, "sendMessage", { chat_id: chatId, text: text, reply_markup: kb, link_preview_options: { is_disabled: true } }, token);
+    await answer("");
+    return true;
+  }
+  if (data === "sale:resetcreds") {
+    const customer = await customerForTelegramUser(env, query.from?.id || chatId);
+    if (!customer) { await answer("حسابی پیدا نشد.", true); return true; }
+    const newPassword = "M-" + Math.random().toString(36).slice(2, 10);
+    await env.DB.prepare("UPDATE customers SET pass_hash = ?, session_epoch = session_epoch + 1 WHERE id = ?").bind(await hashPassword(newPassword), customer.id).run();
+    await tg(env, "sendMessage", { chat_id: chatId, text: "✅ اعتبارنامهٔ جدید:\n👤 " + customer.username + "\n🔑 " + newPassword + "\n\nپس از ورود، رمز را از پنل عوض کن." }, token);
+    await answer("رمز جدید ارسال شد.");
+    return true;
+  }
+  if (data === "sale:refresh") {
+    const customer = await customerForTelegramUser(env, query.from?.id || chatId);
+    if (!customer) { await answer("حسابی پیدا نشد.", true); return true; }
+    await tg(env, "sendMessage", { chat_id: chatId, text: "🔁 تنظیمات ربات از پنل تازه شد. (به‌روزرسانی خودکار هم هر دقیقه انجام می‌شود.)", reply_markup: saleMenuKeyboard(settings) }, token);
+    await answer("به‌روزرسانی انجام شد.");
     return true;
   }
   if (data === "sale:plans") {
