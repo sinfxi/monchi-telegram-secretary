@@ -115,6 +115,11 @@
             <span>رسیدها</span>
             <span class="nav-badge hidden" id="navReceiptCount">۰</span>
           </button>
+          <button class="nav-item" data-view="botusers" type="button" id="navBotUsers">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.5" /><path d="M3 20a6 6 0 0 1 12 0M17 4.5a3.5 3.5 0 0 1 0 7M21 20a6 6 0 0 0-3-5.2" /></svg>
+            <span>همهٔ کاربران ربات</span>
+            <span class="nav-badge hidden" id="navBotUsersCount">۰</span>
+          </button>
           <button class="nav-item" data-view="bot" type="button">
           <button class="nav-item" data-view="profiles" type="button">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.2" /><circle cx="17.5" cy="9.5" r="2.2" /><path d="M2.5 20a6.5 6.5 0 0 1 13 0M15 20a5 5 0 0 1 6.5-4.3" /></svg>
@@ -822,6 +827,34 @@
                   <tbody id="receiptsBody"></tbody>
                 </table>
                 <div class="empty hidden" id="receiptsEmpty"><strong>رسیدی نیست</strong><span>وقتی مشتری عکس رسید بفرستد، همین‌جا ظاهر می‌شود.</span></div>
+              </div>
+            </article>
+          </section>
+
+          <!-- bot users -->
+          <section class="page" data-page="botusers">
+            <article class="card">
+              <div class="card-head">
+                <div><h2>همهٔ کاربران ربات</h2><p>همهٔ کسانی که با ربات‌های شما صحبت کرده‌اند؛ جستجو، وضعیت، تعداد پیام و رسید.</p></div>
+                <span class="badge" id="botUsersBadge">۰</span>
+              </div>
+              <div class="stat-grid" id="botUserStats"></div>
+              <div class="head-tools" style="margin-top:1rem">
+                <input class="search-input" id="botUserSearch" type="search" placeholder="جستجوی نام، یوزرنیم یا شناسه…" aria-label="جستجوی کاربر ربات" />
+                <select id="botUserStatus" class="search-input" aria-label="فیلتر وضعیت">
+                  <option value="">همه</option>
+                  <option value="approved">تأییدشده</option>
+                  <option value="blocked">مسدود</option>
+                  <option value="receipts">دارای رسید</option>
+                </select>
+                <button class="btn btn-soft" id="botUsersRefresh" type="button">تازه‌سازی</button>
+              </div>
+              <div class="table-wrap" style="margin-top:1rem">
+                <table class="table">
+                  <thead><tr><th>کاربر</th><th>ربات</th><th>پیام‌ها</th><th>رسیدها</th><th>آخرین فعالیت</th><th>وضعیت</th><th></th></tr></thead>
+                  <tbody id="botUsersBody"></tbody>
+                </table>
+                <div class="empty hidden" id="botUsersEmpty"><strong>کاربری پیدا نشد</strong><span>وقتی کاربری با ربات صحبت کند، همین‌جا ظاهر می‌شود.</span></div>
               </div>
             </article>
           </section>

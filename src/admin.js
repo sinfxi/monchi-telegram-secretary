@@ -19,6 +19,7 @@ const VIEW_TITLES = {
   users: ["کاربران", "حساب‌ها، نقش‌ها و دسترسی پنل"],
   customers: ["مشتریان", "حساب‌های اشتراکی، پلن‌ها و درآمد"],
   receipts: ["رسیدها", "عکس‌های رسید مشتریان و تأیید پرداخت"],
+  botusers: ["همهٔ کاربران ربات", "کاربران تلگرام، پیام‌ها و رسیدها"],
   bot: ["ربات و اتصال", "وبهوک، پروفایل و ارسال گروهی"],
   profiles: ["پروفایل‌ها", "چند اتصال مجاز، وضعیت و تنظیمات هر پروفایل"],
   bots: ["ساخت ربات", "توکن بدهید، ربات آنلاین می‌شود"],
@@ -90,6 +91,9 @@ const state = {
   users: [],
   customers: [],
   receipts: [],
+  botUsers: null,
+  botUserQuery: "",
+  botUserStatus: "",
   portalPath: "",
   role: "",
   user: "",
@@ -285,13 +289,15 @@ function applyRole() {
   $("#navUsers")?.classList.toggle("hidden", !admin);
   $("#navCustomers")?.classList.toggle("hidden", !admin);
   $("#navReceipts")?.classList.toggle("hidden", !admin);
+  $("#navBotUsers")?.classList.toggle("hidden", !admin);
   $("#navSite")?.classList.toggle("hidden", !admin);
   $$("[data-page='users']").forEach((page) => page.classList.toggle("hidden", !admin));
   $$("[data-page='customers']").forEach((page) => page.classList.toggle("hidden", !admin));
   $$("[data-page='receipts']").forEach((page) => page.classList.toggle("hidden", !admin));
+  $$("[data-page='botusers']").forEach((page) => page.classList.toggle("hidden", !admin));
   $$("[data-page='site']").forEach((page) => page.classList.toggle("hidden", !admin));
   $("#mainUsersCard")?.classList.toggle("hidden", !admin);
-  if (!admin && ["site", "customers", "receipts"].includes(state.view)) switchView("dashboard");
+  if (!admin && ["site", "customers", "receipts", "botusers"].includes(state.view)) switchView("dashboard");
 }
 
 async function startPanel() {
@@ -531,6 +537,8 @@ async function switchView(view) {
       await loadCustomers();
     } else if (view === "receipts") {
       await loadReceipts();
+    } else if (view === "botusers") {
+      await loadBotUsers();
     }
   } catch (error) {
     toast(error.message, "error");
@@ -3327,6 +3335,75 @@ async function loadCustomers() {
     link.href = path || "#";
   }
 }
+
+function renderBotUsers() {
+  const data = state.botUsers;
+  if (!data) return;
+  const users = data.users || [];
+  const stats = data.stats || {};
+  const badge = $("#botUsersBadge");
+  if (badge) {
+    badge.textContent = `${formatNumber(stats.total || users.length)} کاربر`;
+    badge.className = `badge ${stats.total ? "ok" : ""}`;
+  }
+  const navBadge = $("#navBotUsersCount");
+  if (navBadge) {
+    const total = Number(stats.total || 0);
+    navBadge.textContent = formatNumber(total);
+    navBadge.classList.toggle("hidden", total === 0);
+  }
+  const statsNode = $("#botUserStats");
+  if (statsNode) {
+    statsNode.innerHTML = [
+      ["کل کاربران", stats.total || 0],
+      ["فعال ۲۴ ساعت", stats.active || 0],
+      ["دارای رسید", stats.withReceipts || 0],
+      ["مسدود", stats.blocked || 0],
+    ]
+      .map(([label, value]) => `<article class="stat-card"><div><span class="stat-label">${label}</span><strong>${formatNumber(value)}</strong></div></article>`)
+      .join("");
+  }
+  const empty = $("#botUsersEmpty");
+  if (empty) empty.classList.toggle("hidden", users.length > 0);
+  const body = $("#botUsersBody");
+  if (!body) return;
+  body.innerHTML = users
+    .map(
+      (user) => `<tr>
+        <td><div class="cell-title">${esc(user.name)}</div><div class="cell-sub" dir="ltr">${user.username ? "@" + esc(user.username) : ""}${user.username && user.chatId ? " · " : ""}${user.chatId ? esc(user.chatId) : ""}</div></td>
+        <td>${esc(user.botLabel || user.botId)}</td>
+        <td>${formatNumber(user.messageCount || user.msgCount)}</td>
+        <td>${formatNumber(user.receiptCount)}</td>
+        <td>${user.lastSeen ? relativeTime(user.lastSeen) : "—"}</td>
+        <td><span class="badge ${user.blocked ? "warn" : user.approved ? "ok" : ""}">${user.blocked ? "مسدود" : user.approved ? "تأییدشده" : "عادی"}</span>${user.unread ? ` <span class="badge warn">${formatNumber(user.unread)} نخوانده</span>` : ""}</td>
+        <td><button class="icon-btn" type="button" data-action="open-chat" data-chat="${user.chatId}" title="باز کردن گفتگو" aria-label="باز کردن گفتگو">💬</button></td>
+      </tr>`
+    )
+    .join("");
+}
+
+async function loadBotUsers() {
+  const params = new URLSearchParams();
+  if (state.botUserQuery) params.set("q", state.botUserQuery);
+  if (state.botUserStatus) params.set("status", state.botUserStatus);
+  const suffix = params.toString() ? `?${params.toString()}` : "";
+  state.botUsers = await api(`/api/admin/bot-users${suffix}`);
+  renderBotUsers();
+}
+
+let botUsersTimer = null;
+$("#botUserSearch")?.addEventListener("input", () => {
+  state.botUserQuery = $("#botUserSearch").value.trim();
+  clearTimeout(botUsersTimer);
+  botUsersTimer = setTimeout(() => loadBotUsers().catch((error) => toast(error.message, "error")), 250);
+});
+$("#botUserStatus")?.addEventListener("change", () => {
+  state.botUserStatus = $("#botUserStatus").value;
+  loadBotUsers().catch((error) => toast(error.message, "error"));
+});
+$("#botUsersRefresh")?.addEventListener("click", () => {
+  loadBotUsers().catch((error) => toast(error.message, "error"));
+});
 
 const RECEIPT_STATUS_LABELS = { pending: "در انتظار بررسی", approved: "تأییدشده", rejected: "ردشده" };
 

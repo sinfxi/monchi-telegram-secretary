@@ -1,42 +1,55 @@
 /**
- * Customer receipt inbox: a photo is stored, sent to the owner with
- * approve/reject buttons, and the owner's decision reaches the customer
- * and the admin panel.
+ * Customer receipt inbox: only receipt-like captions are stored, the owner
+ * gets approve/reject buttons, and a missing admin never promises forwarding.
+ * Also checks the sales bot keeps its plan prompt when no order exists.
  */
 import worker from "../bot.js";
 import { createEnv } from "./local-runtime.mjs";
 
+const vars = {
+  ADMIN_PASSWORD: "sinafxi",
+  PANEL_SECRET: "receiptpanel",
+  SESSION_SECRET: "receipt-session",
+  TELEGRAM_BOT_TOKEN: "999999:receipt-test-token",
+};
+const { env, db } = createEnv({ dbPath: ":memory:", vars });
 const base = "http://localhost";
-const adminPassword = "sinafxi";
-const { env, db } = createEnv({
-  dbPath: ":memory:",
-  vars: {
-    ADMIN_PASSWORD: adminPassword,
-    PANEL_SECRET: "receiptpanel",
-    SESSION_SECRET: "receipt-session",
-    TELEGRAM_BOT_TOKEN: "999999:receipt-test-token",
-  },
-});
+const calls = [];
+let cookie = "";
+let failures = 0;
 
-const sent = [];
-const realFetch = globalThis.fetch;
-globalThis.fetch = async (url, init) => {
-  const raw = String(url);
-  if (!raw.startsWith("https://api.telegram.org/")) return realFetch(url, init);
-  const method = raw.split("/").pop();
-  const payload = init?.body ? JSON.parse(init.body) : {};
-  if (method === "getMe") {
-    return Response.json({ ok: true, result: { id: 1, is_bot: true, username: "receipt_test_bot" } });
-  }
-  if (method === "getWebhookInfo") {
-    return Response.json({ ok: true, result: { url: "", pending_update_count: 0, last_error_message: "" } });
-  }
-  sent.push({ method, payload });
-  if (method === "copyMessage") return Response.json({ ok: true, result: { message_id: 21 } });
-  return Response.json({ ok: true, result: { message_id: 20 } });
+const connection = {
+  id: "bc-receipt-1",
+  user: { id: 42, is_bot: false, first_name: "Owner", username: "owner" },
+  user_chat_id: 4242,
+  date: Math.floor(Date.now() / 1000),
+  is_enabled: true,
+  rights: { can_reply: true, can_read_messages: true },
 };
 
-let failures = 0;
+const realFetch = globalThis.fetch;
+globalThis.fetch = async (input, init = {}) => {
+  const url = String(input);
+  const method = url.split("/").pop();
+  let body = {};
+  try {
+    body = init.body ? JSON.parse(init.body) : {};
+  } catch {
+    body = {};
+  }
+  calls.push({ method, body });
+  let result = true;
+  if (method === "getMe") result = { id: 999, is_bot: true, username: "receipt_test_bot" };
+  if (method === "getWebhookInfo") result = { url: "https://example.test/api/tg/secret", pending_update_count: 0 };
+  if (method === "getBusinessConnection") result = connection;
+  if (method === "sendMessage") result = { message_id: calls.length };
+  if (method === "copyMessage") result = { message_id: calls.length };
+  return new Response(JSON.stringify({ ok: true, result }), {
+    status: 200,
+    headers: { "content-type": "application/json" },
+  });
+};
+
 function check(name, condition, extra = "") {
   if (condition) console.log(`  ok  ${name}`);
   else {
@@ -45,11 +58,12 @@ function check(name, condition, extra = "") {
   }
 }
 
-async function call(path, { method = "GET", body, cookie = "" } = {}) {
+async function call(path, { method = "GET", body, useCookie = true } = {}) {
   const headers = {};
-  if (cookie) headers.cookie = cookie;
+  if (path.startsWith("/api/tg/")) headers["x-telegram-bot-api-secret-token"] = path.split("/").pop();
+  if (useCookie && cookie) headers.cookie = cookie;
   if (body !== undefined) headers["content-type"] = "application/json";
-  const response = await worker.fetch(
+  return worker.fetch(
     new Request(`${base}${path}`, {
       method,
       headers,
@@ -57,6 +71,10 @@ async function call(path, { method = "GET", body, cookie = "" } = {}) {
     }),
     env
   );
+}
+
+async function json(path, options) {
+  const response = await call(path, options);
   let data = {};
   try {
     data = await response.json();
@@ -66,62 +84,59 @@ async function call(path, { method = "GET", body, cookie = "" } = {}) {
   return { response, data };
 }
 
-async function telegram(payload) {
-  const row = await env.DB.prepare("SELECT value FROM settings WHERE key = 'webhook_secret'").first();
-  await worker.fetch(
-    new Request(`${base}/api/tg/${row.value}`, {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": row.value },
-      body: JSON.stringify(payload),
-    }),
-    env
-  );
-}
-
-let updateId = 3000;
-function message(chatId, from, extra = {}) {
-  return {
-    update_id: (updateId += 1),
-    message: {
-      message_id: (updateId += 1),
-      from: { id: from.id, is_bot: false, first_name: from.first_name || "کاربر", username: from.username },
-      chat: { id: chatId, type: "private" },
-      date: Math.floor(Date.now() / 1000),
-      ...extra,
-    },
-  };
-}
-function callback(chatId, fromId, data, messageId = 21) {
-  return {
-    update_id: (updateId += 1),
-    callback_query: {
-      id: `cb${updateId}`,
-      from: { id: fromId, is_bot: false, first_name: "مدیر" },
-      data,
-      message: { message_id: messageId, chat: { id: chatId, type: "private" } },
-    },
-  };
-}
+const sendMessages = () => calls.filter((item) => item.method === "sendMessage");
+const lastSendTo = (chatId) => sendMessages().filter((item) => Number(item.body.chat_id) === Number(chatId)).at(-1);
 
 console.log("منشی — تست رسید مشتری\n");
 
-await call("/api/public/config");
-await env.DB.prepare("UPDATE settings SET value = '555' WHERE key = 'admin_chat_id'").run();
-await env.DB.prepare("UPDATE settings SET value = 'receipthook123' WHERE key = 'webhook_secret'").run();
+let result = await json("/api/auth/login", {
+  method: "POST",
+  body: { password: vars.ADMIN_PASSWORD },
+});
+cookie = String(result.response.headers.get("set-cookie") || "").split(";")[0];
+check("ورود مدیر برقرار است", result.response.status === 200 && Boolean(cookie));
 
-sent.length = 0;
-await telegram(
-  message(900, { id: 900, first_name: "سارا", username: "sara" }, { photo: [{ file_id: "small" }, { file_id: "big" }] })
-);
-const forwarded = sent.find((item) => item.method === "copyMessage");
+result = await json("/api/admin/bot/connect", { method: "POST" });
+const webhookPath = String(result.data.webhookUrl || "").replace(base, "");
+check("وبهوک ربات ثبت می‌شود", Boolean(webhookPath));
+
+await call(webhookPath, {
+  method: "POST",
+  body: { update_id: 900, business_connection: connection },
+  useCookie: false,
+});
+
+await json("/api/admin/settings", {
+  method: "PUT",
+  body: { settings: { admin_chat_id: "555" } },
+});
+
+const before = calls.length;
+result = await call(webhookPath, {
+  method: "POST",
+  body: {
+    update_id: 901,
+    business_message: {
+      message_id: 31,
+      business_connection_id: connection.id,
+      from: { id: 777, is_bot: false, first_name: "Customer", username: "customer" },
+      chat: { id: 777, type: "private", first_name: "Customer", username: "customer" },
+      date: Math.floor(Date.now() / 1000),
+      caption: "رسید واریز ۵۰۰ هزار تومان",
+      photo: [{ file_id: "small" }, { file_id: "big" }],
+    },
+  },
+  useCookie: false,
+});
+const forwarded = calls.slice(before).find((item) => item.method === "copyMessage");
 check(
-  "عکس رسید به گفتگوی مدیر فوروارد می‌شود",
-  Boolean(forwarded && String(forwarded.payload.chat_id) === "555" && String(forwarded.payload.caption).includes("رسید")),
-  JSON.stringify(forwarded?.payload || {})
+  "عکس با توضیح رسید به گفتگوی مدیر فوروارد می‌شود",
+  Boolean(forwarded && String(forwarded.body.chat_id) === "555" && String(forwarded.body.caption).includes("رسید")),
+  JSON.stringify(forwarded?.body || {})
 );
 check(
   "دکمهٔ تأیید/رد روی رسید گذاشته می‌شود",
-  Boolean(forwarded && JSON.stringify(forwarded.payload.reply_markup).includes("receipt:ok:"))
+  Boolean(forwarded && JSON.stringify(forwarded.body.reply_markup).includes("receipt:ok:"))
 );
 const receiptRow = await env.DB.prepare("SELECT * FROM receipts ORDER BY id DESC LIMIT 1").first();
 check(
@@ -131,28 +146,134 @@ check(
 );
 check(
   "به مشتری کد پیگیری اطلاع داده می‌شود",
-  sent.some((item) => item.method === "sendMessage" && String(item.payload.chat_id) === "900" && String(item.payload.text).includes("کد پیگیری"))
+  String(lastSendTo(777)?.body.text || "").includes("کد پیگیری")
 );
 
-sent.length = 0;
-await telegram(callback(555, 555, `receipt:ok:${receiptRow.id}`));
+const beforeApprove = calls.length;
+await call(webhookPath, {
+  method: "POST",
+  body: {
+    update_id: 902,
+    callback_query: {
+      id: "cb-receipt",
+      from: { id: 555, is_bot: false, first_name: "مدیر" },
+      data: `receipt:ok:${receiptRow.id}`,
+      message: { message_id: 41, chat: { id: 555, type: "private" }, caption: "🧾 رسید" },
+    },
+  },
+  useCookie: false,
+});
 const approved = await env.DB.prepare("SELECT status FROM receipts WHERE id = ?").bind(receiptRow.id).first();
 check("تأیید مدیر وضعیت رسید را عوض می‌کند", approved.status === "approved");
+const approvalNotice = calls
+  .slice(beforeApprove)
+  .find((item) => item.method === "sendMessage" && Number(item.body.chat_id) === 777);
 check(
-  "نتیجهٔ تأیید به مشتری ارسال می‌شود",
-  sent.some((item) => item.method === "sendMessage" && String(item.payload.chat_id) === "900" && String(item.payload.text).includes("تأیید شد"))
+  "نتیجهٔ تأیید با اتصال Business به مشتری ارسال می‌شود",
+  Boolean(approvalNotice && approvalNotice.body.business_connection_id === connection.id && String(approvalNotice.body.text).includes("تأیید شد"))
 );
 
-const login = await call("/api/auth/login", {
-  method: "POST",
-  body: { username: "1111", password: adminPassword },
-});
-const cookie = String(login.response.headers.get("set-cookie") || "").split(";")[0];
-const list = await call("/api/admin/receipts", { cookie });
+const list = await json("/api/admin/receipts");
 check(
   "رسید تأییدشده در پنل ادمین دیده می‌شود",
   Boolean(list.data.receipts?.some((item) => Number(item.id) === Number(receiptRow.id) && item.status === "approved")),
   JSON.stringify(list.data)
+);
+
+/* A normal business photo is not a receipt. */
+const beforeNonReceipt = await env.DB.prepare("SELECT COUNT(*) AS c FROM receipts").first();
+await call(webhookPath, {
+  method: "POST",
+  body: {
+    update_id: 903,
+    business_message: {
+      message_id: 32,
+      business_connection_id: connection.id,
+      from: { id: 778, is_bot: false, first_name: "Other", username: "other" },
+      chat: { id: 778, type: "private", first_name: "Other", username: "other" },
+      date: Math.floor(Date.now() / 1000),
+      caption: "این عکس محصول است",
+      photo: [{ file_id: "product" }],
+    },
+  },
+  useCookie: false,
+});
+const afterNonReceipt = await env.DB.prepare("SELECT COUNT(*) AS c FROM receipts").first();
+check("عکس غیررسید ثبت نمی‌شود", Number(afterNonReceipt.c) === Number(beforeNonReceipt.c));
+
+/* Sales bot with no open order must keep the plan prompt. */
+const beforeSales = calls.length;
+await call(webhookPath, {
+  method: "POST",
+  body: {
+    update_id: 904,
+    message: {
+      message_id: 51,
+      from: { id: 900, is_bot: false, first_name: "سارا", username: "sara" },
+      chat: { id: 900, type: "private" },
+      date: Math.floor(Date.now() / 1000),
+      photo: [{ file_id: "sale-photo" }],
+    },
+  },
+  useCookie: false,
+});
+const salesReply = calls
+  .slice(beforeSales)
+  .find((item) => item.method === "sendMessage" && Number(item.body.chat_id) === 900);
+check(
+  "ربات فروش بدون سفارش همان پیام انتخاب پلن را می‌دهد",
+  Boolean(salesReply && JSON.stringify(salesReply.body.reply_markup || {}).includes("sale:plan:")),
+  JSON.stringify(salesReply?.body || {})
+);
+const salesReceipt = await env.DB.prepare("SELECT COUNT(*) AS c FROM receipts WHERE chat_id = 900").first();
+check("برای ربات فروش بدون سفارش رسید ساخته نمی‌شود", Number(salesReceipt.c) === 0);
+
+/* Without an admin id, the customer must not be told it went to the admin. */
+await json("/api/admin/settings", { method: "PUT", body: { settings: { admin_chat_id: "" } } });
+const beforeNoAdmin = calls.length;
+await call(webhookPath, {
+  method: "POST",
+  body: {
+    update_id: 905,
+    business_message: {
+      message_id: 33,
+      business_connection_id: connection.id,
+      from: { id: 779, is_bot: false, first_name: "NoAdmin", username: "noadmin" },
+      chat: { id: 779, type: "private", first_name: "NoAdmin", username: "noadmin" },
+      date: Math.floor(Date.now() / 1000),
+      caption: "رسید پرداخت",
+      photo: [{ file_id: "no-admin" }],
+    },
+  },
+  useCookie: false,
+});
+const noAdminNotice = calls
+  .slice(beforeNoAdmin)
+  .find((item) => item.method === "sendMessage" && Number(item.body.chat_id) === 779);
+check(
+  "بدون ادمین، به مشتری گفته نمی‌شود برای مدیر رفت",
+  Boolean(noAdminNotice) && !String(noAdminNotice.body.text).includes("برای مدیر") && !String(noAdminNotice.body.text).includes("بعد از بررسی"),
+  JSON.stringify(noAdminNotice?.body || {})
+);
+
+const botUsers = await json("/api/admin/bot-users");
+check(
+  "همهٔ کاربران ربات در پنل دیده می‌شوند",
+  Boolean(botUsers.data.users?.some((user) => Number(user.chatId) === 777)) && Number(botUsers.data.stats?.total) >= 3,
+  JSON.stringify(botUsers.data)
+);
+const receiptUsers = await json("/api/admin/bot-users?status=receipts");
+check(
+  "فیلتر کاربران دارای رسید کار می‌کند",
+  Boolean(receiptUsers.data.users?.length) &&
+    receiptUsers.data.users.every((user) => Number(user.receiptCount) > 0),
+  JSON.stringify(receiptUsers.data)
+);
+const searched = await json("/api/admin/bot-users?q=customer");
+check(
+  "جستجوی کاربر ربات کار می‌کند",
+  Boolean(searched.data.users?.some((user) => String(user.username).includes("customer"))),
+  JSON.stringify(searched.data)
 );
 
 globalThis.fetch = realFetch;

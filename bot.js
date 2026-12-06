@@ -1542,7 +1542,7 @@ async function notifyAdmin(env, settings, from, chatId, text, { business = null,
   const source = business ? `\n💼 حساب: ${business.user_name || business.username || "Business"}` : "";
   const media = message ? extractMedia(message) : { type: "text", fileId: null };
   const shown = media.fileId && /^📷 عکس$/.test(String(text)) ? "" : String(text).slice(0, 900);
-  const title = media.type === "photo" ? "🧾 عکس رسید واریز" : "📩 پیام جدید";
+  const title = media.type === "photo" && isReceiptMessage(message) ? "🧾 عکس رسید واریز" : "📩 پیام جدید";
   const head =
     `${title}${source}\n\n` +
     `👤 ${who} (${username})\n` +
@@ -2836,6 +2836,19 @@ function receiptMedia(message) {
   return null;
 }
 
+const RECEIPT_HINT = /(رسید|فیش|واریز|پرداخت|تراکنش|پرداختی|receipt|payment|transfer)/i;
+function isReceiptMessage(message) {
+  const text = [
+    message?.caption,
+    message?.text,
+    message?.reply_to_message?.caption,
+    message?.reply_to_message?.text,
+  ]
+    .filter(Boolean)
+    .join(" ");
+  return RECEIPT_HINT.test(text);
+}
+
 async function createReceipt(
   env,
   message,
@@ -2844,6 +2857,7 @@ async function createReceipt(
   const media = receiptMedia(message);
   const chatId = message?.chat?.id;
   if (!media || !chatId) return null;
+  if (!isReceiptMessage(message)) return null;
   const from = message.from || {};
   const caption = String(message.caption || "").trim().slice(0, 900);
   const name = [from.first_name, from.last_name].filter(Boolean).join(" ").slice(0, 80);
@@ -2934,7 +2948,7 @@ async function createReceipt(
     text:
       `✅ رسید شما ثبت شد${forwarded ? " و برای مدیر ارسال شد" : ""}.\n` +
       `کد پیگیری: #${id}\n` +
-      "بعد از بررسی، نتیجه را همین‌جا اطلاع می‌دهیم.",
+      (forwarded ? "بعد از بررسی، نتیجه را همین‌جا اطلاع می‌دهیم." : ""),
     link_preview_options: { is_disabled: true },
   };
   if (connectionId) confirmPayload.business_connection_id = connectionId;
@@ -3083,10 +3097,6 @@ async function handleSaleReceipt(env, message, { botId = "main", token = null, s
     .bind(chatId)
     .first();
   if (!draft) {
-    // No subscription order is open, so treat it as a general customer receipt
-    // and send it to the owner with approve/reject buttons.
-    const receipt = await createReceipt(env, message, { botId, token, settings, source: "sale-bot" });
-    if (receipt) return true;
     await tg(
       env,
       "sendMessage",
@@ -5092,6 +5102,63 @@ function mainUserWorkHoursSummary(raw) {
   } catch {
     return "پیش‌فرض ادمین";
   }
+}
+
+async function adminBotUsers(env, url) {
+  const q = String(url?.searchParams.get("q") || "").trim().slice(0, 60);
+  const status = String(url?.searchParams.get("status") || "").trim();
+  const like = `%${q.replace(/[%_]/g, "")}%`;
+  const where = [];
+  const binds = [];
+  if (q) {
+    where.push("(c.first_name LIKE ? OR c.last_name LIKE ? OR c.username LIKE ? OR CAST(c.chat_id AS TEXT) LIKE ?)");
+    binds.push(like, like, like, like);
+  }
+  if (status === "blocked") where.push("c.blocked = 1");
+  else if (status === "approved") where.push("c.approved = 1");
+  else if (status === "receipts") where.push("(SELECT COUNT(*) FROM receipts r WHERE r.chat_id = c.chat_id) > 0");
+  const sql = `SELECT c.chat_id, c.username, c.first_name, c.last_name, c.msg_count, c.unread,
+      c.blocked, c.approved, c.bot_id, c.first_seen, c.last_seen,
+      (SELECT COUNT(*) FROM receipts r WHERE r.chat_id = c.chat_id) AS receipt_count,
+      (SELECT COUNT(*) FROM messages m WHERE m.chat_id = c.chat_id) AS message_count,
+      (SELECT b.label FROM bots b WHERE b.id = c.bot_id) AS bot_label
+    FROM contacts c
+    ${where.length ? "WHERE " + where.join(" AND ") : ""}
+    ORDER BY c.last_seen DESC LIMIT 500`;
+  const { results } = await env.DB.prepare(sql).bind(...binds).all();
+  const users = (results || []).map((row) => ({
+    chatId: Number(row.chat_id),
+    username: row.username || "",
+    name: [row.first_name, row.last_name].filter(Boolean).join(" ") || `کاربر ${row.chat_id}`,
+    msgCount: Number(row.msg_count || 0),
+    messageCount: Number(row.message_count || 0),
+    receiptCount: Number(row.receipt_count || 0),
+    unread: Number(row.unread || 0),
+    blocked: Number(row.blocked) === 1,
+    approved: Number(row.approved) === 1,
+    botId: row.bot_id || "main",
+    botLabel: row.bot_label || (String(row.bot_id || "main") === "main" ? "ربات اصلی" : String(row.bot_id || "")),
+    firstSeen: Number(row.first_seen || 0),
+    lastSeen: Number(row.last_seen || 0),
+  }));
+  const statsRow = await env.DB.prepare(
+    `SELECT COUNT(*) AS total,
+       SUM(CASE WHEN last_seen >= ? THEN 1 ELSE 0 END) AS active,
+       SUM(CASE WHEN blocked = 1 THEN 1 ELSE 0 END) AS blocked,
+       (SELECT COUNT(DISTINCT chat_id) FROM receipts) AS with_receipts
+     FROM contacts`
+  )
+    .bind(Date.now() - 86400_000)
+    .first();
+  return {
+    users,
+    stats: {
+      total: Number(statsRow?.total || 0),
+      active: Number(statsRow?.active || 0),
+      blocked: Number(statsRow?.blocked || 0),
+      withReceipts: Number(statsRow?.with_receipts || 0),
+    },
+  };
 }
 
 async function adminMainBotUsers(env) {
@@ -9640,6 +9707,10 @@ async function handleAdminApi(request, env, url, session = null, ctx = null) {
   if ((match = path.match(/^\/api\/admin\/receipts\/(\d+)\/(approve|reject)$/)) && method === "POST") {
     if (!isAdmin) throw new ApiError(403, "مدیریت رسیدها فقط برای نقش مدیر مجاز است.");
     return json(await adminReceiptAction(request, env, Number(match[1]), match[2]));
+  }
+  if (path === "/api/admin/bot-users" && method === "GET") {
+    if (!isAdmin) throw new ApiError(403, "دیدن کاربران ربات فقط برای نقش مدیر مجاز است.");
+    return json(await adminBotUsers(env, url));
   }
   if (path === "/api/admin/invoices" && method === "GET") {
     if (!isAdmin) throw new ApiError(403, "مدیریت فاکتورها فقط برای نقش مدیر مجاز است.");
