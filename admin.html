@@ -417,6 +417,47 @@
                 </div>
               </article>
 
+              <article class="card" id="aiTokensCard">
+                <div class="card-head">
+                  <div><h2>توکن‌های هوش مصنوعی</h2><p>چند کلید می‌توانید ذخیره کنید؛ ربات به ترتیب اولویت از اولی استفاده می‌کند و اگر خطا داد خودکار سراغ بعدی می‌رود. کلیدها رمزنگاری‌شده ذخیره می‌شوند و کامل نمایش داده نمی‌شوند.</p></div>
+                  <span class="badge" id="aiTokensBadge">۰</span>
+                </div>
+                <div class="form-grid">
+                  <label class="field">
+                    <span>نام (اختیاری)</span>
+                    <input id="aiTokenLabel" type="text" placeholder="مثلاً کلید اصلی" />
+                  </label>
+                  <label class="field">
+                    <span>کلید API</span>
+                    <input id="aiTokenValue" type="password" dir="ltr" autocomplete="new-password" placeholder="sk-..." />
+                  </label>
+                  <label class="field">
+                    <span>آدرس سرویس (اختیاری)</span>
+                    <input id="aiTokenBase" type="url" dir="ltr" placeholder="https://api.openai.com/v1" />
+                  </label>
+                  <label class="field">
+                    <span>مدل (اختیاری)</span>
+                    <input id="aiTokenModel" type="text" dir="ltr" placeholder="gpt-4o-mini" />
+                  </label>
+                  <label class="field">
+                    <span>اولویت (کمتر = زودتر)</span>
+                    <input id="aiTokenPriority" type="number" min="0" max="1000" value="100" />
+                  </label>
+                </div>
+                <div class="inline-actions" style="margin-top:.75rem">
+                  <button class="btn btn-primary btn-sm" id="addAiTokenBtn" type="button">افزودن توکن</button>
+                  <button class="btn btn-soft btn-sm" id="testAiTokenBtn" type="button">تست اتصال</button>
+                  <span class="cell-sub" id="aiTokenHint"></span>
+                </div>
+                <div class="table-wrap" style="margin-top:1rem">
+                  <table class="table">
+                    <thead><tr><th>توکن</th><th>مدل / سرویس</th><th>اولویت</th><th>وضعیت</th><th>آخرین بررسی</th><th>عملیات</th></tr></thead>
+                    <tbody id="aiTokensBody"></tbody>
+                  </table>
+                  <div class="empty hidden" id="aiTokensEmpty"><strong>توکنی ذخیره نشده</strong><span>اگر کلید محیطی (AI_API_KEY) تنظیم باشد، ربات از همان استفاده می‌کند.</span></div>
+                </div>
+              </article>
+
               <article class="card">
                 <div class="card-head"><div><h2>کد هدیه و F-coin</h2><p>هر کد می‌تواند روز اشتراک یا F-coin بدهد. کاربر آن را در ربات با /redeem یا با لینک هدیهٔ سایت، روی حساب تلگرام خودش فعال می‌کند.</p></div></div>
                 <div class="form-grid">

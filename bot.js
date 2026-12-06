@@ -432,6 +432,20 @@ const SCHEMA = [
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS ai_tokens (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    label TEXT NOT NULL DEFAULT '',
+    token_enc TEXT NOT NULL,
+    base_url TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    priority INTEGER NOT NULL DEFAULT 100,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT '',
+    last_error TEXT NOT NULL DEFAULT '',
+    last_checked_at INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
   `CREATE TABLE IF NOT EXISTS invoices (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     customer_id INTEGER NOT NULL,
@@ -1734,19 +1748,103 @@ function aiApiKey(env) {
 }
 
 // Any OpenAI-compatible endpoint works; point AI_BASE_URL at another provider
-// (OpenRouter, Groq, a self-hosted gateway) without touching the code.
-function aiEndpoint(env) {
-  const base = String(env?.AI_BASE_URL || "https://api.openai.com/v1").replace(/\/+$/, "");
+// (OpenRouter, Groq, a self-hosted gateway) without touching the code. A token
+// saved in the panel may carry its own base URL and model.
+function aiCompletionUrl(env, baseUrl = "") {
+  const base = String(baseUrl || env?.AI_BASE_URL || "https://api.openai.com/v1").replace(/\/+$/, "");
   return `${base}/chat/completions`;
 }
 
-function aiCanAnswer(env, settings, text) {
-  if (!aiApiKey(env)) return false;
+function aiEndpoint(env) {
+  return aiCompletionUrl(env);
+}
+
+/* Panel-saved AI keys are sealed with AES-GCM before they touch D1; only a
+   masked hint ever goes back to the browser. TOKEN_KEY is preferred, and the
+   legacy panel-secret material keeps rows readable if the key rotates. */
+function aiTokenMaterials(env) {
+  const materials = [];
+  const dedicated = String(env.TOKEN_KEY || "").trim();
+  if (dedicated) materials.push(`ai|token|${dedicated}`);
+  materials.push(`ai|${env.SESSION_SECRET || env.ADMIN_PASSWORD || "dev"}|${env.PANEL_SECRET || "panel"}`);
+  return materials;
+}
+
+async function sealAiToken(env, token) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const cipher = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv },
+    await botTokenKey(aiTokenMaterials(env)[0]),
+    encoder.encode(String(token))
+  );
+  return `${b64url(iv)}.${b64url(new Uint8Array(cipher))}`;
+}
+
+async function openAiToken(env, sealed) {
+  const [ivPart, dataPart] = String(sealed || "").split(".");
+  if (!ivPart || !dataPart) return "";
+  for (const material of aiTokenMaterials(env)) {
+    try {
+      const plain = await crypto.subtle.decrypt(
+        { name: "AES-GCM", iv: unb64url(ivPart) },
+        await botTokenKey(material),
+        unb64url(dataPart)
+      );
+      return decoder.decode(plain);
+    } catch {
+      /* try the next key */
+    }
+  }
+  return "";
+}
+
+function aiMaskSecret(value) {
+  const token = String(value || "");
+  if (!token) return "";
+  if (token.length <= 10) return `${token.slice(0, 2)}…${token.slice(-2)}`;
+  return `${token.slice(0, 5)}…${token.slice(-4)}`;
+}
+
+async function aiEnabledTokenCount(env) {
+  const row = await env.DB.prepare("SELECT COUNT(*) AS c FROM ai_tokens WHERE enabled = 1").first();
+  return Number(row?.c || 0);
+}
+
+// Panel keys are tried in priority order; the environment key is the last
+// resort, so a bad saved key never silences a working secret.
+async function aiTokenCandidates(env, settings) {
+  const fallbackModel = String(settings.ai_model || env.AI_MODEL || "gpt-4o-mini").trim() || "gpt-4o-mini";
+  const candidates = [];
+  const { results } = await env.DB.prepare(
+    "SELECT id, label, token_enc, base_url, model, priority FROM ai_tokens WHERE enabled = 1 ORDER BY priority ASC, id ASC LIMIT 20"
+  ).all();
+  for (const row of results || []) {
+    const key = await openAiToken(env, row.token_enc);
+    if (!key) continue;
+    candidates.push({
+      id: Number(row.id),
+      label: row.label || `توکن ${row.id}`,
+      key,
+      baseUrl: row.base_url || "",
+      model: String(row.model || "").trim() || fallbackModel,
+      priority: Number(row.priority || 0),
+    });
+  }
+  const envKey = aiApiKey(env);
+  if (envKey) {
+    candidates.push({ id: 0, label: "کلید محیطی", key: envKey, baseUrl: "", model: fallbackModel, priority: 10_000 });
+  }
+  return candidates;
+}
+
+async function aiCanAnswer(env, settings, text) {
   if (String(settings.ai_enabled) !== "1") return false;
   if (String(settings.secretary_enabled) !== "1") return false;
   if (String(settings.feature_auto_reply) !== "1") return false;
   const body = String(text || "").trim();
-  return body.length > 0 && !body.startsWith("/");
+  if (!body || body.startsWith("/")) return false;
+  if (aiApiKey(env)) return true;
+  return (await aiEnabledTokenCount(env)) > 0;
 }
 
 async function aiChatHistory(env, chatId, botId, limit) {
@@ -1784,52 +1882,82 @@ function aiSystemMessage(settings, contact, business) {
     .join("\n");
 }
 
-// Returns "" whenever the model is unavailable, so the caller can fall back to
-// the secretary's own away/ack message instead of going silent.
+// Every enabled key is tried in order; a provider error or an empty answer
+// moves on to the next one. Returns "" only when every key failed, so the
+// caller can fall back to the secretary's own message instead of going silent.
 async function aiAnswer(env, settings, { text, contact, chatId, botId, business = null }) {
-  const key = aiApiKey(env);
-  if (!key) return "";
-  const model = String(settings.ai_model || env.AI_MODEL || "gpt-4o-mini").trim() || "gpt-4o-mini";
+  const candidates = await aiTokenCandidates(env, settings);
+  if (!candidates.length) return "";
   const limit = Math.min(3800, Math.max(50, Number(settings.ai_max_chars) || 600));
   const historyLimit = Math.min(20, Math.max(0, Number(settings.ai_history) || 0));
   const history = await aiChatHistory(env, chatId, botId, historyLimit);
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), AI_TIMEOUT_MS);
-  try {
-    const response = await fetch(aiEndpoint(env), {
-      method: "POST",
-      headers: { "content-type": "application/json", authorization: `Bearer ${key}` },
-      body: JSON.stringify({
-        model,
-        temperature: 0.6,
-        max_tokens: 700,
-        messages: [
-          { role: "system", content: aiSystemMessage(settings, contact, business) },
-          ...history,
-          { role: "user", content: String(text || "").slice(0, 3000) },
-        ],
-      }),
-      signal: controller.signal,
-    });
-    if (!response.ok) {
-      await logAudit(env, "ai.error", `status=${response.status} chat=${chatId}`, "ai");
-      return "";
+  const mark = async (id, ok, detail = "") => {
+    if (!id) return;
+    const now = Date.now();
+    await env.DB.prepare(
+      "UPDATE ai_tokens SET status = ?, last_error = ?, last_checked_at = ?, updated_at = ? WHERE id = ?"
+    )
+      .bind(ok ? "ok" : "fail", String(detail || "").slice(0, 200), now, now, id)
+      .run();
+  };
+  for (const candidate of candidates) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), AI_TIMEOUT_MS);
+    try {
+      const response = await fetch(aiCompletionUrl(env, candidate.baseUrl), {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${candidate.key}` },
+        body: JSON.stringify({
+          model: candidate.model,
+          temperature: 0.6,
+          max_tokens: 700,
+          messages: [
+            { role: "system", content: aiSystemMessage(settings, contact, business) },
+            ...history,
+            { role: "user", content: String(text || "").slice(0, 3000) },
+          ],
+        }),
+        signal: controller.signal,
+      });
+      if (!response.ok) {
+        await mark(candidate.id, false, `status=${response.status}`);
+        await logAudit(
+          env,
+          "ai.error",
+          `token=${candidate.id || "env"} status=${response.status} chat=${chatId}`,
+          "ai"
+        );
+        continue;
+      }
+      const data = await response.json().catch(() => null);
+      const content = String(data?.choices?.[0]?.message?.content || "")
+        .replace(/^\s*(assistant|پاسخ)\s*[:：]\s*/i, "")
+        .trim();
+      if (!content) {
+        await mark(candidate.id, false, "empty");
+        await logAudit(
+          env,
+          "ai.empty",
+          `token=${candidate.id || "env"} chat=${chatId} model=${candidate.model}`,
+          "ai"
+        );
+        continue;
+      }
+      if (candidate.id) await mark(candidate.id, true);
+      return content.slice(0, limit);
+    } catch (error) {
+      await mark(candidate.id, false, error?.name || "error");
+      await logAudit(
+        env,
+        "ai.error",
+        `${error?.name || "error"} token=${candidate.id || "env"} chat=${chatId}`,
+        "ai"
+      );
+    } finally {
+      clearTimeout(timer);
     }
-    const data = await response.json().catch(() => null);
-    const content = String(data?.choices?.[0]?.message?.content || "")
-      .replace(/^\s*(assistant|پاسخ)\s*[:：]\s*/i, "")
-      .trim();
-    if (!content) {
-      await logAudit(env, "ai.empty", `chat=${chatId} model=${model}`, "ai");
-      return "";
-    }
-    return content.slice(0, limit);
-  } catch (error) {
-    await logAudit(env, "ai.error", `${error?.name || "error"} chat=${chatId}`, "ai");
-    return "";
-  } finally {
-    clearTimeout(timer);
   }
+  return "";
 }
 
 async function autoRespond(
@@ -1946,7 +2074,7 @@ async function autoRespond(
     if (sent.ok) {
       await env.DB.prepare("UPDATE rules SET hits = hits + 1 WHERE id = ?").bind(hit.id).run();
     }
-  } else if (aiCanAnswer(env, settings, text)) {
+  } else if (await aiCanAnswer(env, settings, text)) {
     // Every conversation the rules do not cover is answered by the model.
     const answer = await aiAnswer(env, settings, { text, contact, chatId, botId, business });
     const sent = answer ? await send(answer, "auto") : { ok: false };
@@ -4507,6 +4635,7 @@ async function adminSettings(env) {
   const settings = await getSettings(env);
   const { webhook_secret, session_epoch, main_bot_token, ...safe } = settings;
   const dbToken = String(main_bot_token || "").trim();
+  const aiTokensEnabled = await aiEnabledTokenCount(env);
   return {
     settings: {
       ...safe,
@@ -4514,8 +4643,9 @@ async function adminSettings(env) {
       webhookSecretMasked: webhook_secret ? `${webhook_secret.slice(0, 4)}…${webhook_secret.slice(-4)}` : "",
       mainBotTokenConfigured: !!dbToken,
       mainBotTokenMasked: dbToken ? `${dbToken.slice(0, 6)}…${dbToken.slice(-4)}` : "",
-      // Only a yes/no: the key itself never leaves the Worker.
-      aiConfigured: !!aiApiKey(env),
+      // Only a yes/no: the keys themselves never leave the Worker.
+      aiConfigured: !!aiApiKey(env) || aiTokensEnabled > 0,
+      aiTokensEnabled,
     },
   };
 }
@@ -4536,7 +4666,220 @@ async function adminSaveSettings(request, env) {
   await logAudit(env, "settings.update", Object.keys(patch).join(", "), clientIp(request));
   const { webhook_secret, session_epoch, main_bot_token, ...safe } = settings;
   const dbToken = String(main_bot_token || "").trim();
-  return { ok: true, settings: { ...safe, webhookConfigured: !!webhook_secret, mainBotTokenConfigured: !!dbToken, mainBotTokenMasked: dbToken ? `${dbToken.slice(0, 6)}…${dbToken.slice(-4)}` : "" } };
+  const aiTokensEnabled = await aiEnabledTokenCount(env);
+  return {
+    ok: true,
+    settings: {
+      ...safe,
+      webhookConfigured: !!webhook_secret,
+      mainBotTokenConfigured: !!dbToken,
+      mainBotTokenMasked: dbToken ? `${dbToken.slice(0, 6)}…${dbToken.slice(-4)}` : "",
+      aiConfigured: !!aiApiKey(env) || aiTokensEnabled > 0,
+      aiTokensEnabled,
+    },
+  };
+}
+
+function cleanAiToken(value) {
+  const token = String(value || "").trim();
+  if (token.length < 8) throw new ApiError(400, "کلید API معتبر نیست (حداقل ۸ کاراکتر).");
+  if (token.length > 400 || /\s/.test(token)) throw new ApiError(400, "کلید API نباید فاصله یا خط جدید داشته باشد.");
+  return token;
+}
+
+function normalizeAiTokenInput(input = {}, existing = {}) {
+  const label = String(input.label ?? existing.label ?? "").trim().slice(0, 60);
+  const model = String(input.model ?? existing.model ?? "").trim().slice(0, 80);
+  const rawBase = String(input.base_url ?? existing.base_url ?? "").trim();
+  let baseUrl = "";
+  if (rawBase) {
+    let parsed;
+    try {
+      parsed = new URL(rawBase);
+    } catch {
+      throw new ApiError(400, "آدرس سرویس نامعتبر است.");
+    }
+    if (!/^https?:$/.test(parsed.protocol)) throw new ApiError(400, "آدرس سرویس باید http یا https باشد.");
+    baseUrl = rawBase.replace(/\/+$/, "").slice(0, 200);
+  }
+  const priority = Math.min(1000, Math.max(0, Number(input.priority ?? existing.priority ?? 100) || 0));
+  const enabled =
+    input.enabled === undefined
+      ? Number(existing.enabled ?? 1) === 1
+        ? 1
+        : 0
+      : input.enabled === true || input.enabled === 1 || input.enabled === "1"
+        ? 1
+        : 0;
+  return { label, model, baseUrl, priority, enabled };
+}
+
+async function adminAiTokens(env) {
+  const { results } = await env.DB.prepare(
+    "SELECT * FROM ai_tokens ORDER BY priority ASC, id ASC LIMIT 50"
+  ).all();
+  const tokens = [];
+  for (const row of results || []) {
+    const key = await openAiToken(env, row.token_enc);
+    tokens.push({
+      id: Number(row.id),
+      label: row.label || "",
+      baseUrl: row.base_url || "",
+      model: row.model || "",
+      priority: Number(row.priority || 0),
+      enabled: Number(row.enabled) === 1,
+      status: row.status || "",
+      lastError: row.last_error || "",
+      lastCheckedAt: Number(row.last_checked_at || 0),
+      masked: key ? aiMaskSecret(key) : "",
+      readable: Boolean(key),
+    });
+  }
+  const envKey = aiApiKey(env);
+  return {
+    tokens,
+    envConfigured: Boolean(envKey),
+    envMasked: envKey ? aiMaskSecret(envKey) : "",
+    envBaseUrl: String(env.AI_BASE_URL || ""),
+  };
+}
+
+async function adminAiTokenAdd(request, env) {
+  const body = (await readJson(request)) || {};
+  const token = cleanAiToken(body.token);
+  const fields = normalizeAiTokenInput(body);
+  const now = Date.now();
+  const result = await env.DB.prepare(
+    `INSERT INTO ai_tokens(label, token_enc, base_url, model, priority, enabled, status, last_error, last_checked_at, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, '', '', 0, ?, ?)`
+  )
+    .bind(fields.label, await sealAiToken(env, token), fields.baseUrl, fields.model, fields.priority, fields.enabled, now, now)
+    .run();
+  await logAudit(env, "ai.token_add", `#${result.meta?.last_row_id || ""} ${fields.label}`, clientIp(request));
+  return { ok: true, ...(await adminAiTokens(env)) };
+}
+
+async function adminAiTokenUpdate(request, env, id) {
+  const row = await env.DB.prepare("SELECT * FROM ai_tokens WHERE id = ?").bind(id).first();
+  if (!row) throw new ApiError(404, "توکن هوش مصنوعی پیدا نشد.");
+  const body = (await readJson(request)) || {};
+  const fields = normalizeAiTokenInput(body, {
+    label: row.label,
+    model: row.model,
+    base_url: row.base_url,
+    priority: row.priority,
+    enabled: row.enabled,
+  });
+  let tokenEnc = row.token_enc;
+  if (body.token !== undefined && String(body.token).trim()) {
+    tokenEnc = await sealAiToken(env, cleanAiToken(body.token));
+  }
+  await env.DB.prepare(
+    "UPDATE ai_tokens SET label = ?, token_enc = ?, base_url = ?, model = ?, priority = ?, enabled = ?, updated_at = ? WHERE id = ?"
+  )
+    .bind(fields.label, tokenEnc, fields.baseUrl, fields.model, fields.priority, fields.enabled, Date.now(), id)
+    .run();
+  await logAudit(env, "ai.token_update", `#${id} enabled=${fields.enabled}`, clientIp(request));
+  return { ok: true, ...(await adminAiTokens(env)) };
+}
+
+async function adminAiTokenDelete(request, env, id) {
+  const row = await env.DB.prepare("SELECT label FROM ai_tokens WHERE id = ?").bind(id).first();
+  if (!row) throw new ApiError(404, "توکن هوش مصنوعی پیدا نشد.");
+  await env.DB.prepare("DELETE FROM ai_tokens WHERE id = ?").bind(id).run();
+  await logAudit(env, "ai.token_delete", `#${id} ${row.label || ""}`, clientIp(request));
+  return { ok: true, ...(await adminAiTokens(env)) };
+}
+
+function aiProviderErrorText(status, detail) {
+  const clean = String(detail || "")
+    .replace(/sk-[A-Za-z0-9_-]{6,}/g, "sk-…")
+    .replace(/\s+/g, " ")
+    .slice(0, 160);
+  if (status === 401 || status === 403) return "کلید API پذیرفته نشد (خطای احراز هویت).";
+  if (status === 404) return "آدرس سرویس یا مدل پیدا نشد.";
+  if (status === 429) return "محدودیت نرخ یا اعتبار کلید؛ کمی بعد دوباره تلاش کنید.";
+  if (status >= 500) return `سرویس مدل خطا داد (${status}).`;
+  return clean ? `خطای سرویس (${status}): ${clean}` : `خطای سرویس (${status}).`;
+}
+
+async function testAiToken(env, { key, baseUrl, model }) {
+  const started = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+  try {
+    const response = await fetch(aiCompletionUrl(env, baseUrl), {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${key}` },
+      body: JSON.stringify({
+        model,
+        temperature: 0,
+        max_tokens: 5,
+        messages: [{ role: "user", content: "سلام" }],
+      }),
+      signal: controller.signal,
+    });
+    const latencyMs = Date.now() - started;
+    if (!response.ok) {
+      const detail = await response.text().catch(() => "");
+      return {
+        ok: false,
+        status: response.status,
+        latencyMs,
+        message: aiProviderErrorText(response.status, detail),
+      };
+    }
+    const data = await response.json().catch(() => null);
+    const reply = String(data?.choices?.[0]?.message?.content || "").trim();
+    return {
+      ok: Boolean(reply),
+      status: response.status,
+      latencyMs,
+      model: data?.model || model,
+      message: reply ? "اتصال برقرار است." : "پاسخ خالی برگشت؛ مدل یا کلید را بررسی کنید.",
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      status: 0,
+      latencyMs: Date.now() - started,
+      message: error?.name === "AbortError" ? "زمان اتصال تمام شد." : "اتصال به سرویس برقرار نشد.",
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function adminAiTokenTest(request, env, id) {
+  const body = (await readJson(request)) || {};
+  let token = String(body.token || "").trim();
+  let baseUrl = String(body.base_url || "").trim();
+  let model = String(body.model || "").trim();
+  const rowId = Number(id) || 0;
+  if (rowId) {
+    const row = await env.DB.prepare("SELECT * FROM ai_tokens WHERE id = ?").bind(rowId).first();
+    if (!row) throw new ApiError(404, "توکن هوش مصنوعی پیدا نشد.");
+    token = await openAiToken(env, row.token_enc);
+    if (!token) throw new ApiError(409, "کلید ذخیره‌شده خوانا نیست؛ حذفش کنید و دوباره اضافه کنید.");
+    baseUrl = row.base_url || "";
+    model = row.model || "";
+  }
+  if (!token) token = aiApiKey(env);
+  if (!token) throw new ApiError(400, "کلید API را وارد کنید.");
+  if (!model) {
+    model = String((await getSettings(env)).ai_model || env.AI_MODEL || "gpt-4o-mini").trim() || "gpt-4o-mini";
+  }
+  const result = await testAiToken(env, { key: token, baseUrl, model });
+  if (rowId) {
+    const now = Date.now();
+    await env.DB.prepare(
+      "UPDATE ai_tokens SET status = ?, last_error = ?, last_checked_at = ?, updated_at = ? WHERE id = ?"
+    )
+      .bind(result.ok ? "ok" : "fail", result.ok ? "" : String(result.message || ""), now, now, rowId)
+      .run();
+  }
+  await logAudit(env, "ai.token_test", `token=${rowId || "env"} ok=${result.ok}`, clientIp(request));
+  return result;
 }
 
 async function adminRules(env) {
@@ -9736,6 +10079,25 @@ async function handleAdminApi(request, env, url, session = null, ctx = null) {
   if (path === "/api/admin/bot-users" && method === "GET") {
     if (!isAdmin) throw new ApiError(403, "دیدن کاربران ربات فقط برای نقش مدیر مجاز است.");
     return json(await adminBotUsers(env, url));
+  }
+  if (path === "/api/admin/ai-tokens") {
+    if (!isAdmin) throw new ApiError(403, "مدیریت توکن‌های هوش مصنوعی فقط برای نقش مدیر مجاز است.");
+    if (method === "GET") return json(await adminAiTokens(env));
+    if (method === "POST") return json(await adminAiTokenAdd(request, env));
+  }
+  if (path === "/api/admin/ai-tokens/test" && method === "POST") {
+    if (!isAdmin) throw new ApiError(403, "مدیریت توکن‌های هوش مصنوعی فقط برای نقش مدیر مجاز است.");
+    return json(await adminAiTokenTest(request, env, 0));
+  }
+  if ((match = path.match(/^\/api\/admin\/ai-tokens\/(\d+)\/test$/)) && method === "POST") {
+    if (!isAdmin) throw new ApiError(403, "مدیریت توکن‌های هوش مصنوعی فقط برای نقش مدیر مجاز است.");
+    return json(await adminAiTokenTest(request, env, Number(match[1])));
+  }
+  if ((match = path.match(/^\/api\/admin\/ai-tokens\/(\d+)$/))) {
+    if (!isAdmin) throw new ApiError(403, "مدیریت توکن‌های هوش مصنوعی فقط برای نقش مدیر مجاز است.");
+    const aiTokenId = Number(match[1]);
+    if (method === "PUT" || method === "POST") return json(await adminAiTokenUpdate(request, env, aiTokenId));
+    if (method === "DELETE") return json(await adminAiTokenDelete(request, env, aiTokenId));
   }
   if (path === "/api/admin/invoices" && method === "GET") {
     if (!isAdmin) throw new ApiError(403, "مدیریت فاکتورها فقط برای نقش مدیر مجاز است.");

@@ -28,10 +28,17 @@ globalThis.fetch = async (input, init = {}) => {
   const url = String(input);
   if (url.startsWith("https://ai.test/")) {
     const body = init.body ? JSON.parse(String(init.body)) : {};
-    aiCalls.push({ url, headers: init.headers || {}, body });
-    if (aiMode === "fail") {
+    const key = String((init.headers || {}).authorization || "").replace(/^Bearer\s+/i, "");
+    aiCalls.push({ url, headers: init.headers || {}, body, key });
+    if (aiMode === "fail" || key === "sk-broken-key") {
       return new Response(JSON.stringify({ error: { message: "boom" } }), {
         status: 500,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (key === "sk-unauthorized-key") {
+      return new Response(JSON.stringify({ error: { message: "unauthorized" } }), {
+        status: 401,
         headers: { "content-type": "application/json" },
       });
     }
@@ -208,6 +215,77 @@ result = await saveSettings({ ai_max_chars: "5" });
 check("سقف طول نامعتبر رد می‌شود", result.response.status === 400, `status=${result.response.status}`);
 result = await saveSettings({ ai_history: "99" });
 check("حافظهٔ نامعتبر رد می‌شود", result.response.status === 400, `status=${result.response.status}`);
+
+/* 9. panel-managed keys: masking, priority, fallback, toggle and test */
+result = await json("/api/admin/ai-tokens");
+check("فهرست توکن‌های AI برای مدیر باز است", result.response.status === 200, `status=${result.response.status}`);
+check("کلید محیطی جدا گزارش می‌شود", result.data?.envConfigured === true, "");
+
+result = await json("/api/admin/ai-tokens", {
+  method: "POST",
+  body: { label: "کلید خراب", token: "sk-broken-key", base_url: "https://ai.test/v1", model: "broken-model", priority: 1 },
+});
+check("افزودن توکن AI موفق است", result.response.status === 200, String(result.data?.message || ""));
+const brokenId = result.data?.tokens?.find((item) => item.label === "کلید خراب")?.id;
+result = await json("/api/admin/ai-tokens", {
+  method: "POST",
+  body: { label: "کلید اصلی", token: "sk-primary-key", base_url: "https://ai.test/v1", model: "primary-model", priority: 2 },
+});
+const primaryId = result.data?.tokens?.find((item) => item.label === "کلید اصلی")?.id;
+check("کلید کامل هرگز به مرورگر برنمی‌گردد", !JSON.stringify(result.data || {}).includes("sk-primary-key"), "");
+check(
+  "کلید ذخیره‌شده فقط ماسک‌شده برمی‌گردد",
+  String(result.data?.tokens?.find((item) => item.id === primaryId)?.masked || "").includes("…"),
+  ""
+);
+
+const beforeFallback = aiCalls.length;
+await post(message(208, 7107, "یه سوال داشتم", "آرش"));
+const fallbackCalls = aiCalls.slice(beforeFallback);
+check(
+  "توکن با اولویت کمتر اول امتحان می‌شود",
+  fallbackCalls[0]?.key === "sk-broken-key",
+  fallbackCalls.map((item) => item.key).join(",")
+);
+check(
+  "بعد از خطای توکن اول، توکن دوم خودکار جواب می‌دهد",
+  fallbackCalls[1]?.key === "sk-primary-key" &&
+    sentTo(7107).map((item) => item.text).join("\n").includes(aiText),
+  fallbackCalls.map((item) => item.key).join(",")
+);
+
+result = await json("/api/admin/ai-tokens");
+check("وضعیت خطای توکن ثبت می‌شود", result.data?.tokens?.find((item) => item.id === brokenId)?.status === "fail", "");
+check("وضعیت موفق توکن ثبت می‌شود", result.data?.tokens?.find((item) => item.id === primaryId)?.status === "ok", "");
+
+result = await json(`/api/admin/ai-tokens/${primaryId}`, { method: "PUT", body: { enabled: false } });
+check(
+  "غیرفعال‌کردن توکن ذخیره می‌شود",
+  result.data?.tokens?.find((item) => item.id === primaryId)?.enabled === false,
+  ""
+);
+const beforeDisabled = aiCalls.length;
+await post(message(209, 7108, "سلام دوباره", "آرش"));
+const disabledCalls = aiCalls.slice(beforeDisabled);
+check("توکن غیرفعال استفاده نمی‌شود", disabledCalls.every((item) => item.key !== "sk-primary-key"), "");
+
+result = await json("/api/admin/ai-tokens/test", {
+  method: "POST",
+  body: { token: "sk-test-key", base_url: "https://ai.test/v1", model: "test-model" },
+});
+check("تست اتصال توکن سالم موفق است", result.data?.ok === true, JSON.stringify(result.data));
+result = await json("/api/admin/ai-tokens/test", {
+  method: "POST",
+  body: { token: "sk-unauthorized-key", base_url: "https://ai.test/v1", model: "test-model" },
+});
+check("تست اتصال کلید نامعتبر خطا می‌دهد", result.data?.ok === false, JSON.stringify(result.data));
+
+result = await json(`/api/admin/ai-tokens/${brokenId}`, { method: "DELETE" });
+check(
+  "حذف توکن AI کار می‌کند",
+  result.response.status === 200 && !(result.data?.tokens || []).some((item) => item.id === brokenId),
+  ""
+);
 
 console.log(failures === 0 ? "\nهمهٔ تست‌های هوش مصنوعی موفق بودند." : `\n${failures} تست ناموفق.`);
 globalThis.fetch = originalFetch;

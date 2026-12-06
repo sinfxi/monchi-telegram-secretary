@@ -72,6 +72,7 @@ const ROLE_LABELS = { admin: "مدیر", operator: "اپراتور", viewer: "ف
 const state = {
   loggedIn: false,
   settings: null,
+  aiTokens: null,
   overview: null,
   rules: [],
   conversations: [],
@@ -1076,9 +1077,12 @@ function renderSettings() {
   if ($("#aiHistory")) $("#aiHistory").value = settings.ai_history || "6";
   if ($("#aiSystemPrompt")) $("#aiSystemPrompt").value = settings.ai_system_prompt || "";
   if ($("#aiStatus")) {
+    const panelTokens = Number(settings.aiTokensEnabled || 0);
     $("#aiStatus").textContent = settings.aiConfigured
-      ? "کلید تنظیم شده است؛ پاسخ‌های هوش مصنوعی آماده‌اند."
-      : "کلید تنظیم نشده؛ در Secrets مقدار AI_API_KEY را بگذارید.";
+      ? panelTokens > 0
+        ? `${formatNumber(panelTokens)} توکن فعال در پنل ذخیره شده است؛ در صورت خطا، بعدی امتحان می‌شود.`
+        : "کلید تنظیم شده است؛ پاسخ‌های هوش مصنوعی آماده‌اند."
+      : "کلید تنظیم نشده؛ یک توکن اضافه کنید یا در Secrets مقدار AI_API_KEY را بگذارید.";
   }
   setSwitch($("#workHoursToggle"), settings.feature_work_hours === "1");
   setSwitch($("#commandsToggle"), settings.feature_commands === "1");
@@ -1133,7 +1137,168 @@ async function loadSettings() {
   const data = await api("/api/admin/settings");
   state.settings = data.settings;
   renderSettings();
+  await loadAiTokens();
 }
+
+const AI_TOKEN_STATUS_LABELS = { ok: ["ok", "سالم"], fail: ["warn", "خطا"] };
+
+async function loadAiTokens() {
+  const card = $("#aiTokensCard");
+  if (!card) return;
+  try {
+    state.aiTokens = await api("/api/admin/ai-tokens");
+    card.classList.remove("hidden");
+    renderAiTokens();
+  } catch (error) {
+    if (String(error.message || "").includes("مدیر")) {
+      card.classList.add("hidden");
+      return;
+    }
+    toast(error.message, "error");
+  }
+}
+
+function renderAiTokens() {
+  const data = state.aiTokens;
+  if (!data) return;
+  const tokens = data.tokens || [];
+  const enabled = tokens.filter((token) => token.enabled).length;
+  const badge = $("#aiTokensBadge");
+  if (badge) {
+    badge.textContent = formatNumber(tokens.length);
+    badge.className = `badge ${enabled ? "ok" : ""}`;
+  }
+  const hint = $("#aiTokenHint");
+  if (hint) {
+    hint.textContent = data.envConfigured
+      ? `کلید محیطی (${data.envMasked}) به‌عنوان آخرین گزینه استفاده می‌شود.`
+      : "کلید محیطی تنظیم نشده؛ فقط توکن‌های همین جدول استفاده می‌شوند.";
+  }
+  const empty = $("#aiTokensEmpty");
+  if (empty) empty.classList.toggle("hidden", tokens.length > 0);
+  const body = $("#aiTokensBody");
+  if (!body) return;
+  const rows = tokens.map((token) => {
+    const [tone, label] = AI_TOKEN_STATUS_LABELS[token.status] || ["", "بررسی‌نشده"];
+    return `<tr>
+      <td><div class="cell-title">${esc(token.label || "بدون نام")}</div><div class="cell-sub" dir="ltr">${esc(token.readable ? token.masked : "کلید خوانا نیست")}</div></td>
+      <td><div class="cell-title" dir="ltr">${esc(token.model || "مدل پیش‌فرض")}</div><div class="cell-sub" dir="ltr">${esc(token.baseUrl || "آدرس پیش‌فرض")}</div></td>
+      <td>${formatNumber(token.priority)}</td>
+      <td><span class="badge ${token.enabled ? "ok" : ""}">${token.enabled ? "فعال" : "غیرفعال"}</span>${tone ? ` <span class="badge ${tone}">${label}</span>` : ""}</td>
+      <td>${token.lastCheckedAt ? relativeTime(token.lastCheckedAt) : "—"}${token.lastError ? `<div class="cell-sub">${esc(token.lastError)}</div>` : ""}</td>
+      <td><div class="inline-actions">
+        <button class="btn btn-soft btn-sm" type="button" data-ai-action="test" data-ai-id="${token.id}">تست</button>
+        <button class="btn btn-soft btn-sm" type="button" data-ai-action="toggle" data-ai-id="${token.id}">${token.enabled ? "غیرفعال" : "فعال"}</button>
+        <button class="btn btn-ghost btn-sm" type="button" data-ai-action="delete" data-ai-id="${token.id}">حذف</button>
+      </div></td>
+    </tr>`;
+  });
+  if (data.envConfigured) {
+    rows.push(`<tr>
+      <td><div class="cell-title">کلید محیطی</div><div class="cell-sub" dir="ltr">${esc(data.envMasked)}</div></td>
+      <td><div class="cell-sub">${esc(data.envBaseUrl || "آدرس پیش‌فرض")}</div></td>
+      <td>—</td>
+      <td><span class="badge">ذخیره‌شده در Secrets</span></td>
+      <td>—</td>
+      <td><span class="cell-sub">از پنل قابل حذف نیست</span></td>
+    </tr>`);
+  }
+  body.innerHTML = rows.join("");
+}
+
+async function addAiToken() {
+  const token = $("#aiTokenValue")?.value?.trim() || "";
+  if (!token) {
+    toast("کلید API را وارد کنید.", "error");
+    return;
+  }
+  const button = $("#addAiTokenBtn");
+  button.disabled = true;
+  try {
+    state.aiTokens = await api("/api/admin/ai-tokens", {
+      method: "POST",
+      body: {
+        label: $("#aiTokenLabel")?.value?.trim() || "",
+        token,
+        base_url: $("#aiTokenBase")?.value?.trim() || "",
+        model: $("#aiTokenModel")?.value?.trim() || "",
+        priority: Number($("#aiTokenPriority")?.value || 100),
+      },
+    });
+    renderAiTokens();
+    $("#aiTokenValue").value = "";
+    await loadSettings().catch(() => {});
+    toast("توکن ذخیره شد.");
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    button.disabled = false;
+  }
+}
+
+$("#addAiTokenBtn")?.addEventListener("click", addAiToken);
+
+$("#testAiTokenBtn")?.addEventListener("click", async () => {
+  const button = $("#testAiTokenBtn");
+  button.disabled = true;
+  button.textContent = "در حال تست…";
+  try {
+    const result = await api("/api/admin/ai-tokens/test", {
+      method: "POST",
+      body: {
+        token: $("#aiTokenValue")?.value?.trim() || "",
+        base_url: $("#aiTokenBase")?.value?.trim() || "",
+        model: $("#aiTokenModel")?.value?.trim() || "",
+      },
+    });
+    toast(
+      result.ok
+        ? `اتصال برقرار است (${formatNumber(result.latencyMs)}ms).`
+        : result.message || "اتصال برقرار نشد.",
+      result.ok ? undefined : "error"
+    );
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    button.disabled = false;
+    button.textContent = "تست اتصال";
+  }
+});
+
+$("#aiTokensBody")?.addEventListener("click", async (event) => {
+  const button = event.target.closest("[data-ai-action]");
+  if (!button) return;
+  const id = Number(button.dataset.aiId) || 0;
+  const action = button.dataset.aiAction;
+  const token = (state.aiTokens?.tokens || []).find((item) => Number(item.id) === id);
+  if (!token) return;
+  if (action === "delete" && !window.confirm(`توکن «${token.label || id}» حذف شود؟`)) return;
+  button.disabled = true;
+  try {
+    if (action === "test") {
+      const result = await api(`/api/admin/ai-tokens/${id}/test`, { method: "POST" });
+      await loadAiTokens();
+      toast(
+        result.ok
+          ? `اتصال برقرار است (${formatNumber(result.latencyMs)}ms).`
+          : result.message || "اتصال برقرار نشد.",
+        result.ok ? undefined : "error"
+      );
+      return;
+    }
+    state.aiTokens =
+      action === "delete"
+        ? await api(`/api/admin/ai-tokens/${id}`, { method: "DELETE" })
+        : await api(`/api/admin/ai-tokens/${id}`, { method: "PUT", body: { enabled: !token.enabled } });
+    renderAiTokens();
+    await loadSettings().catch(() => {});
+    toast(action === "delete" ? "توکن حذف شد." : token.enabled ? "توکن غیرفعال شد." : "توکن فعال شد.");
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    button.disabled = false;
+  }
+});
 
 const PLAN_TITLES = { starter: "شروع", pro: "حرفه‌ای", business: "کسب‌وکار", agency: "آژانس" };
 
