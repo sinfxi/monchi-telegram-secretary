@@ -8171,13 +8171,21 @@ function requirePortalOwner(session) {
 async function portalSaveAccount(request, env, session) {
   requirePortalOwner(session);
   const body = (await readJson(request)) || {};
-  const chatId = String(body.telegram_chat_id ?? "")
+  // A caller that only edits one field must not blank the others: the panel
+  // sends the whole form, but a partial update used to clear the chat id and
+  // turn notifications off.
+  const chatId = String(body.telegram_chat_id ?? session.customer.telegram_chat_id ?? "")
     .trim()
     .slice(0, 24);
   if (chatId && !/^-?\d{3,20}$/.test(chatId)) {
     throw new ApiError(400, "شناسه تلگرام باید عددی باشد (مثلاً 123456789).");
   }
-  const notify = body.notify_telegram ? 1 : 0;
+  const notify =
+    body.notify_telegram === undefined
+      ? Number(session.customer.notify_telegram || 0)
+      : body.notify_telegram
+        ? 1
+        : 0;
   await env.DB.prepare(
     `UPDATE customers SET telegram_chat_id = ?, notify_telegram = ?, name = ?, company = ?, phone = ?
      WHERE id = ?`
@@ -8199,14 +8207,36 @@ async function portalSaveAccount(request, env, session) {
     .run();
   await ensureReferralCode(env, session.customer);
   await logAudit(env, "portal.account", session.customer.username, clientIp(request));
-  return { ok: true, customer: customerSummary(session.customer) };
+  // The session row was read before the UPDATE, so echoing it back showed the
+  // old chat id and made a successful save look ignored.
+  const stored = await env.DB.prepare("SELECT * FROM customers WHERE id = ?")
+    .bind(session.customerId)
+    .first();
+  return { ok: true, customer: customerSummary(stored || session.customer) };
 }
 
 async function portalChangePassword(request, env, session) {
+  const ip = clientIp(request);
+  // Guessing the current password is the only way through here, so it gets a
+  // budget of its own instead of unlimited attempts on a live session.
+  const gate = await bumpThrottle(env, `portal-password:${ip}`, 6, 10 * 60_000);
+  if (!gate.allowed) {
+    throw new ApiError(429, "تلاش‌های زیاد برای تغییر رمز؛ چند دقیقه بعد دوباره تلاش کنید.");
+  }
   const body = (await readJson(request)) || {};
   const current = String(body.current || "");
   const next = String(body.next || "");
   if (next.length < 6) throw new ApiError(400, "رمز جدید باید حداقل ۶ نویسه باشد.");
+  if (next.length > 200) throw new ApiError(400, "رمز جدید بیش از حد بلند است.");
+  if (next === current) throw new ApiError(400, "رمز جدید باید با رمز فعلی فرق کند.");
+  const secure = new URL(request.url).protocol === "https:" ? "; Secure" : "";
+  const cookieFor = async (customer) =>
+    `${PORTAL_COOKIE}=${await createPortalSession(
+      env,
+      customer,
+      session.operator?.id ? { id: session.operator.id, username: session.operator.username } : null
+    )}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${PORTAL_MAX_AGE}${secure}`;
+
   if (session.operator?.id) {
     const row = await env.DB.prepare("SELECT * FROM customer_users WHERE id = ?")
       .bind(session.operator.id)
@@ -8217,16 +8247,27 @@ async function portalChangePassword(request, env, session) {
     await env.DB.prepare("UPDATE customer_users SET pass_hash = ? WHERE id = ?")
       .bind(await hashPassword(next), row.id)
       .run();
-  } else {
-    if (!(await verifyPassword(current, session.customer.pass_hash))) {
-      throw new ApiError(401, "رمز فعلی درست نیست.");
-    }
-    await env.DB.prepare("UPDATE customers SET pass_hash = ? WHERE id = ?")
-      .bind(await hashPassword(next), session.customerId)
-      .run();
+    await logAudit(env, "portal.password", session.username, ip);
+    return json({ ok: true }, 200, { "set-cookie": await cookieFor(session.customer) });
   }
-  await logAudit(env, "portal.password", session.username, clientIp(request));
-  return { ok: true };
+
+  if (!(await verifyPassword(current, session.customer.pass_hash))) {
+    throw new ApiError(401, "رمز فعلی درست نیست.");
+  }
+  // Bumping the epoch signs out every other device holding this account's
+  // cookie; the caller gets a fresh cookie so this tab stays signed in.
+  await env.DB.prepare(
+    "UPDATE customers SET pass_hash = ?, session_epoch = session_epoch + 1 WHERE id = ?"
+  )
+    .bind(await hashPassword(next), session.customerId)
+    .run();
+  const stored = await env.DB.prepare("SELECT * FROM customers WHERE id = ?")
+    .bind(session.customerId)
+    .first();
+  await logAudit(env, "portal.password", session.username, ip);
+  return json({ ok: true, otherSessionsSignedOut: true }, 200, {
+    "set-cookie": await cookieFor(stored || session.customer),
+  });
 }
 
 async function portalOperators(env, session) {
@@ -10257,7 +10298,9 @@ async function handlePortalApi(request, env, url, session) {
     return json(await portalSaveAccount(request, env, session));
   }
   if (path === "/api/portal/account/password" && method === "PUT") {
-    return json(await portalChangePassword(request, env, session));
+    // The handler answers with its own Response because a password change also
+    // has to set a fresh cookie for the tab that made the request.
+    return portalChangePassword(request, env, session);
   }
   if (path === "/api/portal/account/delete" && method === "POST") {
     return portalDeleteAccount(request, env, session);

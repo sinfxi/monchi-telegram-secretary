@@ -418,7 +418,7 @@ function renderRules() {
         <td><strong>${esc(rule.name)}</strong><small class="muted-line">${esc(rule.match_type)} · ${num(rule.hits)} اجرا</small></td>
         <td><span class="chip" dir="auto">${esc(rule.keywords)}</span></td>
         <td><span class="badge ${Number(rule.enabled) ? "ok" : "warn"}">${Number(rule.enabled) ? "فعال" : "خاموش"}</span></td>
-        <td><div class="inline-actions"><button class="btn btn-ghost" type="button" data-rule-edit="${rule.id}">ویرایش</button><button class="btn btn-ghost" type="button" data-rule-del="${rule.id}">حذف</button></div></td>
+        <td><div class="inline-actions"><button class="btn btn-ghost" type="button" data-rule-toggle="${rule.id}">${Number(rule.enabled) ? "خاموش کن" : "روشن کن"}</button><button class="btn btn-ghost" type="button" data-rule-edit="${rule.id}">ویرایش</button><button class="btn btn-ghost" type="button" data-rule-del="${rule.id}">حذف</button></div></td>
       </tr>`
     )
     .join("");
@@ -443,7 +443,9 @@ $("#ruleCancel").addEventListener("click", resetRuleForm);
 $("#ruleForm").addEventListener("submit", async (event) => {
   event.preventDefault();
   const button = event.target.querySelector("button[type=submit]");
+  const label = button.textContent;
   button.disabled = true;
+  button.textContent = "در حال ذخیره…";
   try {
     const id = $("#ruleId").value;
     await api(id ? `/api/portal/rules/${id}` : "/api/portal/rules", {
@@ -465,12 +467,32 @@ $("#ruleForm").addEventListener("submit", async (event) => {
     toast(error.message, "error");
   } finally {
     button.disabled = false;
+    button.textContent = label;
   }
 });
 
 $("#rulesBody").addEventListener("click", async (event) => {
   const edit = event.target.closest("[data-rule-edit]");
   const remove = event.target.closest("[data-rule-del]");
+  const toggle = event.target.closest("[data-rule-toggle]");
+  if (toggle) {
+    const rule = state.rules.find((item) => String(item.id) === toggle.dataset.ruleToggle);
+    if (!rule) return;
+    toggle.disabled = true;
+    try {
+      await api(`/api/portal/rules/${rule.id}`, {
+        method: "PUT",
+        body: { botId: $("#ruleBotSelect").value, enabled: !Number(rule.enabled) },
+      });
+      await loadRules();
+      toast(Number(rule.enabled) ? "قاعده خاموش شد" : "قاعده روشن شد");
+    } catch (error) {
+      toast(error.message, "error");
+    } finally {
+      toggle.disabled = false;
+    }
+    return;
+  }
   if (edit) {
     const rule = state.rules.find((item) => String(item.id) === edit.dataset.ruleEdit);
     if (!rule) return;
@@ -834,23 +856,38 @@ $("#gatewayBtn")?.addEventListener("click", async (event) => {
 
 $("#accountForm")?.addEventListener("submit", async (event) => {
   event.preventDefault();
+  const button = event.target.querySelector("button[type=submit]");
+  const label = button.textContent;
+  button.disabled = true;
+  button.textContent = "در حال ذخیره…";
   try {
-    await api("/api/portal/account", {
+    const data = await api("/api/portal/account", {
       method: "PUT",
       body: {
         telegram_chat_id: $("#accountChatId").value.trim(),
         notify_telegram: $("#accountNotify").value === "1",
       },
     });
+    // Show what the server actually stored, not what was typed.
+    const customer = data.customer || {};
+    if (customer.telegramChatId !== undefined) $("#accountChatId").value = customer.telegramChatId || "";
+    if (customer.notifyTelegram !== undefined) $("#accountNotify").value = customer.notifyTelegram ? "1" : "0";
     toast("حساب ذخیره شد");
     await loadBilling();
   } catch (error) {
     toast(error.message, "error");
+  } finally {
+    button.disabled = false;
+    button.textContent = label;
   }
 });
 
 $("#passwordForm")?.addEventListener("submit", async (event) => {
   event.preventDefault();
+  const button = event.target.querySelector("button[type=submit]");
+  const label = button.textContent;
+  button.disabled = true;
+  button.textContent = "در حال تغییر…";
   try {
     await api("/api/portal/account/password", {
       method: "PUT",
@@ -858,9 +895,12 @@ $("#passwordForm")?.addEventListener("submit", async (event) => {
     });
     $("#passwordCurrent").value = "";
     $("#passwordNext").value = "";
-    toast("رمز عوض شد");
+    toast("رمز عوض شد؛ دستگاه‌های دیگر از حساب خارج شدند");
   } catch (error) {
     toast(error.message, "error");
+  } finally {
+    button.disabled = false;
+    button.textContent = label;
   }
 });
 
