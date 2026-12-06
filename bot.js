@@ -2617,6 +2617,8 @@ async function handleAdminMessage(env, settings, message, text, ctx = {}) {
         "/off — خاموش کردن منشی\n" +
         "/away — حالت سکوت ۴ ساعته\n" +
         "/back — پایان سکوت\n" +
+        "/digest — گزارش روزانهٔ منشی\n" +
+        "/cleanup — چت‌های بی‌استفاده\n" +
         "/panel — لینک پنل خصوصی\n" +
         "/bots — فهرست ربات‌ها\n" +
         "/newbot <token> — ساخت ربات جدید\n" +
@@ -2671,7 +2673,8 @@ function featuresText() {
     "• با هویت خودت جواب می‌دم — از طریق Telegram Business، نه به اسم یک ربات غریبه\n" +
     "• هیچ پیامی گم نمی‌شه — همه‌چیز در پنل، مرتب و قابل جواب دادن\n" +
     "• آمار واقعی — چند پیام، چند پاسخ خودکار، چند گفتگوی باز\n" +
-    "• چند ربات و چند اپراتور — اگر کسب‌وکارت بزرگ شد، پلن را بالا ببر\n\n" +
+    "• چند ربات و چند اپراتور — اگر کسب‌وکارت بزرگ شد، پلن را بالا ببر\n" +
+    "• کلیدهای هوش مصنوعی پشت سر هم — یکی از کار افتاد، پاسخ با کلید بعدی ادامه پیدا می‌کند\n\n" +
     "رک بگم: این ربات جای تو را نمی‌گیره؛ فقط کارهای تکراری را برمی‌داره تا وقتی مشتری جدی آمد، خودت جواب بدی."
   );
 }
@@ -10171,8 +10174,10 @@ async function handleAdminApi(request, env, url, session = null, ctx = null) {
     if (!isAdmin) throw new ApiError(403, "مدیریت کاربران ربات اصلی فقط برای نقش مدیر مجاز است.");
     if (path === "/api/admin/main-bot-users" && method === "GET") return json(await adminMainBotUsers(env));
     if (path === "/api/admin/main-bot-users" && method === "POST") return json(await adminMainBotUserAdd(request, env));
-    if ((match = path.match(/^\/api\/admin\/main-bot-users\/(\d+)$/)) && method === "DELETE") return json(await adminMainBotUserRemove(env, match[1]));
-    if ((match = path.match(/^\/api\/admin\/main-bot-users\/(\d+)\/settings$/)) && method === "POST") return json(await adminMainBotUserSettings(request, env, match[1]));
+    if ((match = path.match(/^\/api\/admin\/main-bot-users\/(-?\d{1,20})$/)) && method === "DELETE") return json(await adminMainBotUserRemove(env, match[1]));
+    // Group chats have a negative id; accepting only digits made every save
+    // for a group user answer 404 even though the add route accepted it.
+    if ((match = path.match(/^\/api\/admin\/main-bot-users\/(-?\d{1,20})\/settings$/)) && method === "POST") return json(await adminMainBotUserSettings(request, env, match[1]));
   }
   if ((match = path.match(/^\/api\/admin\/profiles\/([^/]{3,120})\/state$/)) && method === "POST") {
     return json(await adminProfileState(request, env, decodeURIComponent(match[1])));
