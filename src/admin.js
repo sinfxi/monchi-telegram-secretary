@@ -10,6 +10,7 @@ const faNum = new Intl.NumberFormat("fa-IR");
 const DAY_NAMES = ["یکشنبه", "دوشنبه", "سه‌شنبه", "چهارشنبه", "پنجشنبه", "جمعه", "شنبه"];
 const VIEW_TITLES = {
   dashboard: ["داشبورد", "نمای کلی ربات منشی"],
+  analytics: ["تحلیل", "آمار پیام‌ها، قواعد و خطاها در بازهٔ انتخابی"],
   secretary: ["حالت منشی", "ساعات کاری، سکوت و متن پاسخ‌ها"],
   rules: ["خودکارسازی", "قواعد پاسخ کلیدی"],
   inbox: ["گفتگوها", "پیام‌های مخاطبین"],
@@ -17,7 +18,9 @@ const VIEW_TITLES = {
   events: ["رویدادها", "تاریخچهٔ کامل عملیات و خطاها"],
   users: ["کاربران", "حساب‌ها، نقش‌ها و دسترسی پنل"],
   customers: ["مشتریان", "حساب‌های اشتراکی، پلن‌ها و درآمد"],
+  receipts: ["رسیدها", "عکس‌های رسید مشتریان و تأیید پرداخت"],
   bot: ["ربات و اتصال", "وبهوک، پروفایل و ارسال گروهی"],
+  profiles: ["پروفایل‌ها", "چند اتصال مجاز، وضعیت و تنظیمات هر پروفایل"],
   bots: ["ساخت ربات", "توکن بدهید، ربات آنلاین می‌شود"],
   site: ["مدیریت سایت", "محتوا، سئو، آمار و سرنخ‌ها"],
 };
@@ -40,8 +43,11 @@ const AUDIT_LABELS = {
   "business.disabled": "قطع اتصال Business",
   "business.no_reply": "پیام بدون اجازه پاسخ",
   "business.update": "به‌روزرسانی پیام Business",
+  "business.profile": "تغییر وضعیت پروفایل اتصال",
   "contact.meta": "برچسب و یادداشت مخاطب",
+  "contact.delete": "حذف مخاطب",
   "template.create": "ساخت قالب پاسخ",
+  "template.use": "استفاده از قالب پاسخ",
   "template.update": "ویرایش قالب پاسخ",
   "template.delete": "حذف قالب پاسخ",
   "broadcast.schedule": "زمان‌بندی ارسال گروهی",
@@ -53,6 +59,7 @@ const AUDIT_LABELS = {
   "user.update": "ویرایش کاربر پنل",
   "user.delete": "حذف کاربر پنل",
   "auth.logout": "خروج از پنل",
+  "analytics.export": "خروجی آمار",
   "site.update": "تغییر تنظیمات سایت",
   "site.lead": "سرنخ تازه از سایت",
   "site.lead_update": "به‌روزرسانی سرنخ",
@@ -72,14 +79,17 @@ const state = {
   view: "dashboard",
   webhookUrl: "",
   business: null,
+  profiles: null,
   dashboardResult: null,
   bots: null,
+  mainUsers: [],
   convQuery: "",
   refreshing: false,
   templates: [],
   broadcasts: [],
   users: [],
   customers: [],
+  receipts: [],
   portalPath: "",
   role: "",
   user: "",
@@ -87,6 +97,9 @@ const state = {
   eventAction: "",
   eventBefore: 0,
   events: [],
+  analytics: null,
+  analyticsFrom: "",
+  analyticsTo: "",
   site: null,
   leads: [],
   leadCounts: null,
@@ -226,11 +239,12 @@ function toast(message, type = "success") {
 }
 
 async function api(path, { method = "GET", body } = {}) {
+  const isForm = typeof FormData !== "undefined" && body instanceof FormData;
   const response = await fetch(path, {
     method,
     credentials: "same-origin",
-    headers: body ? { "content-type": "application/json" } : {},
-    body: body ? JSON.stringify(body) : undefined,
+    headers: body && !isForm ? { "content-type": "application/json" } : {},
+    body: body ? (isForm ? body : JSON.stringify(body)) : undefined,
   });
   let data = {};
   try {
@@ -270,11 +284,14 @@ function applyRole() {
   $("#roleBanner")?.classList.toggle("hidden", !viewer);
   $("#navUsers")?.classList.toggle("hidden", !admin);
   $("#navCustomers")?.classList.toggle("hidden", !admin);
+  $("#navReceipts")?.classList.toggle("hidden", !admin);
   $("#navSite")?.classList.toggle("hidden", !admin);
   $$("[data-page='users']").forEach((page) => page.classList.toggle("hidden", !admin));
   $$("[data-page='customers']").forEach((page) => page.classList.toggle("hidden", !admin));
+  $$("[data-page='receipts']").forEach((page) => page.classList.toggle("hidden", !admin));
   $$("[data-page='site']").forEach((page) => page.classList.toggle("hidden", !admin));
-  if (!admin && (state.view === "site" || state.view === "customers")) switchView("dashboard");
+  $("#mainUsersCard")?.classList.toggle("hidden", !admin);
+  if (!admin && ["site", "customers", "receipts"].includes(state.view)) switchView("dashboard");
 }
 
 async function startPanel() {
@@ -484,6 +501,8 @@ async function switchView(view) {
   try {
     if (view === "dashboard") {
       await Promise.all([loadOverview(), loadAudit()]);
+    } else if (view === "analytics") {
+      await loadAnalytics();
     } else if (view === "secretary") {
       await loadSettings();
       await loadGiftCodes();
@@ -502,12 +521,16 @@ async function switchView(view) {
       await loadUsers();
     } else if (view === "bot") {
       await loadBotPage();
+    } else if (view === "profiles") {
+      await loadProfiles();
     } else if (view === "bots") {
       await loadBots();
     } else if (view === "site") {
       await loadSitePage();
     } else if (view === "customers") {
       await loadCustomers();
+    } else if (view === "receipts") {
+      await loadReceipts();
     }
   } catch (error) {
     toast(error.message, "error");
@@ -783,12 +806,227 @@ async function loadAudit() {
 }
 
 /* ------------------------------------------------------------------ */
+/* analytics                                                           */
+/* ------------------------------------------------------------------ */
+
+const ANALYTICS_DEFAULT_DAYS = 7;
+
+function analyticsIsoDay(ms) {
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+function updateAnalyticsLinks() {
+  ["csv", "json"].forEach((format) => {
+    const link = $(format === "csv" ? "#analyticsCsv" : "#analyticsJson");
+    if (!link) return;
+    const query = new URLSearchParams({
+      from: state.analyticsFrom || "",
+      to: state.analyticsTo || "",
+      format,
+    });
+    link.href = `/api/admin/analytics/export?${query.toString()}`;
+  });
+}
+
+function analyticsRangeDays(days) {
+  const today = new Date();
+  today.setUTCHours(0, 0, 0, 0);
+  const span = Math.min(365, Math.max(1, Number(days) || ANALYTICS_DEFAULT_DAYS));
+  state.analyticsFrom = analyticsIsoDay(today.getTime() - (span - 1) * 86400_000);
+  state.analyticsTo = analyticsIsoDay(today.getTime());
+  if ($("#analyticsFrom")) $("#analyticsFrom").value = state.analyticsFrom;
+  if ($("#analyticsTo")) $("#analyticsTo").value = state.analyticsTo;
+  updateAnalyticsLinks();
+}
+
+function renderAnalyticsChart(element, items) {
+  if (!element) return;
+  if (!items.length) {
+    element.innerHTML = `<div class="empty"><strong>داده‌ای نیست</strong><span>در این بازه پیامی ثبت نشده است.</span></div>`;
+    return;
+  }
+  const max = Math.max(1, ...items.map((item) => Number(item.value) || 0));
+  const step = Math.max(1, Math.ceil(items.length / 10));
+  element.innerHTML = items
+    .map((item, index) => {
+      const value = Number(item.value) || 0;
+      const height = value === 0 ? 4 : Math.max(10, Math.round((value / max) * 118));
+      const label = items.length <= 14 || index % step === 0 ? esc(item.label) : "";
+      return `<div class="chart-col">
+        <span class="chart-value">${value ? formatNumber(value) : ""}</span>
+        <div class="chart-bar ${value ? "" : "zero"}" style="height:${height}px"></div>
+        <span class="chart-label">${label}</span>
+      </div>`;
+    })
+    .join("");
+}
+
+function renderAnalytics() {
+  const data = state.analytics;
+  if (!data) return;
+  const badge = $("#analyticsRangeBadge");
+  if (badge) {
+    badge.textContent = `${formatNumber(data.range.days)} روز · ${formatDate(
+      data.range.from
+    )} تا ${formatDate(data.range.to)}`;
+  }
+
+  const stats = data.stats;
+  const grid = $("#analyticsStats");
+  if (grid) {
+    grid.innerHTML = [
+      ["کل مخاطبین", stats.contacts, `${formatNumber(stats.activeContacts)} فعال`],
+      ["گفتگوهای فعال", stats.conversations, "در بازه"],
+      ["دریافتی", stats.incoming, `کل پیام: ${formatNumber(stats.messages)}`],
+      ["ارسالی", stats.outgoing, "پاسخ دستی"],
+      ["پاسخ خودکار", stats.auto, `اجرای قواعد: ${formatNumber(stats.rulesRun)}`],
+      ["بدون پاسخ", stats.unanswered, "آخرین پیام از مخاطب"],
+    ]
+      .map(
+        ([label, value, sub]) => `<article class="stat-card"><div>
+          <span class="stat-label">${label}</span><strong>${formatNumber(value)}</strong><small>${esc(sub)}</small>
+        </div></article>`
+      )
+      .join("");
+  }
+
+  renderAnalyticsChart(
+    $("#analyticsDaily"),
+    data.series.daily.map((row) => ({ label: row.date.slice(5), value: row.incoming }))
+  );
+  renderAnalyticsChart(
+    $("#analyticsWeekly"),
+    data.series.weekly.map((row) => ({
+      label: `هفتهٔ ${formatNumber(Number(String(row.week).split("-")[1]) || 0)}`,
+      value: row.count,
+    }))
+  );
+  renderAnalyticsChart(
+    $("#analyticsMonthly"),
+    data.series.monthly.map((row) => ({ label: row.month, value: row.count }))
+  );
+
+  const status = data.status;
+  const statusList = $("#analyticsStatus");
+  if (statusList) {
+    statusList.innerHTML = [
+      [
+        "اتصال تلگرام",
+        status.tokenConfigured
+          ? status.botUsername
+            ? `@${status.botUsername}`
+            : "توکن تنظیم شده"
+          : "تنظیم نشده",
+      ],
+      [
+        "اتصال Business",
+        !status.tokenConfigured
+          ? "در انتظار توکن"
+          : status.businessCheckError
+            ? "خطا در بررسی"
+            : status.businessConnected
+              ? `${status.businessAccount || "برقرار"}${
+                  status.businessCanReply ? " · اجازه پاسخ" : " · بدون اجازه پاسخ"
+                }`
+              : "برقرار نیست",
+      ],
+      [
+        "آخرین بررسی Business",
+        status.businessLastCheckedAt ? formatDate(status.businessLastCheckedAt) : "—",
+      ],
+      ["منشی", status.secretary ? "روشن" : "خاموش"],
+      ["ساعات کاری", status.withinHours ? "باز" : "بسته"],
+    ]
+      .map(([label, value]) => `<div class="status-row"><span>${label}</span><strong>${esc(value)}</strong></div>`)
+      .join("");
+  }
+
+  const rulesBody = $("#analyticsRules");
+  if (rulesBody) {
+    rulesBody.innerHTML = data.topRules.length
+      ? data.topRules
+          .map((row) => `<tr><td>${esc(row.name)}</td><td>${formatNumber(row.count)}</td></tr>`)
+          .join("")
+      : `<tr><td colspan="2"><div class="empty"><strong>پاسخ خودکاری نبود</strong><span>در این بازه هیچ قاعده‌ای اجرا نشد.</span></div></td></tr>`;
+  }
+
+  const errors = $("#analyticsErrors");
+  if (errors) {
+    errors.innerHTML = data.errors.length
+      ? data.errors
+          .map(
+            (row) => `<div class="audit-item">
+              <span class="audit-action">${esc(AUDIT_LABELS[row.action] || row.action)}</span>
+              <span class="audit-detail">${formatNumber(row.count)} بار</span>
+            </div>`
+          )
+          .join("")
+      : `<div class="empty"><strong>خطایی ثبت نشده</strong><span>در این بازه هیچ خطایی در رویدادها نبود.</span></div>`;
+  }
+
+  const recent = $("#analyticsRecent");
+  if (recent) {
+    recent.innerHTML = data.recent.length
+      ? data.recent
+          .map(
+            (event) => `<div class="audit-item">
+              <span class="audit-action">${esc(AUDIT_LABELS[event.action] || event.action)}</span>
+              <span class="audit-detail">${esc(event.detail || "")}</span>
+              <time>${formatDate(event.created_at)}</time>
+            </div>`
+          )
+          .join("")
+      : `<div class="empty"><strong>فعالیتی نبود</strong><span>بازهٔ دیگری را امتحان کنید.</span></div>`;
+  }
+}
+
+async function loadAnalytics() {
+  if (!state.analyticsFrom || !state.analyticsTo) analyticsRangeDays(ANALYTICS_DEFAULT_DAYS);
+  const query = new URLSearchParams({ from: state.analyticsFrom, to: state.analyticsTo });
+  state.analytics = await api(`/api/admin/analytics?${query.toString()}`);
+  updateAnalyticsLinks();
+  renderAnalytics();
+}
+
+$("#analyticsApply")?.addEventListener("click", async () => {
+  const from = $("#analyticsFrom")?.value || "";
+  const to = $("#analyticsTo")?.value || "";
+  if (!from || !to) {
+    toast("شروع و پایان بازه را انتخاب کنید.", "error");
+    return;
+  }
+  if (from > to) {
+    toast("شروع بازه باید قبل از پایان آن باشد.", "error");
+    return;
+  }
+  state.analyticsFrom = from;
+  state.analyticsTo = to;
+  updateAnalyticsLinks();
+  try {
+    await loadAnalytics();
+  } catch (error) {
+    toast(error.message, "error");
+  }
+});
+
+$$("[data-analytics-range]").forEach((button) =>
+  button.addEventListener("click", async () => {
+    analyticsRangeDays(Number(button.dataset.analyticsRange) || ANALYTICS_DEFAULT_DAYS);
+    try {
+      await loadAnalytics();
+    } catch (error) {
+      toast(error.message, "error");
+    }
+  })
+);
+
+/* ------------------------------------------------------------------ */
 /* secretary settings                                                  */
 /* ------------------------------------------------------------------ */
 
-function renderWorkHours() {
-  const hours = parseJson(state.settings?.work_hours, []);
-  const normalized = DAY_NAMES.map((_, index) => {
+function workHoursEntries(raw) {
+  const hours = parseJson(raw, []);
+  return DAY_NAMES.map((_, index) => {
     const entry = Array.isArray(hours) ? hours[index] : null;
     return {
       on: entry ? !!entry.on : index !== 4 && index !== 5,
@@ -796,7 +1034,10 @@ function renderWorkHours() {
       to: entry?.to || "17:00",
     };
   });
-  $("#workHours").innerHTML = normalized
+}
+
+function workHoursRows(entries) {
+  return entries
     .map(
       (entry, index) => `<div class="wh-row" data-day="${index}">
         <button class="switch" type="button" role="switch" aria-pressed="${entry.on}" aria-checked="${entry.on}" aria-label="${DAY_NAMES[index]}"></button>
@@ -809,6 +1050,10 @@ function renderWorkHours() {
     .join("");
 }
 
+function renderWorkHours() {
+  $("#workHours").innerHTML = workHoursRows(workHoursEntries(state.settings?.work_hours));
+}
+
 function renderSettings() {
   const settings = state.settings;
   if (!settings) return;
@@ -817,8 +1062,21 @@ function renderSettings() {
   setSwitch($("#bioClockToggle"), settings.feature_bio_clock === "1");
   setSwitch($("#welcomeToggle"), settings.feature_welcome === "1");
   setSwitch($("#autoReplyToggle"), settings.feature_auto_reply === "1");
+  setSwitch($("#aiToggle"), settings.ai_enabled === "1");
+  if ($("#aiModel")) $("#aiModel").value = settings.ai_model || "gpt-4o-mini";
+  if ($("#aiMaxChars")) $("#aiMaxChars").value = settings.ai_max_chars || "600";
+  if ($("#aiHistory")) $("#aiHistory").value = settings.ai_history || "6";
+  if ($("#aiSystemPrompt")) $("#aiSystemPrompt").value = settings.ai_system_prompt || "";
+  if ($("#aiStatus")) {
+    $("#aiStatus").textContent = settings.aiConfigured
+      ? "کلید تنظیم شده است؛ پاسخ‌های هوش مصنوعی آماده‌اند."
+      : "کلید تنظیم نشده؛ در Secrets مقدار AI_API_KEY را بگذارید.";
+  }
   setSwitch($("#workHoursToggle"), settings.feature_work_hours === "1");
   setSwitch($("#commandsToggle"), settings.feature_commands === "1");
+  setSwitch($("#startAllToggle"), settings.feature_start_all_messages === "1");
+  setSwitch($("#firstChatAdToggle"), settings.feature_first_chat_ad === "1");
+  $("#firstChatAdText").value = settings.first_chat_ad_text || "";
   $("#adminChatId").value = settings.admin_chat_id || "";
   $("#mainBotToken").value = "";
   const tokenStatus = $("#mainBotTokenStatus");
@@ -837,12 +1095,15 @@ function renderSettings() {
   setSwitch($("#autoTagToggle"), settings.feature_auto_tag === "1");
   setSwitch($("#leadToggle"), settings.feature_lead_capture === "1");
   setSwitch($("#urgentToggle"), settings.feature_urgent === "1");
+  setSwitch($("#keywordDeleteToggle"), settings.feature_keyword_delete === "1");
+  setSwitch($("#deletedNotifyToggle"), settings.feature_deleted_notify === "1");
   setSwitch($("#followupToggle"), settings.feature_followup === "1");
   setSwitch($("#holidayToggle"), settings.feature_holidays === "1");
   setSwitch($("#quietToggle"), settings.notify_quiet_hours === "1");
   setSwitch($("#digestToggle"), settings.feature_digest === "1");
   $("#cooldownSec").value = settings.reply_cooldown_sec || "15";
   $("#urgentKeywords").value = settings.urgent_keywords || "";
+  $("#deleteKeywords").value = settings.delete_keywords || "";
   $("#followupHours").value = settings.followup_hours || "24";
   $("#followupText").value = settings.followup_text || "";
   $("#digestHour").value = settings.digest_hour || "21";
@@ -866,6 +1127,8 @@ async function loadSettings() {
   renderSettings();
 }
 
+const PLAN_TITLES = { starter: "شروع", pro: "حرفه‌ای", business: "کسب‌وکار", agency: "آژانس" };
+
 async function loadGiftCodes() {
   const data = await api("/api/admin/gift-codes");
   const body = $("#giftCodesBody");
@@ -873,11 +1136,12 @@ async function loadGiftCodes() {
   body.innerHTML = (data.giftCodes || []).length
     ? data.giftCodes.map((g) => `<tr>
         <td dir="ltr">${esc(g.code)}</td>
-        <td>${faNum.format(g.amount)}</td>
+        <td>${g.days ? `${faNum.format(g.days)} روز` : ""}${g.days && g.amount ? " + " : ""}${g.amount ? `${faNum.format(g.amount)} f-coin` : ""}</td>
+        <td>${g.days ? esc(PLAN_TITLES[g.plan] || g.plan) : "—"}</td>
         <td>${g.usedBy ? "استفاده‌شده" : "آماده"}</td>
         <td><button class="btn btn-ghost btn-sm" data-delete-gift="${esc(g.code)}" type="button">حذف</button></td>
       </tr>`).join("")
-    : `<tr><td colspan="4" class="empty">کدی وجود ندارد.</td></tr>`;
+    : `<tr><td colspan="5" class="empty">کدی وجود ندارد.</td></tr>`;
 }
 
 async function loadChats(preview) {
@@ -1022,7 +1286,7 @@ $("#notifyToggle").addEventListener("click", () => {
   setSwitch(button, button.getAttribute("aria-pressed") !== "true");
 });
 
-for (const id of ["bioClockToggle","welcomeToggle","autoReplyToggle","workHoursToggle","commandsToggle","cooldownToggle","autoTagToggle","leadToggle","urgentToggle","followupToggle","holidayToggle","quietToggle","digestToggle","subscriptionToggle"]) {
+for (const id of ["bioClockToggle","welcomeToggle","autoReplyToggle","aiToggle","workHoursToggle","commandsToggle","cooldownToggle","autoTagToggle","leadToggle","urgentToggle","followupToggle","holidayToggle","quietToggle","digestToggle","subscriptionToggle"]) {
   const btn = $("#" + id);
   if (btn) btn.addEventListener("click", () => {
     setSwitch(btn, btn.getAttribute("aria-pressed") !== "true");
@@ -1076,8 +1340,16 @@ $("#settingsForm").addEventListener("submit", async (event) => {
     feature_bio_clock: $("#bioClockToggle").getAttribute("aria-pressed") === "true" ? "1" : "0",
     feature_welcome: $("#welcomeToggle").getAttribute("aria-pressed") === "true" ? "1" : "0",
     feature_auto_reply: $("#autoReplyToggle").getAttribute("aria-pressed") === "true" ? "1" : "0",
+    ai_enabled: $("#aiToggle").getAttribute("aria-pressed") === "true" ? "1" : "0",
+    ai_model: $("#aiModel").value.trim(),
+    ai_max_chars: $("#aiMaxChars").value,
+    ai_history: $("#aiHistory").value,
+    ai_system_prompt: $("#aiSystemPrompt").value,
     feature_work_hours: $("#workHoursToggle").getAttribute("aria-pressed") === "true" ? "1" : "0",
     feature_commands: $("#commandsToggle").getAttribute("aria-pressed") === "true" ? "1" : "0",
+    feature_start_all_messages: $("#startAllToggle").getAttribute("aria-pressed") === "true" ? "1" : "0",
+    feature_first_chat_ad: $("#firstChatAdToggle").getAttribute("aria-pressed") === "true" ? "1" : "0",
+    first_chat_ad_text: $("#firstChatAdText").value,
     admin_chat_id: $("#adminChatId").value.trim(),
     timezone: $("#timezone").value.trim(),
     away_message: $("#awayMessage").value,
@@ -1092,6 +1364,9 @@ $("#settingsForm").addEventListener("submit", async (event) => {
     feature_lead_capture: $("#leadToggle").getAttribute("aria-pressed") === "true" ? "1" : "0",
     feature_urgent: $("#urgentToggle").getAttribute("aria-pressed") === "true" ? "1" : "0",
     urgent_keywords: $("#urgentKeywords").value,
+    feature_keyword_delete: $("#keywordDeleteToggle").getAttribute("aria-pressed") === "true" ? "1" : "0",
+    feature_deleted_notify: $("#deletedNotifyToggle").getAttribute("aria-pressed") === "true" ? "1" : "0",
+    delete_keywords: $("#deleteKeywords").value,
     feature_followup: $("#followupToggle").getAttribute("aria-pressed") === "true" ? "1" : "0",
     followup_hours: $("#followupHours").value,
     followup_text: $("#followupText").value,
@@ -1138,8 +1413,10 @@ $("#runBioClockBtn")?.addEventListener("click", async () => {
 $("#createGiftCodeBtn")?.addEventListener("click", async () => {
   const code = $("#giftCodeInput")?.value?.trim() || "";
   const amount = Number($("#giftAmountInput")?.value || 0);
+  const days = Number($("#giftDaysInput")?.value || 0);
+  const plan = $("#giftPlanSelect")?.value || "pro";
   try {
-    await api("/api/admin/gift-codes", { method: "POST", body: { code, amount } });
+    await api("/api/admin/gift-codes", { method: "POST", body: { code, amount, days, plan } });
     $("#giftCodeInput").value = "";
     await loadGiftCodes();
     toast("کد هدیه ساخته شد.");
@@ -1472,8 +1749,31 @@ function renderThread(messages) {
       const cls = direction === "in" ? "in" : direction === "auto" ? "auto" : "out";
       const tag = direction === "auto" ? '<span class="bubble-tag">پاسخ خودکار</span>' : "";
       const failed = String(message.status || "").startsWith("failed");
+      const mediaType = String(message.media_type || message.mediaType || "text");
+      const mediaMime = String(message.media_mime || message.mediaMime || "");
+      const fileId = message.media_file_id || message.mediaFileId || null;
+      const botId = message.bot_id || message.botId || "main";
+      let mediaHtml = "";
+      if (fileId && mediaType !== "text") {
+        const url = `/api/admin/media/${encodeURIComponent(fileId)}?bot=${encodeURIComponent(botId)}`;
+        const isVideoSticker = mediaType === "sticker" && /video|webm/i.test(mediaMime);
+        const isAnimatedSticker = mediaType === "sticker" && /tgsticker/i.test(mediaMime);
+        if (isAnimatedSticker) {
+          mediaHtml = `<a class="bubble-media-link" href="${url}" target="_blank" rel="noopener">${esc(message.media_name || "استیکر متحرک")}</a>`;
+        } else if (mediaType === "photo" || (mediaType === "sticker" && !isVideoSticker)) {
+          mediaHtml = `<img class="bubble-media" src="${url}" alt="" loading="lazy" />`;
+        } else if (mediaType === "animation" || mediaType === "video" || mediaType === "video_note" || isVideoSticker) {
+          mediaHtml = `<video class="bubble-media" src="${url}" controls playsinline muted loop></video>`;
+        } else if (mediaType === "audio" || mediaType === "voice") {
+          mediaHtml = `<audio class="bubble-media-audio" src="${url}" controls></audio>`;
+        } else {
+          mediaHtml = `<a class="bubble-media-link" href="${url}" target="_blank" rel="noopener">${esc(message.media_name || message.mediaName || "فایل")}</a>`;
+        }
+      }
+      const textHtml = message.text ? `<div class="bubble-text">${esc(message.text)}</div>` : "";
       return `<div class="bubble ${cls}">
-        ${esc(message.text)}
+        ${mediaHtml}
+        ${textHtml}
         <span class="bubble-meta">
           ${tag}
           <span>${formatDate(message.created_at)}</span>
@@ -1518,19 +1818,48 @@ $("#refreshInbox").addEventListener("click", async () => {
   if (state.activeContact) await loadMessages(state.activeContact.chatId, true);
 });
 
+const attachBtn = $("#attachBtn");
+const replyFile = $("#replyFile");
+const replyFilePreview = $("#replyFilePreview");
+if (attachBtn && replyFile) {
+  attachBtn.addEventListener("click", () => replyFile.click());
+  replyFile.addEventListener("change", () => {
+    const f = replyFile.files && replyFile.files[0];
+    if (!f) { replyFilePreview.classList.add("hidden"); replyFilePreview.innerHTML = ""; return; }
+    replyFilePreview.classList.remove("hidden");
+    replyFilePreview.innerHTML = `<span>📎 ${esc(f.name)} (${Math.round(f.size / 1024)}KB)</span> <button type="button" class="btn btn-soft btn-sm" id="clearAttach">حذف</button>`;
+    const clear = $("#clearAttach");
+    if (clear) clear.addEventListener("click", () => { replyFile.value = ""; replyFilePreview.classList.add("hidden"); replyFilePreview.innerHTML = ""; });
+  });
+}
+
 $("#replyForm").addEventListener("submit", async (event) => {
   event.preventDefault();
   if (!state.activeContact) return;
   const input = $("#replyInput");
   const text = input.value.trim();
-  if (!text) return;
+  const file = replyFile && replyFile.files && replyFile.files[0];
+  if (!text && !file) return;
   const button = $("#replyForm button[type='submit']");
   button.disabled = true;
   try {
-    const result = await api(`/api/admin/conversations/${state.activeContact.chatId}/reply`, {
-      method: "POST",
-      body: { text },
-    });
+    let result;
+    if (file) {
+      const form = new FormData();
+      if (text) form.append("text", text);
+      form.append("file", file);
+      result = await api(`/api/admin/conversations/${state.activeContact.chatId}/reply`, {
+        method: "POST",
+        body: form,
+      });
+      if (replyFile) replyFile.value = "";
+      if (replyFilePreview) { replyFilePreview.classList.add("hidden"); replyFilePreview.innerHTML = ""; }
+    } else {
+      result = await api(`/api/admin/conversations/${state.activeContact.chatId}/reply`, {
+        method: "POST",
+        body: { text },
+      });
+    }
     input.value = "";
     input.style.height = "";
     await loadMessages(state.activeContact.chatId, true);
@@ -1590,14 +1919,14 @@ function renderContacts() {
     .map(
       (contact) => `<tr>
         <td>
-          <div class="cell-title"><span class="avatar">${initials(contact.name)}</span>${esc(contact.name)}${contact.blocked ? ' <span class="contact-pill danger">مسدود</span>' : ""}</div>
+          <div class="cell-title"><span class="avatar">${initials(contact.name)}</span>${esc(contact.name)}${contact.blocked ? ' <span class="contact-pill danger">مسدود</span>' : ""}${!contact.blocked && state.settings?.reply_scope === "approved" && !contact.approved ? ' <span class="contact-pill">تأییدنشده</span>' : ""}${contact.namePending ? ' <span class="contact-pill pending" title="نام و نام کاربری هنوز از تلگرام دریافت نشده">در حال دریافت…</span>' : ""}</div>
           ${contact.note ? `<div class="cell-sub">${esc(contact.note)}</div>` : ""}
         </td>
         <td style="direction:ltr;text-align:right">${contact.chatId}</td>
         <td>${(contact.tags || []).map((tag) => `<span class="tag">${esc(tag)}</span>`).join("") || "—"}</td>
         <td>${formatNumber(contact.msgCount)}${contact.unread ? ` <span class="kw">${formatNumber(contact.unread)} جدید</span>` : ""}</td>
         <td>${relativeTime(contact.lastSeen)}</td>
-        <td>${contact.blocked ? "مسدود" : "فعال"}</td>
+        <td>${contact.blocked ? "مسدود" : state.settings?.reply_scope === "approved" && !contact.approved ? "در انتظار تأیید" : "فعال"}</td>
         <td>
           <div class="row-actions">
             <button class="icon-btn" type="button" data-action="open-chat" data-chat="${contact.chatId}" title="گفتگو" aria-label="گفتگو">
@@ -1606,8 +1935,14 @@ function renderContacts() {
             <button class="icon-btn" type="button" data-action="edit-contact" data-chat="${contact.chatId}" title="برچسب و یادداشت" aria-label="برچسب و یادداشت">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20.6 13.4 12 22l-9-1 1-9 8.6-8.6a2 2 0 0 1 2.8 0l5.2 5.2a2 2 0 0 1 0 2.8Z" /><path d="m15 5 4 4" /></svg>
             </button>
+            <button class="icon-btn" type="button" data-action="approve-contact" data-chat="${contact.chatId}" data-approved="${contact.approved}" title="${contact.approved ? "لغو تأیید پاسخ" : "تأیید پاسخ"}" aria-label="${contact.approved ? "لغو تأیید پاسخ" : "تأیید پاسخ"}">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m4 12.5 5 5L20 6.5" /></svg>
+            </button>
             <button class="icon-btn" type="button" data-action="block-contact" data-chat="${contact.chatId}" data-blocked="${contact.blocked}" title="${contact.blocked ? "رفع مسدودی" : "مسدودسازی"}" aria-label="${contact.blocked ? "رفع مسدودی" : "مسدودسازی"}">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9" /><path d="m5.6 5.6 12.8 12.8" /></svg>
+            </button>
+            <button class="icon-btn" type="button" data-action="delete-contact" data-chat="${contact.chatId}" title="حذف مخاطب" aria-label="حذف مخاطب">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M6 6l1 15h10l1-15M10 11v6M14 11v6" /></svg>
             </button>
           </div>
         </td>
@@ -1621,6 +1956,8 @@ async function loadContacts() {
   const tag = filter?.value || "";
   const data = await api(`/api/admin/contacts${tag ? `?tag=${encodeURIComponent(tag)}` : ""}`);
   state.contacts = data.contacts;
+  const scope = $("#replyScope");
+  if (scope) scope.value = state.settings?.reply_scope === "approved" ? "approved" : "all";
   if (filter) {
     filter.innerHTML =
       `<option value="">همهٔ برچسب‌ها</option>` +
@@ -1632,8 +1969,50 @@ async function loadContacts() {
   if (state.view === "bot") refreshTagTargets(data.tags || []);
 }
 
+$("#addContactForm")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const query = $("#addContactQuery").value.trim();
+  const name = $("#addContactName").value.trim();
+  const button = $("#addContactBtn");
+  button.disabled = true;
+  button.textContent = "در حال افزودن…";
+  try {
+    // A numeric id is stored right away; the panel fills in the name and
+    // @username once the background Telegram lookup returns.
+    const result = await api("/api/admin/contacts", { method: "POST", body: { query, name } });
+    $("#addContactQuery").value = "";
+    $("#addContactName").value = "";
+    await loadContacts();
+    toast(result?.profilePending ? "مخاطب اضافه شد؛ اطلاعات پروفایل از تلگرام تکمیل می‌شود." : "مخاطب اضافه شد.");
+    // The background profile lookup lands a moment later (3s timeout).
+    if (result?.profilePending) setTimeout(() => loadContacts().catch(() => {}), 3500);
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    button.disabled = false;
+    button.textContent = "افزودن مخاطب";
+  }
+});
+
 $("#contactSearch").addEventListener("input", renderContacts);
 $("#contactTagFilter")?.addEventListener("change", () => loadContacts().catch((error) => toast(error.message, "error")));
+
+$("#replyScope")?.addEventListener("change", async (event) => {
+  const value = event.target.value === "approved" ? "approved" : "all";
+  try {
+    const data = await api("/api/admin/settings", { method: "PUT", body: { settings: { reply_scope: value } } });
+    state.settings = data.settings;
+    renderContacts();
+    toast(
+      value === "approved"
+        ? "از این به بعد فقط مخاطبین تأییدشده پاسخ می‌گیرند."
+        : "از این به بعد همهٔ مخاطبین (به‌جز مسدودها) پاسخ می‌گیرند."
+    );
+  } catch (error) {
+    toast(error.message, "error");
+    event.target.value = state.settings?.reply_scope === "approved" ? "approved" : "all";
+  }
+});
 
 function openContactModal(chatId) {
   const contact = state.contacts.find((item) => Number(item.chatId) === Number(chatId));
@@ -1677,6 +2056,16 @@ $("#contactForm").addEventListener("submit", async (event) => {
     submit.disabled = false;
   }
 });
+
+async function approveContact(chatId, approved) {
+  try {
+    await api(`/api/admin/contacts/${chatId}/approve`, { method: "POST", body: { approved } });
+    await loadContacts();
+    toast(approved ? "مخاطب تأیید شد." : "تأیید مخاطب برداشته شد.");
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
 
 async function blockContact(chatId, blocked) {
   try {
@@ -1856,6 +2245,24 @@ function renderBotStatus() {
   $("#botAbout").value = settings.bot_about || "";
   $("#botDescription").value = settings.bot_description || "";
   renderCommands(parseJson(settings.bot_commands, []));
+  loadBotPhoto();
+}
+
+async function loadBotPhoto() {
+  try {
+    const data = await api("/api/admin/bot/photo");
+    const img = $("#botProfilePhoto");
+    if (img && data.photoUrl) {
+      img.src = data.photoUrl;
+      img.style.display = "";
+    } else if (img) {
+      img.style.display = "none";
+    }
+    const label = $("#botProfilePhotoLabel");
+    if (label) label.textContent = data.username ? `@${data.username}` : "تصویر پروفایل ربات";
+  } catch {
+    // ignore
+  }
 }
 
 function renderCommands(commands) {
@@ -1976,6 +2383,81 @@ async function loadBotPage() {
   await loadBroadcasts();
 }
 
+async function loadProfiles() {
+  const data = await api("/api/admin/profiles");
+  state.profiles = data;
+  renderProfiles();
+}
+
+function renderProfiles() {
+  const data = state.profiles || { bots: [], connections: [] };
+  const bots = data.bots || [];
+  const connections = data.connections || [];
+
+  const connBadge = $("#profileConnBadge");
+  if (connBadge) {
+    const active = connections.filter((item) => Number(item.is_enabled)).length;
+    connBadge.textContent = `${formatNumber(active)} از ${formatNumber(connections.length)} فعال`;
+    connBadge.className = `badge ${connections.length && active === connections.length ? "ok" : connections.length ? "warn" : ""}`;
+  }
+  const connList = $("#profileConnections");
+  if (connList) {
+    connList.innerHTML = connections.length
+      ? connections
+          .map((item) => {
+            const on = Number(item.is_enabled) === 1;
+            const name = item.user_name || item.username || `حساب ${item.user_id || item.id}`;
+            return `<div class="profile-row">
+              <span class="avatar">${esc(initials(name))}</span>
+              <div class="profile-body">
+                <strong>${esc(name)}</strong>
+                <span dir="ltr">${item.username ? `@${esc(item.username)}` : `ID ${esc(item.user_id || "—")}`} · ربات ${esc(item.bot_id || "main")}</span>
+                <span>${on ? (Number(item.can_reply) ? "اجازهٔ پاسخ فعال" : "بدون اجازهٔ پاسخ") : "پاسخ‌دهی خاموش"}${item.check_error ? ` · ${esc(item.check_error)}` : ""}</span>
+              </div>
+              <button class="switch" type="button" role="switch" aria-checked="${on ? "true" : "false"}" aria-pressed="${on ? "true" : "false"}" data-action="profile-state" data-id="${esc(item.id)}" data-enabled="${on ? "true" : "false"}" aria-label="وضعیت ${esc(name)}"></button>
+            </div>`;
+          })
+          .join("")
+      : `<div class="empty"><strong>اتصالی ثبت نشده</strong><span>در تلگرام از Chat Automation ربات را وصل کنید؛ اتصال‌ها اینجا ساخته می‌شوند.</span></div>`;
+  }
+
+  const botBadge = $("#profileBotBadge");
+  if (botBadge) botBadge.textContent = `${formatNumber(bots.length)} ربات`;
+  const botList = $("#profileBots");
+  if (botList) {
+    botList.innerHTML = bots.length
+      ? bots
+          .map((bot) => {
+            const name = bot.username ? `@${bot.username}` : bot.label || bot.id;
+            const statusLabel = bot.status === "online" ? "آنلاین" : bot.status === "disabled" ? "خاموش" : "آفلاین";
+            return `<div class="profile-row">
+              <span class="avatar">${esc(initials(name))}</span>
+              <div class="profile-body">
+                <strong dir="auto">${esc(name)}</strong>
+                <span>ربات ${esc(bot.id)} · ${bot.customer_id ? "حساب مشتری" : "حساب اصلی"}</span>
+              </div>
+              <span class="badge ${bot.status === "online" ? "ok" : "warn"}">${esc(statusLabel)}</span>
+            </div>`;
+          })
+          .join("")
+      : `<div class="empty"><strong>رباتی نیست</strong><span>از «ساخت ربات» توکن ربات را اضافه کنید.</span></div>`;
+  }
+}
+
+$("#profileRefresh")?.addEventListener("click", async () => {
+  const button = $("#profileRefresh");
+  button.disabled = true;
+  try {
+    await api("/api/admin/business/refresh", { method: "POST" });
+    await loadProfiles();
+    toast("اتصال‌ها تازه شدند.");
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    button.disabled = false;
+  }
+});
+
 function renderExtraBots() {
   const list = $("#extraBotsStatus");
   const alert = $("#extraBotsAlert");
@@ -2094,7 +2576,169 @@ function renderBots() {
 async function loadBots() {
   state.bots = await api("/api/admin/bots");
   renderBots();
+  await loadMainBotUsers();
 }
+
+async function loadMainBotUsers() {
+  if (state.role !== "admin") return;
+  const data = await api("/api/admin/main-bot-users");
+  state.mainUsers = data.users || [];
+  renderMainBotUsers();
+}
+
+function renderMainBotUsers() {
+  const list = $("#mainUsersList");
+  if (!list) return;
+  const users = state.mainUsers || [];
+  const badge = $("#mainUsersBadge");
+  if (badge) {
+    badge.textContent = users.length ? `${formatNumber(users.length)} کاربر` : "بدون کاربر";
+    badge.className = `badge ${users.length ? "ok" : ""}`;
+  }
+  if (!users.length) {
+    list.innerHTML = `<div class="empty"><strong>کاربری اضافه نشده</strong><span>شناسهٔ تلگرام کاربر را وارد کنید تا روی ربات اصلی پشتیبانی شود.</span></div>`;
+    return;
+  }
+  list.innerHTML = users
+    .map((u) => {
+      let extra = {};
+      try { extra = JSON.parse(u.settings_json || "{}") || {}; } catch { extra = {}; }
+      const name = u.name || u.username || `ID ${u.chat_id}`;
+      const secretary = extra.secretary_enabled === undefined
+        ? "پیش‌فرض ادمین"
+        : extra.secretary_enabled === "1" ? "روشن" : "خاموش";
+      return `<div class="main-user" data-chat-id="${esc(u.chat_id)}">
+        <div class="profile-row">
+          <span class="avatar">${esc(initials(name))}</span>
+          <div class="profile-body">
+            <strong dir="auto">${esc(name)}</strong>
+            <span dir="ltr">${esc(u.chat_id)}${u.username ? ` · @${esc(u.username)}` : ""}</span>
+            <span>منشی: ${esc(secretary)}</span>
+          </div>
+          <div class="inline-actions">
+            <button class="btn btn-soft btn-sm" type="button" data-main-user-action="toggle" data-chat-id="${esc(u.chat_id)}">تنظیمات</button>
+            <button class="icon-btn" type="button" data-main-user-action="remove" data-chat-id="${esc(u.chat_id)}" aria-label="حذف کاربر">✕</button>
+          </div>
+        </div>
+        <form class="main-user-settings hidden" data-main-user-settings="${esc(u.chat_id)}">
+          <label class="field"><span>حالت منشی</span><select data-key="secretary_enabled">
+            <option value="" ${extra.secretary_enabled === undefined ? "selected" : ""}>پیش‌فرض ادمین</option>
+            <option value="1" ${extra.secretary_enabled === "1" ? "selected" : ""}>روشن</option>
+            <option value="0" ${extra.secretary_enabled === "0" ? "selected" : ""}>خاموش</option>
+          </select></label>
+          <label class="field"><span>پیام سکوت</span><textarea data-key="away_message" rows="2" maxlength="1000">${esc(extra.away_message || "")}</textarea></label>
+          <label class="field"><span>پیام دریافت</span><textarea data-key="ack_message" rows="2" maxlength="1000">${esc(extra.ack_message || "")}</textarea></label>
+          <label class="field"><span>منطقه زمانی</span><input data-key="timezone" type="text" list="timezones" dir="ltr" maxlength="64" placeholder="${esc(state.settings?.timezone || "Asia/Tehran")}" value="${esc(extra.timezone || "")}" /></label>
+          <div class="field"><span>ساعات کاری</span><div class="work-hours user-work-hours" data-main-user-hours>${workHoursRows(workHoursEntries(extra.work_hours ?? state.settings?.work_hours))}</div></div>
+          <div class="save-bar">
+            <span>خالی = پیش‌فرض ادمین</span>
+            <div class="inline-actions">
+              <button class="btn btn-ghost btn-sm" type="button" data-main-user-action="reset" data-chat-id="${esc(u.chat_id)}">بازگشت به پیش‌فرض</button>
+              <button class="btn btn-primary btn-sm" type="submit">ذخیره</button>
+            </div>
+          </div>
+        </form>
+      </div>`;
+    })
+    .join("");
+}
+
+$("#mainUserForm")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const chatId = $("#mainUserChatId").value.trim();
+  const name = $("#mainUserName").value.trim();
+  const username = $("#mainUserUsername").value.trim();
+  const button = $("#addMainUserBtn");
+  button.disabled = true;
+  button.textContent = "در حال افزودن…";
+  try {
+    await api("/api/admin/main-bot-users", { method: "POST", body: { chat_id: chatId, name, username } });
+    $("#mainUserChatId").value = "";
+    $("#mainUserName").value = "";
+    $("#mainUserUsername").value = "";
+    await loadMainBotUsers();
+    toast("کاربر به ربات اصلی اضافه شد.");
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    button.disabled = false;
+    button.textContent = "افزودن کاربر";
+  }
+});
+
+$("#mainUsersList")?.addEventListener("click", async (event) => {
+  const whSwitch = event.target.closest(".main-user-settings .wh-row .switch");
+  if (whSwitch) {
+    const row = whSwitch.closest(".wh-row");
+    const next = whSwitch.getAttribute("aria-pressed") !== "true";
+    setSwitch(whSwitch, next);
+    $$("input[type='time']", row).forEach((input) => {
+      input.disabled = !next;
+    });
+    return;
+  }
+  const button = event.target.closest("[data-main-user-action]");
+  if (!button) return;
+  const action = button.dataset.mainUserAction;
+  const chatId = button.dataset.chatId;
+  if (action === "toggle") {
+    button.closest(".main-user")?.querySelector("[data-main-user-settings]")?.classList.toggle("hidden");
+    return;
+  }
+  if (action === "reset" && !confirm("تنظیمات این کاربر به پیش‌فرض ادمین برگردد؟")) return;
+  if (action === "remove" && !confirm("این کاربر از ربات اصلی حذف شود؟")) return;
+  button.disabled = true;
+  try {
+    if (action === "reset") {
+      await api(`/api/admin/main-bot-users/${encodeURIComponent(chatId)}/settings`, { method: "POST", body: { reset: true } });
+      toast("تنظیمات به پیش‌فرض ادمین برگشت.");
+    } else if (action === "remove") {
+      await api(`/api/admin/main-bot-users/${encodeURIComponent(chatId)}`, { method: "DELETE" });
+      toast("کاربر حذف شد.");
+    }
+    await loadMainBotUsers();
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    button.disabled = false;
+  }
+});
+
+$("#mainUsersList")?.addEventListener("submit", async (event) => {
+  const form = event.target.closest("[data-main-user-settings]");
+  if (!form) return;
+  event.preventDefault();
+  const chatId = form.dataset.mainUserSettings;
+  const secretaryField = form.querySelector('[data-key="secretary_enabled"]');
+  const userHours = $$(".wh-row", form).map((row) => ({
+    on: row.querySelector(".switch").getAttribute("aria-pressed") === "true",
+    from: row.querySelector("[data-from]").value,
+    to: row.querySelector("[data-to]").value,
+  }));
+  const adminHours = workHoursEntries(state.settings?.work_hours);
+  const adminTimezone = (state.settings?.timezone || "Asia/Tehran").trim();
+  const timezone = form.querySelector('[data-key="timezone"]').value.trim();
+  const body = {
+    secretary_enabled: secretaryField.value === "" ? null : secretaryField.value,
+    away_message: form.querySelector('[data-key="away_message"]').value.trim(),
+    ack_message: form.querySelector('[data-key="ack_message"]').value.trim(),
+    timezone: !timezone || timezone === adminTimezone ? null : timezone,
+    work_hours: JSON.stringify(userHours) === JSON.stringify(adminHours) ? null : userHours,
+  };
+  const button = form.querySelector('button[type="submit"]');
+  button.disabled = true;
+  button.textContent = "در حال ذخیره…";
+  try {
+    await api(`/api/admin/main-bot-users/${encodeURIComponent(chatId)}/settings`, { method: "POST", body });
+    await loadMainBotUsers();
+    toast("تنظیمات کاربر ذخیره شد.");
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    button.disabled = false;
+    button.textContent = "ذخیره";
+  }
+});
 
 $("#addBotForm")?.addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -2354,6 +2998,9 @@ function renderTemplates() {
               <div><strong>${esc(template.title)}</strong><span>${esc(template.body)}</span></div>
               <div class="row-actions">
                 <small class="muted">${formatNumber(template.uses)} استفاده</small>
+                <button class="icon-btn" type="button" data-action="edit-template" data-id="${template.id}" title="ویرایش" aria-label="ویرایش قالب">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" /></svg>
+                </button>
                 <button class="icon-btn" type="button" data-action="delete-template" data-id="${template.id}" title="حذف" aria-label="حذف قالب">✕</button>
               </div>
             </div>`
@@ -2376,14 +3023,14 @@ $("#templateForm")?.addEventListener("submit", async (event) => {
   const submit = $("#templateForm button[type='submit']");
   submit.disabled = true;
   try {
-    await api("/api/admin/templates", {
-      method: "POST",
+    const id = Number($("#templateId")?.value || 0);
+    await api(id ? `/api/admin/templates/${id}` : "/api/admin/templates", {
+      method: id ? "PUT" : "POST",
       body: { title: $("#templateTitle").value.trim(), body: $("#templateBody").value.trim() },
     });
-    $("#templateTitle").value = "";
-    $("#templateBody").value = "";
+    resetTemplateForm();
     await loadTemplates();
-    toast("قالب ساخته شد.");
+    toast(id ? "قالب به‌روز شد." : "قالب ساخته شد.");
   } catch (error) {
     toast(error.message, "error");
   } finally {
@@ -2391,16 +3038,47 @@ $("#templateForm")?.addEventListener("submit", async (event) => {
   }
 });
 
+function resetTemplateForm() {
+  if ($("#templateId")) $("#templateId").value = "";
+  if ($("#templateTitle")) $("#templateTitle").value = "";
+  if ($("#templateBody")) $("#templateBody").value = "";
+  if ($("#templateFormMode")) $("#templateFormMode").textContent = "قالب جدید";
+  const submit = $("#templateForm button[type='submit']");
+  if (submit) submit.textContent = "افزودن قالب";
+}
+
+function editTemplate(id) {
+  const template = state.templates.find((item) => Number(item.id) === Number(id));
+  if (!template) return;
+  $("#templateId").value = template.id;
+  $("#templateTitle").value = template.title || "";
+  $("#templateBody").value = template.body || "";
+  $("#templateFormMode").textContent = "ویرایش قالب";
+  $("#templateForm button[type='submit']").textContent = "ذخیرهٔ تغییرات";
+  $("#templateForm").scrollIntoView({ behavior: "smooth", block: "center" });
+  $("#templateTitle").focus();
+}
+
+$("#templateCancel")?.addEventListener("click", resetTemplateForm);
+
 function insertTemplate(id) {
   const template = state.templates.find((item) => Number(item.id) === Number(id));
   if (!template) return;
   const input = $("#replyInput");
   if (!input) return;
   const name = state.activeContact?.name || "";
-  const text = template.body.replace(/\{name\}/g, name);
+  const today = new Intl.DateTimeFormat("fa-IR-u-ca-persian", { dateStyle: "medium" }).format(new Date());
+  const text = template.body
+    .replace(/\{name\}/g, name)
+    .replace(/\{username\}/g, state.activeContact?.username ? `@${state.activeContact.username}` : "")
+    .replace(/\{chatId\}/g, state.activeContact?.chatId ? String(state.activeContact.chatId) : "")
+    .replace(/\{date\}/g, today);
   input.value = input.value ? `${input.value}\n${text}` : text;
   input.focus();
   input.dispatchEvent(new Event("input"));
+  api(`/api/admin/templates/${template.id}/use`, { method: "POST" })
+    .then(() => loadTemplates())
+    .catch(() => {});
 }
 
 /* ------------------------------------------------------------------ */
@@ -2650,6 +3328,45 @@ async function loadCustomers() {
   }
 }
 
+const RECEIPT_STATUS_LABELS = { pending: "در انتظار بررسی", approved: "تأییدشده", rejected: "ردشده" };
+
+function renderReceipts() {
+  const rows = state.receipts || [];
+  const badge = $("#receiptsBadge");
+  if (badge) {
+    badge.textContent = `${formatNumber(rows.length)} رسید`;
+    badge.className = `badge ${rows.some((item) => item.status === "pending") ? "warn" : ""}`;
+  }
+  const navBadge = $("#navReceiptCount");
+  if (navBadge) {
+    const pending = rows.filter((item) => item.status === "pending").length;
+    navBadge.textContent = formatNumber(pending);
+    navBadge.classList.toggle("hidden", pending === 0);
+  }
+  const empty = $("#receiptsEmpty");
+  if (empty) empty.classList.toggle("hidden", rows.length > 0);
+  const body = $("#receiptsBody");
+  if (!body) return;
+  body.innerHTML = rows
+    .map(
+      (item) => `<tr>
+        <td><div class="cell-title">${esc(item.name || item.username || item.chatId)}</div><div class="cell-sub" dir="ltr">${item.username ? "@" + esc(item.username) : esc(item.chatId)}</div></td>
+        <td>${item.fileType === "photo" ? "عکس" : "فایل"}${item.fileId ? ` · <a href="/api/admin/media/${encodeURIComponent(item.fileId)}" target="_blank" rel="noopener">مشاهده</a>` : ""}</td>
+        <td class="cell-sub">${esc(item.caption || "—")}</td>
+        <td><span class="badge ${item.status === "approved" ? "ok" : item.status === "pending" ? "warn" : ""}">${esc(RECEIPT_STATUS_LABELS[item.status] || item.status)}</span></td>
+        <td class="cell-sub">${formatDate(item.createdAt)}</td>
+        <td>${item.status === "pending" ? `<div class="row-actions"><button class="icon-btn" type="button" data-action="approve-receipt" data-id="${item.id}" title="تأیید">✓</button><button class="icon-btn" type="button" data-action="reject-receipt" data-id="${item.id}" title="رد">✕</button></div>` : ""}</td>
+      </tr>`
+    )
+    .join("");
+}
+
+async function loadReceipts() {
+  const data = await api("/api/admin/receipts");
+  state.receipts = data.receipts || [];
+  renderReceipts();
+}
+
 $("#customerForm")?.addEventListener("submit", async (event) => {
   event.preventDefault();
   const submit = $("#customerForm button[type='submit']");
@@ -2728,6 +3445,15 @@ document.addEventListener("click", async (event) => {
   const chatId = Number(target.dataset.chat);
 
   try {
+    if (action === "approve-receipt" || action === "reject-receipt") {
+      if (action === "reject-receipt" && !confirm("این رسید رد شود؟")) return;
+      await api(`/api/admin/receipts/${target.dataset.id}/${action === "approve-receipt" ? "approve" : "reject"}`, {
+        method: "POST",
+      });
+      await loadReceipts();
+      toast(action === "approve-receipt" ? "رسید تأیید شد و به مشتری اطلاع داده شد." : "رسید رد شد و به مشتری اطلاع داده شد.");
+      return;
+    }
     if (action === "approve-sale" || action === "reject-sale") {
       if (action === "reject-sale" && !confirm("این درخواست رد شود؟")) return;
       await api(`/api/admin/sales/${target.dataset.id}/${action === "approve-sale" ? "approve" : "reject"}`, {
@@ -2748,7 +3474,38 @@ document.addEventListener("click", async (event) => {
       if (state.activeContact) await loadMessages(state.activeContact.chatId, true);
     } else if (action === "toggle-block") await toggleBlock(chatId);
     else if (action === "block-contact") await blockContact(chatId, target.dataset.blocked !== "true");
+    else if (action === "approve-contact") await approveContact(chatId, target.dataset.approved !== "true");
     else if (action === "edit-contact") openContactModal(chatId);
+    else if (action === "delete-contact") {
+      const contact = state.contacts.find((item) => Number(item.chatId) === chatId);
+      if (!contact) return;
+      if (!window.confirm(`مخاطب «${contact.name}» و همهٔ پیام‌هایش حذف شود؟ این کار برگشت‌پذیر نیست.`)) return;
+      await api(`/api/admin/contacts/${chatId}`, { method: "DELETE" });
+      if (state.activeContact?.chatId === chatId) {
+        state.activeContact = null;
+        $("#threadWrap")?.classList.add("hidden");
+        $("#threadEmpty")?.classList.remove("hidden");
+      }
+      await loadContacts();
+      toast("مخاطب حذف شد.");
+    }
+    else if (action === "edit-template") editTemplate(Number(target.dataset.id));
+    else if (action === "profile-state") {
+      const id = target.dataset.id;
+      const enabled = target.dataset.enabled !== "true";
+      target.disabled = true;
+      try {
+        await api(`/api/admin/profiles/${encodeURIComponent(id)}/state`, {
+          method: "POST",
+          body: { enabled },
+        });
+        await loadProfiles();
+        toast(enabled ? "پاسخ‌دهی این پروفایل روشن شد." : "پاسخ‌دهی این پروفایل خاموش شد.");
+      } catch (error) {
+        target.disabled = false;
+        throw error;
+      }
+    }
     else if (action === "use-template") insertTemplate(target.dataset.id);
     else if (action === "delete-template") {
       const id = Number(target.dataset.id);

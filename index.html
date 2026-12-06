@@ -2,12 +2,21 @@
 <html lang="fa" dir="rtl">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#eef3ec" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta
       name="description"
       content="منشی، پاسخگویی تلگرام از حساب خودت: با اتصال Telegram Business پیام‌ها را می‌گیرد و با هویت خودت جواب می‌دهد."
     />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="منشی | پاسخگویی تلگرام از حساب خودت" />
+    <meta property="og:description" content="پیام‌های تلگرامت را می‌گیرد و از طریق Telegram Business با هویت خودت جواب می‌دهد." />
+    <meta property="og:locale" content="fa_IR" />
+    <meta name="twitter:card" content="summary" />
+    <meta name="twitter:title" content="منشی | پاسخگویی تلگرام از حساب خودت" />
+    <meta name="twitter:description" content="پیام‌های تلگرامت را می‌گیرد و از طریق Telegram Business با هویت خودت جواب می‌دهد." />
     <title>منشی | پاسخگویی تلگرام از حساب خودت</title>
     <link
       rel="icon"
@@ -35,6 +44,7 @@
           <a href="#day">مسیر یک پیام</a>
           <a href="#panel">پنل خصوصی</a>
           <a href="#start">راه‌اندازی</a>
+          <a href="#gift">کد هدیه</a>
           <a href="#login">ورود</a>
         </nav>
 
@@ -77,6 +87,7 @@
           </div>
 
           <div class="hero-visual">
+            <img class="hero-shot" src="/images/secretary-hero.jpg" alt="منشی — پنل تلگرام روی موبایل و داشبورد" loading="lazy" width="640" height="360" />
             <div class="link-panel">
               <div class="link-row">
                 <span class="link-avatar">شما</span>
@@ -125,60 +136,40 @@
         </div>
       </section>
 
+      <div class="cap-strip" aria-hidden="true">
+        <div class="cap-track" id="capTrack"></div>
+      </div>
+
       <!-- features -->
       <section class="section" id="features">
         <div class="container">
           <div class="section-head">
-            <span class="kicker">امکانات</span>
-            <h2>یک منشی، برای تمام کارهای روزمرهٔ پاسخگویی</h2>
-            <p>هر قابلیت روی همان Worker و همان دیتابیس اجرا می‌شود؛ بدون سرویس اضافه و بدون داده‌ی نمایشی.</p>
+            <span class="kicker">همهٔ قابلیت‌ها</span>
+            <h2>هر چیزی که منشی واقعاً بلد است</h2>
+            <p>
+              فهرست کامل قابلیت‌های همین پروژه، دسته‌بندی‌شده و قابل جستجو. هر کارت به یک
+              مسیر واقعی در پنل یا Worker وصل است؛ هیچ کارت تبلیغاتی و بدون پشتیبانی اینجا نیست.
+            </p>
           </div>
 
-          <div class="feature-grid">
-            <article class="feature-card glass-card">
-              <span class="feature-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v11H9l-5 4V5Z"/><path d="M8 9h8M8 12h5"/></svg>
-              </span>
-              <h3>پاسخ بر پایهٔ قاعده</h3>
-              <p>برای هر سوال پرتکرار یک قاعده و پاسخ بنویس؛ اولین تطابق، پاسخ خودکار را می‌فرستد.</p>
-            </article>
-            <article class="feature-card glass-card">
-              <span class="feature-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/></svg>
-              </span>
-              <h3>ساعت کاری و سکوت</h3>
-              <p>داخل ساعت کاری تأیید دریافت، بیرون از آن پاسخ محترمانه و امکان سکوت چهارساعته.</p>
-            </article>
-            <article class="feature-card glass-card">
-              <span class="feature-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 5 6v6c0 4.2 2.8 7 7 9 4.2-2 7-4.8 7-9V6l-7-3Z"/><path d="m9 12 2 2 4-4"/></svg>
-              </span>
-              <h3>پاسخ با هویت خودت</h3>
-              <p>با Telegram Business پاسخ‌ها از حساب خودت می‌روند؛ مشتری ربات جدا نمی‌بیند.</p>
-            </article>
-            <article class="feature-card glass-card">
-              <span class="feature-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
-              </span>
-              <h3>پنل خصوصی</h3>
-              <p>مسیر مخفی، رمز عبور، کوکی HttpOnly و محدودیت تلاش ورود؛ ورود فقط از بخش ورود همین سایت انجام می‌شود.</p>
-            </article>
-            <article class="feature-card glass-card">
-              <span class="feature-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19V9M10 19V5M16 19v-7M22 19H2"/></svg>
-              </span>
-              <h3>گزارش واقعی</h3>
-              <p>آمار مخاطبین، پیام‌ها و اجرای قواعد از دیتابیس خودت؛ بدون عدد نمایشی و بدون داده‌ی ساختگی.</p>
-            </article>
-            <article class="feature-card glass-card">
-              <span class="feature-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m21 3-7 18-3-7-7-3 17-8Z"/><path d="m11 14 4-4"/></svg>
-              </span>
-              <h3>ارسال گروهی کنترل‌شده</h3>
-              <p>پیام به حداکثر ۱۰۰ مخاطب فعال؛ اتصال‌های Business بدون مجوز پاسخ به‌صورت خودکار رد می‌شوند.</p>
-            </article>
+          <div class="cap-summary" id="capSummary"></div>
+
+          <div class="cap-toolbar">
+            <div class="cap-tabs" id="capTabs" role="tablist" aria-label="دستهٔ قابلیت‌ها"></div>
+            <label class="cap-search">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-4.2-4.2" /></svg>
+              <input id="capSearch" type="search" placeholder="جستجوی قابلیت… مثلاً CSV یا سلف‌بات" aria-label="جستجوی قابلیت" autocomplete="off" />
+            </label>
           </div>
-        </div>
+
+          <p class="cap-meta" id="capMeta" role="status" aria-live="polite"></p>
+          <div class="feature-grid" id="featureGrid"></div>
+          <p class="cap-note">
+            <span aria-hidden="true">✓</span>
+            همهٔ این‌ها روی همان Worker و همان D1 اجرا می‌شوند؛ هیچ سرویس جانبی و هیچ دادهٔ نمایشی در میان نیست.
+          </p>
+
+                  </div>
       </section>
 
       <!-- a day -->
@@ -325,6 +316,27 @@
             </div>
             <p class="cta-note" id="botNoteBottom">لینک ربات پس از اتصال توکن در پنل فعال می‌شود.</p>
           </div>
+        </div>
+      </section>
+
+      <!-- gift -->
+      <section class="section" id="gift">
+        <div class="container">
+          <div class="section-head">
+            <span class="kicker">کد هدیه</span>
+            <h2>کد هدیه داری؟ همین‌جا فعالش کن</h2>
+            <p>کد را وارد کن تا معتبر بودنش را بررسی کنیم؛ بعد با یک ضربه در تلگرام، هدیه روی حساب خودت فعال می‌شود.</p>
+          </div>
+          <form class="contact-form glass-card" id="giftForm" novalidate>
+            <label class="field">
+              <span>کد هدیه</span>
+              <input id="giftCodeField" type="text" dir="ltr" maxlength="24" autocomplete="off" placeholder="مثلاً GIFT30" required />
+            </label>
+            <p class="login-msg" id="giftFormMsg" role="status" aria-live="polite"></p>
+            <button class="btn btn-primary btn-block" id="giftSubmitBtn" type="submit">بررسی کد</button>
+            <a class="btn btn-primary btn-block hidden" id="giftRedeemLink" href="#" target="_blank" rel="noopener">دریافت هدیه در تلگرام</a>
+            <p class="cta-note">هدیه به همان حساب تلگرامی وصل می‌شود که با این لینک ربات را باز می‌کند؛ کد فقط یک بار قابل استفاده است.</p>
+          </form>
         </div>
       </section>
 

@@ -214,6 +214,38 @@ check("آمار مخاطبین درست است", result.data.stats.contacts === 
 check("وضعیت ساعات کاری باز است", result.data.status.withinHours === true);
 check("سری زمانی هفت‌روزه برگشت", result.data.series.length === 7);
 
+/* analytics */
+result = await json("/api/admin/analytics");
+check(
+  "آمار تحلیلی با بازهٔ پیش‌فرض برمی‌گردد",
+  result.response.status === 200 &&
+    result.data.stats.contacts === 3 &&
+    result.data.series.daily.length === 7 &&
+    result.data.stats.incoming > 0,
+  JSON.stringify(result.data.stats)
+);
+check(
+  "آمار تحلیلی آخرین فعالیت‌ها و بازه را گزارش می‌کند",
+  result.data.recent.some((event) => event.action === "auth.login") &&
+    result.data.range.days === 7 &&
+    result.data.series.daily.every((row) => typeof row.incoming === "number")
+);
+const today = new Date().toISOString().slice(0, 10);
+const tomorrow = new Date(Date.now() + 86400_000).toISOString().slice(0, 10);
+result = await json(`/api/admin/analytics?from=${tomorrow}&to=${today}`);
+check("بازهٔ معکوس آمار رد می‌شود", result.response.status === 400);
+response = await call("/api/admin/analytics/export?format=csv");
+const analyticsCsv = await response.text();
+check(
+  "خروجی CSV آمار با سرستون ساخته می‌شود",
+  response.status === 200 && analyticsCsv.includes("section") && analyticsCsv.includes("stats")
+);
+result = await json("/api/admin/analytics/export?format=json");
+check(
+  "خروجی JSON آمار ساخته می‌شود",
+  result.response.status === 200 && result.data.stats.contacts === 3
+);
+
 /* origin protection */
 result = await json("/api/admin/settings", {
   method: "PUT",

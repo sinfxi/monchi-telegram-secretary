@@ -38,6 +38,71 @@ navLinks.addEventListener("click", (event) => {
   }
 });
 
+// Close the mobile menu when tapping outside of it or when the viewport grows.
+document.addEventListener("click", (event) => {
+  if (!navLinks.classList.contains("is-open")) return;
+  if (event.target.closest("#navLinks") || event.target.closest("#menuBtn")) return;
+  navLinks.classList.remove("is-open");
+  menuBtn.setAttribute("aria-expanded", "false");
+});
+window.addEventListener("resize", () => {
+  if (window.innerWidth > 940) {
+    navLinks.classList.remove("is-open");
+    menuBtn.setAttribute("aria-expanded", "false");
+  }
+});
+
+/* ---------- 3D parallax / tilt ---------- */
+const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+const isTouch = window.matchMedia("(hover: none) and (pointer: coarse)").matches;
+
+const heroVisual = $(".hero-visual");
+const heroPanel = $(".link-panel");
+const aurora = $(".aurora");
+
+if (!reduceMotion && !isTouch) {
+  // Mouse tilt on hero visual
+  if (heroPanel) {
+    heroPanel.addEventListener("mousemove", (event) => {
+      const rect = heroPanel.getBoundingClientRect();
+      const x = (event.clientX - rect.left) / rect.width - 0.5;
+      const y = (event.clientY - rect.top) / rect.height - 0.5;
+      heroPanel.style.transform = `perspective(900px) rotateY(${x * 12}deg) rotateX(${-y * 10}deg) translateZ(8px)`;
+    });
+    heroPanel.addEventListener("mouseleave", () => {
+      heroPanel.style.transform = "";
+    });
+  }
+
+  // Scroll-driven parallax for aurora + hero visual
+  let ticking = false;
+  const onParallax = () => {
+    const y = window.scrollY;
+    if (aurora) {
+      aurora.style.transform = `translate3d(0, ${y * 0.12}px, 0)`;
+    }
+    if (heroPanel) {
+      const rect = heroPanel.getBoundingClientRect();
+      const inView = rect.top < window.innerHeight && rect.bottom > 0;
+      if (inView) {
+        heroPanel.style.setProperty("--parallax", `${(rect.top - window.innerHeight / 2) * -0.05}px`);
+      }
+    }
+    ticking = false;
+  };
+  window.addEventListener(
+    "scroll",
+    () => {
+      if (!ticking) {
+        requestAnimationFrame(onParallax);
+        ticking = true;
+      }
+    },
+    { passive: true }
+  );
+  onParallax();
+}
+
 /* ---------- footer year ---------- */
 try {
   $("#year").textContent = new Intl.DateTimeFormat("fa-IR-u-ca-persian", { year: "numeric" })
@@ -48,13 +113,21 @@ try {
 }
 
 /* ---------- live bot link ---------- */
-(async () => {
+let siteConfigApplied = false;
+let liveConfigInFlight = false;
+async function refreshLiveConfig() {
+  if (document.hidden) return;
+  if (liveConfigInFlight) return;
+  liveConfigInFlight = true;
   const status = $("#botStatus");
   try {
-    const response = await fetch("/api/public/config", { headers: { accept: "application/json" } });
+    const response = await fetch(`/api/public/config?_=${Date.now()}`, { headers: { accept: "application/json" }, cache: "no-store" });
     if (!response.ok) throw new Error("unavailable");
     const config = await response.json();
-    applySiteConfig(config.site);
+    if (!siteConfigApplied) {
+      applySiteConfig(config.site);
+      siteConfigApplied = true;
+    }
     const username = String(config.botUsername || "").replace(/^@/, "").trim();
     const ready = Boolean(config.tokenConfigured);
     const setLive = (key, state, text) => {
@@ -108,26 +181,467 @@ try {
       if (dot) dot.dataset.state = "unknown";
       if (value) value.textContent = "نامشخص";
     });
+  } finally {
+    liveConfigInFlight = false;
   }
-})();
+}
+refreshLiveConfig();
+// The strip only reports whether the bot is wired up; a page that polls it every
+// second multiplied one visitor into 60 requests a minute. Fifteen seconds is
+// still "live" to a reader and cuts that load by an order of magnitude.
+setInterval(() => {
+  if (document.hidden) return;
+  refreshLiveConfig();
+}, 15000);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) refreshLiveConfig();
+});
 
-/* ---------- scroll reveal ---------- */
-const revealTargets = $$(
-  ".section-head, .reason, .feature-card, .timeline li, .panel-lock, .step, .checklist, .cta, .faq-item, .login-copy, .login-box"
-);
-revealTargets.forEach((element) => element.classList.add("reveal"));
+/* ---------- capability catalog ---------- */
+const CAP_ICONS = {
+  chat: '<path d="M4 5h16v11H9l-5 4V5Z"/><path d="M8 9h8M8 12h5"/>',
+  bolt: '<path d="m13 2-9 12h6l-1 8 9-12h-6l1-8Z"/>',
+  clock: '<circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/>',
+  chart: '<path d="M4 19V9M10 19V5M16 19v-7M22 19H2"/>',
+  shield: '<path d="M12 3 5 6v6c0 4.2 2.8 7 7 9 4.2-2 7-4.8 7-9V6l-7-3Z"/><path d="m9 12 2 2 4-4"/>',
+  users: '<circle cx="9" cy="8" r="3.5"/><path d="M3 20a6 6 0 0 1 12 0M17 4.5a3.5 3.5 0 0 1 0 7M21 20a6 6 0 0 0-3-5.2"/>',
+  wallet: '<rect x="3" y="6" width="18" height="13" rx="3"/><path d="M3 10h18M16 14.5h2"/>',
+  send: '<path d="m21 3-7 18-3-7-7-3 17-8Z"/><path d="m11 14 4-4"/>',
+};
+
+const CAP_GROUPS = [
+  ["all", "همه"],
+  ["reply", "پاسخ‌دهی"],
+  ["automation", "خودکارسازی"],
+  ["inbox", "گفتگوها"],
+  ["analytics", "تحلیل و گزارش"],
+  ["security", "امنیت"],
+  ["billing", "فروش و مشتری"],
+  ["selfbot", "سلف‌بات"],
+];
+
+const CAPABILITIES = [
+  {
+    cat: "reply",
+    icon: "chat",
+    title: "پاسخ با هویت خودت",
+    desc: "پاسخ‌ها از طریق Telegram Business و با همان حساب و پروفایل شما می‌روند؛ مخاطب ربات جدا نمی‌بیند.",
+  },
+  {
+    cat: "reply",
+    icon: "chat",
+    title: "قاعدهٔ کلیدواژه با اولویت",
+    desc: "برای هر سوال پرتکرار یک قاعده با کلیدواژه‌ها و اولویت بنویس؛ اولین تطبیق پاسخ را می‌فرستد.",
+  },
+  {
+    cat: "reply",
+    icon: "chat",
+    title: "تطبیق Regex و پنجرهٔ زمانی",
+    desc: "قاعده می‌تواند Regex باشد و فقط در یک بازهٔ ساعتی اجرا شود؛ تطبیق مستقیم یا بخشی از کلمه.",
+  },
+  {
+    cat: "reply",
+    icon: "clock",
+    title: "ساعات کاری هفتگی",
+    desc: "برای هر روز هفته ساعت شروع و پایان تعیین کنید؛ داخل ساعت پاسخ تأیید، بیرون از آن پاسخ محترمانه.",
+  },
+  {
+    cat: "reply",
+    icon: "clock",
+    title: "حالت سکوت",
+    desc: "یک سکوت یک‌ساعته تا ۲۴ ساعته بگذارید؛ در این مدت پاسخ خودکار خاموش می‌شود و پیام‌ها ثبت می‌مانند.",
+  },
+  {
+    cat: "reply",
+    icon: "clock",
+    title: "تأیید دریافت بدون تکرار",
+    desc: "پیام تأیید حداکثر یک‌بار در ۱۲ ساعت برای هر مخاطب می‌رود؛ خروج از ساعت هم حداکثر در ۶ ساعت یک‌بار.",
+  },
+  {
+    cat: "reply",
+    icon: "send",
+    title: "پاسخ دستی از پنل",
+    desc: "هر گفتگو را باز کنید و مستقیم جواب بدهید؛ متن ارسالی همان لحظه با هویت شما می‌رود.",
+  },
+  {
+    cat: "reply",
+    icon: "chat",
+    title: "قالب‌های پاسخ آماده",
+    desc: "متن‌های تکراری را یک‌بار به عنوان قالب ذخیره کنید و با یک کلیک در پاسخ دستی بگذارید.",
+  },
+  {
+    cat: "reply",
+    icon: "shield",
+    title: "بدون حلقه و بدون پاسخ بدون مجوز",
+    desc: "به پیام خود صاحب حساب پاسخ خودکار نمی‌شود؛ اگر اتصال Business مجوز can_reply نداشته باشد پیام فقط ثبت می‌شود.",
+  },
+  {
+    cat: "reply",
+    icon: "bolt",
+    title: "دستورهای تلگرام",
+    desc: "/stats، /on، /off، /away، /back و /id از داخل ربات؛ دستورها فقط در چت خصوصی با ربات اجرا می‌شوند.",
+  },
+  {
+    cat: "automation",
+    icon: "send",
+    title: "ارسال گروهی زمان‌بندی‌شده",
+    desc: "پیام گروهی را برای یک زمان مشخص در صف بگذارید؛ ارسال با همان محدودیت‌های موجود انجام می‌شود.",
+  },
+  {
+    cat: "automation",
+    icon: "clock",
+    title: "پیگیری خودکار",
+    desc: "گفتگوهای بی‌پاسخ را با فاصلهٔ ساعتی تعیین‌شده و متن دلخواه خودتان پیگیری می‌کند.",
+  },
+  {
+    cat: "automation",
+    icon: "users",
+    title: "پاک‌سازی چت‌های غیرفعال",
+    desc: "گروه‌هایی که مدتی فعالیت نداشته‌اند را در حالت پیش‌نمایش ببینید یا خودکار خارج شوید.",
+  },
+  {
+    cat: "automation",
+    icon: "chat",
+    title: "پیام خوش‌آمد گروه",
+    desc: "برای هر چت گروهی یک متن خوش‌آمد اختصاصی بگذارید؛ فقط یک‌بار در ورود اجرا می‌شود.",
+  },
+  {
+    cat: "automation",
+    icon: "clock",
+    title: "زمان‌بندی ارسال سلف‌بات",
+    desc: "برای یک گفتگو تاریخ و ساعت انتخاب کنید؛ کار در صف می‌نشیند و فقط در موعدش تحویل موتور می‌شود.",
+  },
+  {
+    cat: "automation",
+    icon: "bolt",
+    title: "قواعد مستقل هر ربات",
+    desc: "هر رباتی که اضافه می‌کنید قواعد، تنظیمات و وبه‌وک خودش را دارد و قواعد ربات دیگر را نمی‌خواند.",
+  },
+  {
+    cat: "automation",
+    icon: "shield",
+    title: "مسدودسازی مخاطب",
+    desc: "هر مخاطب را مسدود کنید؛ از همان لحظه هیچ پاسخ خودکاری برایش ارسال نمی‌شود.",
+  },
+  {
+    cat: "inbox",
+    icon: "chat",
+    title: "صندوق گفتگوها",
+    desc: "همهٔ گفتگوها با نام، آخرین پیام و تعداد خوانده‌نشده در یک لیست مرتب؛ هر کدام را باز کنید.",
+  },
+  {
+    cat: "inbox",
+    icon: "chat",
+    title: "جستجوی گفتگوها و مخاطبین",
+    desc: "با نام یا یوزرنیم جستجو کنید؛ لیست مخاطبین بر اساس آخرین ارتباط مرتب می‌شود.",
+  },
+  {
+    cat: "inbox",
+    icon: "chart",
+    title: "تاریخچهٔ کامل پیام‌ها",
+    desc: "هر پیام با جهت (دریافتی، خودکار، ارسالی)، وضعیت ارسال و زمان در همان گفتگو می‌ماند.",
+  },
+  {
+    cat: "inbox",
+    icon: "users",
+    title: "برچسب و یادداشت مخاطب",
+    desc: "برای هر مخاطب برچسب و یادداشت خصوصی بگذارید؛ فقط در پنل خودتان دیده می‌شود.",
+  },
+  {
+    cat: "inbox",
+    icon: "clock",
+    title: "وضعیت بی‌پاسخ",
+    desc: "تحلیل به شما می‌گوید چند گفتگو آخرین پیامش از مخاطب است و هنوز جواب نگرفته.",
+  },
+  {
+    cat: "analytics",
+    icon: "chart",
+    title: "تحلیل بازه‌ای کامل",
+    desc: "مخاطبین، گفتگوهای فعال، دریافتی، ارسالی، خودکار، بی‌پاسخ و اجرای قواعد در هر بازهٔ زمانی.",
+  },
+  {
+    cat: "analytics",
+    icon: "chart",
+    title: "نمودار روزانه، هفتگی و ماهانه",
+    desc: "سه نمودار جدا روی همان داده‌های D1؛ روزها حتی اگر صفر پیام داشته باشند کامل نشان داده می‌شوند.",
+  },
+  {
+    cat: "analytics",
+    icon: "send",
+    title: "خروجی CSV و JSON",
+    desc: "گفتگوها، تحلیل و سرنخ‌ها را با BOM و UTF-8 بگیرید؛ تاریخچه پس از عوض‌کردن استقرار هم می‌ماند.",
+  },
+  {
+    cat: "analytics",
+    icon: "shield",
+    title: "رویدادها و گزارش خطا",
+    desc: "ورودها، تغییر تنظیمات، عملیات مدیریتی و خطاهای وبه‌وک با IP و زمان در تاریخچهٔ امنیتی ثبت می‌شوند.",
+  },
+  {
+    cat: "analytics",
+    icon: "chart",
+    title: "آمار بازدید سایت و سرنخ‌ها",
+    desc: "بازدید روزانه، مسیر پرطرفدار و منبع ورودی سایت + فرم تماس که مستقیم در پنل سرنخ می‌سازد.",
+  },
+  {
+    cat: "analytics",
+    icon: "bolt",
+    title: "وضعیت زندهٔ سرویس",
+    desc: "وضعیت توکن، وبه‌وک، اتصال Business، اجازهٔ پاسخ و آخرین بررسی خودکار در یک نگاه.",
+  },
+  {
+    cat: "security",
+    icon: "shield",
+    title: "مسیر مخفی پنل",
+    desc: "پنل روی /p/<PANEL_SECRET> است؛ /admin.html، /admin و /panel با ۴۰۴ بسته‌اند.",
+  },
+  {
+    cat: "security",
+    icon: "shield",
+    title: "نشست امن ۱۲ ساعته",
+    desc: "کوکی HttpOnly، SameSite=Strict و امضای HMAC؛ خروج از پنل همهٔ نشست‌های قبلی را باطل می‌کند.",
+  },
+  {
+    cat: "security",
+    icon: "shield",
+    title: "محدودیت ورود و CSRF",
+    desc: "حداکثر ۸ تلاش ورود در ۱۵ دقیقه برای هر IP و بررسی Origin روی همهٔ درخواست‌های تغییردهنده.",
+  },
+  {
+    cat: "security",
+    icon: "shield",
+    title: "وبه‌وک با کلید امن",
+    desc: "هر آپدیت تلگرام فقط با هدر X-Telegram-Bot-Api-Secret-Token همان ربات پذیرفته می‌شود.",
+  },
+  {
+    cat: "security",
+    icon: "shield",
+    title: "رمزنگاری توکن در D1",
+    desc: "توکن ربات‌های اضافه با AES-GCM ذخیره می‌شود و کلید آن از رمز پنل جداست؛ هیچ رمزی به مرورگر نمی‌رود.",
+  },
+  {
+    cat: "billing",
+    icon: "users",
+    title: "پنل مشتری جدا",
+    desc: "هر مشتری با رمز خودش فقط ربات‌ها و گفتگوهای خودش را می‌بیند؛ غیرفعال‌کردن فوری نشستش را باطل می‌کند.",
+  },
+  {
+    cat: "billing",
+    icon: "wallet",
+    title: "پلن و تمدید اشتراک",
+    desc: "پلن‌ها، سقف پیام، تاریخ انقضا و تمدید از پنل مادر؛ هشدار نزدیک‌شدن به پایان اشتراک.",
+  },
+  {
+    cat: "billing",
+    icon: "wallet",
+    title: "فاکتور، تأیید و رد رسید",
+    desc: "رسید خریدار همراه مشخصاتش به گفتگوی مدیر می‌رود و با دو دکمه تأیید یا رد می‌شود؛ هر دو روند در پنل هم هست.",
+  },
+  {
+    cat: "billing",
+    icon: "wallet",
+    title: "کد هدیه، کوین و تخفیف",
+    desc: "کد هدیه، موجودی کوین و کد تخفیف با سقف استفاده؛ همه از همان پنل مدیریت می‌شوند.",
+  },
+  {
+    cat: "billing",
+    icon: "users",
+    title: "معرفی دوستان",
+    desc: "کد معرف هر مشتری و پاداش ثبت‌شده؛ ثبت‌نام از سایت با همان معرف وصل می‌شود.",
+  },
+  {
+    cat: "selfbot",
+    icon: "bolt",
+    title: "موتور Telethon روی کامپیوتر خودت",
+    desc: "نشست MTProto روی دستگاه خودتان اجرا می‌شود؛ Worker پایدار برایش نیست و این محدودیت عمدی است.",
+  },
+  {
+    cat: "selfbot",
+    icon: "clock",
+    title: "صف کار و ضربان موتور",
+    desc: "پنل کار را در صف می‌گذارد و موتور با ENGINE_TOKEN از همان صف برمی‌دارد؛ گزارش نتیجه برمی‌گردد.",
+  },
+  {
+    cat: "selfbot",
+    icon: "clock",
+    title: "ارسال زمان‌بندی‌شده",
+    desc: "تاریخ و ساعت برای هر کار؛ حداقل یک دقیقه بعد و حداکثر یک سال؛ کار نرسیده تحویل داده نمی‌شود.",
+  },
+  {
+    cat: "selfbot",
+    icon: "shield",
+    title: "نشست رمزنگاری‌شده بیرون از مخزن",
+    desc: "نشست تلگرام رمزنگاری‌شده در پوشهٔ دادهٔ خودتان ذخیره می‌شود؛ هیچ‌وقت در git نیست و FloodWait فقط صبر می‌شود.",
+  },
+];
+
+const capState = { group: "all", query: "" };
+const capIcon = (name) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${CAP_ICONS[name] || CAP_ICONS.chat}</svg>`;
+const capGroupLabel = (id) => (CAP_GROUPS.find(([key]) => key === id) || ["", id])[1];
+
+function renderCapabilities() {
+  const grid = $("#featureGrid");
+  if (!grid) return;
+  const query = capState.query.trim().toLowerCase();
+  const items = CAPABILITIES.filter((item) => {
+    if (capState.group !== "all" && item.cat !== capState.group) return false;
+    if (!query) return true;
+    return `${item.title} ${item.desc} ${capGroupLabel(item.cat)}`.toLowerCase().includes(query);
+  });
+
+  grid.innerHTML = items.length
+    ? items
+        .map(
+          (item) => `<article class="feature-card glass-card" data-cat="${item.cat}">
+            <span class="feature-cat">${capGroupLabel(item.cat)}</span>
+            <span class="feature-icon" aria-hidden="true">${capIcon(item.icon)}</span>
+            <h3>${item.title}</h3>
+            <p>${item.desc}</p>
+          </article>`
+        )
+        .join("")
+    : `<div class="cap-empty">
+        <strong>قابلیتی با این جستجو پیدا نشد</strong>
+        <span>جستجو را کوتاه‌تر کنید یا دستهٔ «همه» را انتخاب کنید.</span>
+        <button class="btn btn-soft btn-sm" type="button" data-cap-reset>نمایش همهٔ قابلیت‌ها</button>
+      </div>`;
+
+  const meta = $("#capMeta");
+  if (meta) {
+    meta.textContent = `${items.length.toLocaleString("fa-IR")} از ${CAPABILITIES.length.toLocaleString("fa-IR")} قابلیت · دستهٔ ${capGroupLabel(capState.group)}`;
+  }
+  grid.querySelectorAll(".feature-card").forEach((card, index) => {
+    card.classList.add("reveal", "is-visible");
+    card.style.animationDelay = `${Math.min(index * 30, 300)}ms`;
+  });
+  grid.querySelector("[data-cap-reset]")?.addEventListener("click", () => {
+    capState.group = "all";
+    capState.query = "";
+    const search = $("#capSearch");
+    if (search) search.value = "";
+    renderCapTabs();
+    renderCapabilities();
+  });
+}
+
+function renderCapTabs() {
+  const tabs = $("#capTabs");
+  if (!tabs) return;
+  tabs.innerHTML = CAP_GROUPS.map(([id, label]) => {
+    const count = id === "all" ? CAPABILITIES.length : CAPABILITIES.filter((item) => item.cat === id).length;
+    return `<button class="cap-tab ${capState.group === id ? "is-active" : ""}" type="button" role="tab" aria-selected="${capState.group === id}" data-cap="${id}">${label}<span>${count.toLocaleString("fa-IR")}</span></button>`;
+  }).join("");
+  tabs.querySelectorAll("[data-cap]").forEach((button) =>
+    button.addEventListener("click", () => {
+      capState.group = button.dataset.cap;
+      renderCapTabs();
+      renderCapabilities();
+    })
+  );
+}
+
+function renderCapSummary() {
+  const summary = $("#capSummary");
+  if (!summary) return;
+  summary.innerHTML = CAP_GROUPS.filter(([id]) => id !== "all")
+    .map(([id, label]) => {
+      const count = CAPABILITIES.filter((item) => item.cat === id).length;
+      return `<button class="cap-chip" type="button" data-cap="${id}"><strong>${count.toLocaleString("fa-IR")}</strong>${label}</button>`;
+    })
+    .join("");
+  summary.querySelectorAll("[data-cap]").forEach((button) =>
+    button.addEventListener("click", () => {
+      capState.group = button.dataset.cap;
+      renderCapTabs();
+      renderCapabilities();
+      $("#features")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    })
+  );
+}
+
+function renderCapStrip() {
+  const track = $("#capTrack");
+  if (!track) return;
+  const words = [
+    "پاسخ با هویت خودت",
+    "قواعد کلیدواژه",
+    "Regex",
+    "ساعات کاری",
+    "حالت سکوت",
+    "تأیید دریافت",
+    "پاسخ دستی",
+    "قالب پاسخ",
+    "ارسال زمان‌بندی‌شده",
+    "پیگیری خودکار",
+    "پاک‌سازی چت",
+    "صندوق گفتگو",
+    "برچسب مخاطب",
+    "تحلیل بازه‌ای",
+    "CSV و JSON",
+    "رویدادهای امنیتی",
+    "سرنخ سایت",
+    "پنل مشتری",
+    "فاکتور و تمدید",
+    "معرفی دوستان",
+    "سلف‌بات Telethon",
+    "وضعیت زندهٔ سرویس",
+  ];
+  const row = words.map((word) => `<span>${word}</span><i aria-hidden="true">◆</i>`).join("");
+  track.innerHTML = row + row;
+}
+
+renderCapSummary();
+renderCapTabs();
+renderCapabilities();
+renderCapStrip();
+
+$("#capSearch")?.addEventListener("input", (event) => {
+  capState.query = event.target.value;
+  renderCapabilities();
+});
+
+/* ---------- scroll reveal (3D) ---------- */
+const revealSelector =
+  ".section-head, .reason, .feature-card, .timeline li, .panel-lock, .step, .checklist, .cta, .faq-item, .login-copy, .login-box, .hero-copy, .hero-visual, .panel-copy, .day-copy, .contact-copy, .faq-intro, .footer-brand, .footer-col, .cap-summary, .cap-toolbar, .reasons, .steps";
+const revealTargets = $$(revealSelector);
+const revealSet = new Set(revealTargets);
+
+// Assign varied 3D entrance variants + per-group stagger.
+const variantPool = ["", "reveal-left", "reveal-right", "reveal-scale", "reveal-rotate"];
+revealTargets.forEach((element, index) => {
+  element.classList.add("reveal");
+  const variant = variantPool[index % variantPool.length];
+  if (variant) element.classList.add(variant);
+  const siblings = element.parentElement
+    ? [...element.parentElement.children].filter((c) => revealSet.has(c))
+    : [];
+  element.style.setProperty("--reveal-delay", `${siblings.indexOf(element) * 90}ms`);
+});
+
 if ("IntersectionObserver" in window && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
   const observer = new IntersectionObserver(
     (entries) => {
       entries.forEach((entry) => {
-        if (!entry.isIntersecting) return;
-        entry.target.classList.add("is-visible");
-        observer.unobserve(entry.target);
+        if (entry.isIntersecting) {
+          entry.target.classList.add("is-visible");
+          // Animate in once, then stay visible.
+          observer.unobserve(entry.target);
+        }
       });
     },
-    { threshold: 0.12, rootMargin: "0px 0px -40px" }
+    { threshold: 0.14, rootMargin: "0px 0px -60px 0px" }
   );
   revealTargets.forEach((element) => observer.observe(element));
+  // Ensure above-the-fold content is visible immediately (IO callback is async).
+  requestAnimationFrame(() => {
+    revealTargets.forEach((element) => {
+      const rect = element.getBoundingClientRect();
+      if (rect.top < window.innerHeight * 0.9 && rect.bottom > 0) {
+        element.classList.add("is-visible");
+        observer.unobserve(element);
+      }
+    });
+  });
 } else {
   revealTargets.forEach((element) => element.classList.add("is-visible"));
 }
@@ -240,6 +754,14 @@ function applySiteConfig(site) {
     const node = $(selector);
     if (!node || !value) return;
     if (normalizeText(node.dataset.siteDefault) === normalizeText(value)) return;
+    // Preserve hero title formatting (highlight span) when a custom title is set
+    if (selector === "#siteHeroTitle") {
+      const escaped = value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      // Wrap the word "منشی" in a highlight span if present
+      const highlighted = escaped.replace(/(منشی)/, '<span class="hl">$1</span>');
+      node.innerHTML = highlighted.replace(/\n/g, "<br />");
+      return;
+    }
     node.textContent = value;
   };
   setCustom("#siteEyebrow", site.heroEyebrow);
@@ -396,4 +918,54 @@ function trackVisit() {
   }
 }
 
+function bindGiftForm() {
+  const form = $("#giftForm");
+  if (!form) return;
+  const field = $("#giftCodeField");
+  const message = $("#giftFormMsg");
+  const button = $("#giftSubmitBtn");
+  const link = $("#giftRedeemLink");
+  const say = (state, text) => {
+    if (!message) return;
+    message.dataset.state = state;
+    message.textContent = text;
+  };
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const code = field.value.trim().toUpperCase();
+    if (code.length < 3) return say("error", "کد هدیه را کامل وارد کنید.");
+    button.disabled = true;
+    if (link) link.classList.add("hidden");
+    say("", "در حال بررسی کد…");
+    try {
+      const response = await fetch("/api/public/gift", {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify({ code }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        say("error", data.message || "این کد قابل استفاده نیست.");
+        return;
+      }
+      const gift = [
+        data.days ? `${data.days} روز اشتراک ${data.planTitle || ""}`.trim() : "",
+        data.amount ? `${data.amount} F-coin` : "",
+      ]
+        .filter(Boolean)
+        .join(" + ");
+      say("ok", `کد معتبر است: ${gift}. برای فعال‌سازی، ربات را باز کن.`);
+      if (link && data.botUrl) {
+        link.href = data.botUrl;
+        link.classList.remove("hidden");
+      }
+    } catch {
+      say("error", "ارتباط با سرور برقرار نشد.");
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+
 bindLeadForm();
+bindGiftForm();

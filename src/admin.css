@@ -386,8 +386,19 @@ code {
   display: grid;
   place-items: center;
   padding: 24px;
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
   background: var(--bg);
+}
+
+/* Short phones: keep the form reachable instead of clipping it under the
+   new login image. Centering a taller-than-viewport card would hide its top. */
+@media (max-height: 720px) {
+  .login {
+    align-items: start;
+    padding-top: 16px;
+    padding-bottom: 16px;
+  }
 }
 
 .login-glow {
@@ -407,6 +418,27 @@ code {
   background: var(--panel);
   border-color: var(--line);
   box-shadow: var(--shadow);
+}
+
+.login-hero {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 170px;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  margin: 0 0 16px;
+  box-shadow: 0 10px 24px rgba(45, 71, 53, 0.12);
+}
+
+@media (max-width: 480px) {
+  .login-hero {
+    max-height: 130px;
+    border-radius: 10px;
+    margin-bottom: 14px;
+  }
 }
 
 .brand-lg {
@@ -822,22 +854,10 @@ code {
 
 .page {
   display: none;
-  animation: pageIn 0.28s ease both;
 }
 
 .page.is-active {
   display: block;
-}
-
-@keyframes pageIn {
-  from {
-    opacity: 0;
-    transform: translateY(8px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
 }
 
 .stack {
@@ -1676,6 +1696,14 @@ code {
 
 .thread-meta {
   min-width: 0;
+  flex: 1;
+}
+
+.thread-meta span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .thread-meta .chip {
@@ -1717,9 +1745,15 @@ code {
   border-radius: 14px;
   font-size: 0.82rem;
   line-height: 1.85;
-  white-space: pre-wrap;
   word-break: break-word;
   position: relative;
+}
+
+/* Preserve line breaks only in the message text, so the template's
+   indentation/newlines around the bubble children do not become blank lines. */
+.bubble-text,
+.bubble > span[dir] {
+  white-space: pre-wrap;
 }
 
 .bubble.in {
@@ -1810,6 +1844,30 @@ code {
   font-size: 0.66rem;
   border-color: var(--line);
   color: var(--muted);
+}
+
+.contact-pill.pending {
+  border-style: dashed;
+  color: var(--mint);
+}
+
+.contact-pill.pending::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: contact-pill-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes contact-pill-pulse {
+  0%,
+  100% {
+    opacity: 0.25;
+  }
+  50% {
+    opacity: 1;
+  }
 }
 
 .contact-pill.danger {
@@ -2338,6 +2396,55 @@ code {
   .bot-actions {
     justify-content: flex-end;
   }
+}
+
+/* profiles (multi-connection) */
+.profile-list {
+  display: grid;
+  gap: 8px;
+}
+
+.profile-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: rgba(253, 254, 252, 0.62);
+}
+
+.profile-row .avatar {
+  width: 34px;
+  height: 34px;
+}
+
+.profile-body {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.profile-body strong {
+  font-size: 0.88rem;
+  font-weight: 500;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.profile-body span {
+  font-size: 0.71rem;
+  color: var(--muted-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.profile-row > .switch {
+  flex: 0 0 auto;
 }
 
 /* tags, templates, scheduling, roles */
@@ -3163,3 +3270,44 @@ code {
     animation: none;
   }
 }
+
+/* ================= 3D & animation enhancement (panel, trimmed) ================= */
+.sidebar .nav a, .sidebar .nav button {
+  transition: background 0.18s ease, box-shadow 0.18s ease;
+}
+.sidebar .nav a:hover, .sidebar .nav button:hover {
+  box-shadow: 0 6px 14px rgba(45,71,53,0.10);
+}
+
+.glass-card, .stat-card, .kpi {
+  transition: transform 0.18s ease, box-shadow 0.18s ease;
+}
+.glass-card:hover, .stat-card:hover, .kpi:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 12px 30px rgba(45,71,53,0.10);
+}
+
+.modal, .drawer { animation: panelFade 0.2s ease-out; }
+@keyframes panelFade { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+
+@media (hover: none) and (pointer: coarse) {
+  .glass-card:hover, .stat-card:hover, .kpi:hover { transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  * { animation: none !important; transition: none !important; }
+}
+
+/* media in chat bubbles */
+.bubble-media { max-width: 100%; max-height: 260px; border-radius: 12px; display: block; margin-bottom: 6px; }
+.bubble-media-audio { width: 100%; max-width: 260px; }
+.bubble-media-link { display: inline-block; margin-bottom: 6px; color: var(--accent); }
+.bubble-text { white-space: pre-wrap; }
+.composer-row { display: flex; gap: 8px; align-items: flex-end; }
+.composer-row textarea { flex: 1; }
+.reply-file-preview { font-size: 12px; margin-top: 6px; display: flex; gap: 8px; align-items: center; }
+
+/* main bot users */
+.main-user { border: 1px solid rgba(45,71,53,0.10); border-radius: 14px; overflow: hidden; }
+.main-user + .main-user { margin-top: 10px; }
+.main-user-settings { display: grid; gap: 10px; padding: 14px; background: rgba(45,71,53,0.03); border-top: 1px dashed rgba(45,71,53,0.14); }
+.main-user-settings.hidden { display: none !important; }

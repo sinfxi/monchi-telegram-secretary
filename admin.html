@@ -25,6 +25,14 @@
     <div class="login hidden" id="loginView">
       <div class="login-glow" aria-hidden="true"></div>
       <form class="login-card" id="loginForm" autocomplete="off">
+        <img
+          class="login-hero"
+          src="/images/secretary-hero.jpg"
+          alt="منشی — ربات تلگرام و پنل مدیریت"
+          width="400"
+          height="225"
+          decoding="async"
+        />
         <div class="brand brand-lg">
           <span class="brand-mark brand-word" dir="ltr">fxi</span>
           <span><strong>منشی</strong><small>پنل مدیریت</small></span>
@@ -65,6 +73,10 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="2" /><rect x="14" y="3" width="7" height="7" rx="2" /><rect x="3" y="14" width="7" height="7" rx="2" /><rect x="14" y="14" width="7" height="7" rx="2" /></svg>
             <span>داشبورد</span>
           </button>
+          <button class="nav-item" data-view="analytics" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2" /></svg>
+            <span>تحلیل</span>
+          </button>
           <button class="nav-item" data-view="site" type="button" id="navSite">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18" /></svg>
             <span>مدیریت سایت</span>
@@ -97,6 +109,16 @@
           <button class="nav-item" data-view="customers" type="button" id="navCustomers">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V9l8-5 8 5v11" /><path d="M9 20v-6h6v6M7 10h.01M17 10h.01" /></svg>
             <span>مشتریان</span>
+          </button>
+          <button class="nav-item" data-view="receipts" type="button" id="navReceipts">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2h12a2 2 0 0 1 2 2v18l-4-2-4 2-4-2-4 2V4a2 2 0 0 1 2-2Z" /><path d="M9 8h6M9 12h6M9 16h4" /></svg>
+            <span>رسیدها</span>
+            <span class="nav-badge hidden" id="navReceiptCount">۰</span>
+          </button>
+          <button class="nav-item" data-view="bot" type="button">
+          <button class="nav-item" data-view="profiles" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.2" /><circle cx="17.5" cy="9.5" r="2.2" /><path d="M2.5 20a6.5 6.5 0 0 1 13 0M15 20a5 5 0 0 1 6.5-4.3" /></svg>
+            <span>پروفایل‌ها</span>
           </button>
           <button class="nav-item" data-view="bot" type="button">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="7" width="18" height="13" rx="4" /><path d="M12 7V3.5M8.5 12.5h.01M15.5 12.5h.01M9 16.5h6" /></svg>
@@ -213,6 +235,67 @@
             </article>
           </section>
 
+          <!-- analytics -->
+          <section class="page" data-page="analytics">
+            <article class="card">
+              <div class="card-head">
+                <div><h2>آمار و تحلیل</h2><p>بازهٔ زمانی را انتخاب کنید؛ همهٔ اعداد از داده‌های ثبت‌شده خوانده می‌شود.</p></div>
+                <div class="head-tools">
+                  <input class="search-input" id="analyticsFrom" type="date" aria-label="از تاریخ" />
+                  <input class="search-input" id="analyticsTo" type="date" aria-label="تا تاریخ" />
+                  <button class="btn btn-soft" id="analyticsApply" type="button">اعمال بازه</button>
+                </div>
+              </div>
+              <div class="seg-actions">
+                <button class="btn btn-ghost btn-sm" type="button" data-analytics-range="7">۷ روز</button>
+                <button class="btn btn-ghost btn-sm" type="button" data-analytics-range="30">۳۰ روز</button>
+                <button class="btn btn-ghost btn-sm" type="button" data-analytics-range="90">۹۰ روز</button>
+                <span class="badge" id="analyticsRangeBadge">—</span>
+                <a class="btn btn-ghost btn-sm" id="analyticsCsv" href="/api/admin/analytics/export?format=csv" download>خروجی CSV</a>
+                <a class="btn btn-ghost btn-sm" id="analyticsJson" href="/api/admin/analytics/export?format=json" download>خروجی JSON</a>
+              </div>
+              <div class="stat-grid" id="analyticsStats"></div>
+            </article>
+
+            <div class="grid-2">
+              <article class="card">
+                <div class="card-head"><div><h2>فعالیت روزانه</h2><p>پیام دریافتی در روزهای بازه</p></div></div>
+                <div class="chart" id="analyticsDaily"></div>
+              </article>
+              <article class="card">
+                <div class="card-head"><div><h2>وضعیت سرویس</h2><p>اتصال تلگرام، Business و منشی</p></div></div>
+                <div class="status-list" id="analyticsStatus"></div>
+              </article>
+            </div>
+
+            <div class="grid-2">
+              <article class="card">
+                <div class="card-head"><div><h2>هفتگی</h2><p>پیام دریافتی در هفته‌های بازه</p></div></div>
+                <div class="chart" id="analyticsWeekly"></div>
+              </article>
+              <article class="card">
+                <div class="card-head"><div><h2>ماهانه</h2><p>پیام دریافتی در ماه‌های بازه</p></div></div>
+                <div class="chart" id="analyticsMonthly"></div>
+              </article>
+            </div>
+
+            <div class="grid-2">
+              <article class="card">
+                <div class="card-head"><div><h2>اجرای قواعد</h2><p>پاسخ‌های خودکار به تفکیک قاعده در بازه</p></div></div>
+                <div class="table-wrap"><table class="table"><thead><tr><th>قاعده</th><th>اجرا</th></tr></thead><tbody id="analyticsRules"></tbody></table></div>
+              </article>
+              <article class="card">
+                <div class="card-head"><div><h2>خطاها</h2><p>خطاهای ثبت‌شده در رویدادهای همین بازه</p></div></div>
+                <div class="audit-list" id="analyticsErrors"></div>
+              </article>
+            </div>
+
+            <article class="card">
+              <div class="card-head"><div><h2>آخرین فعالیت‌های سیستم</h2><p>رویدادهای همین بازه، بدون فیلتر</p></div></div>
+              <div class="audit-list" id="analyticsRecent"></div>
+            </article>
+          </section>
+
           <!-- secretary -->
           <section class="page" data-page="secretary">
             <form id="settingsForm" class="stack">
@@ -291,21 +374,67 @@
                   <div><strong>منوی دستورها</strong><span>همگام‌سازی دستورهای منو در تلگرام.</span></div>
                   <button class="switch" id="commandsToggle" type="button" role="switch" aria-pressed="false" aria-label="منوی دستورها"></button>
                 </div>
+                <div class="setting-row">
+                  <div><strong>پیام تبلیغاتی در اولین چت</strong><span>در اولین پیام کاربر، یک پیام تبلیغاتی با لینک پنل رایگان فرستاده می‌شود.</span></div>
+                  <button class="switch" id="firstChatAdToggle" type="button" role="switch" aria-pressed="false" aria-label="پیام تبلیغاتی در اولین چت"></button>
+                </div>
                 <div class="inline-actions" style="margin-top:.75rem">
                   <button class="btn btn-soft btn-sm" id="runBioClockBtn" type="button">به‌روزرسانی بیو اکنون</button>
                 </div>
               </article>
 
+              <article class="card" id="aiCard">
+                <div class="card-head"><div><h2>هوش مصنوعی</h2><p>هر گفتگویی که با قواعد پاسخ داده نشود، با مدل جواب می‌گیرد؛ اگر مدل در دسترس نباشد، پیام‌های معمول منشی فرستاده می‌شود.</p></div></div>
+                <div class="setting-row">
+                  <div><strong>پاسخ با هوش مصنوعی</strong><span>در همهٔ گفتگوها، نه فقط کلیدواژه‌های قواعد.</span></div>
+                  <button class="switch" id="aiToggle" type="button" role="switch" aria-pressed="false" aria-label="پاسخ با هوش مصنوعی"></button>
+                </div>
+                <div class="form-grid">
+                  <label class="field">
+                    <span>مدل</span>
+                    <input id="aiModel" type="text" dir="ltr" placeholder="gpt-4o-mini" />
+                  </label>
+                  <label class="field">
+                    <span>حداکثر طول پاسخ (کاراکتر)</span>
+                    <input id="aiMaxChars" type="number" min="50" max="3800" value="600" />
+                  </label>
+                  <label class="field">
+                    <span>حافظهٔ گفتگو (تعداد پیام)</span>
+                    <input id="aiHistory" type="number" min="0" max="20" value="6" />
+                  </label>
+                </div>
+                <label class="field">
+                  <span>شخصیت و دستور سیستم</span>
+                  <textarea id="aiSystemPrompt" rows="4"></textarea>
+                </label>
+                <div class="setting-row">
+                  <div><strong>وضعیت کلید API</strong><span id="aiStatus">در حال بررسی…</span></div>
+                </div>
+              </article>
+
               <article class="card">
-                <div class="card-head"><div><h2>F-coin و کدهای هدیه</h2><p>کد هدیه بسازید تا کاربران با /redeem دریافت کنند.</p></div></div>
+                <div class="card-head"><div><h2>کد هدیه و F-coin</h2><p>هر کد می‌تواند روز اشتراک یا F-coin بدهد. کاربر آن را در ربات با /redeem یا با لینک هدیهٔ سایت، روی حساب تلگرام خودش فعال می‌کند.</p></div></div>
                 <div class="form-grid">
                   <label class="field">
                     <span>کد هدیه</span>
                     <input id="giftCodeInput" type="text" dir="ltr" placeholder="مثلاً WELCOME10" />
                   </label>
                   <label class="field">
-                    <span>مقدار F-coin</span>
-                    <input id="giftAmountInput" type="number" min="1" value="10" />
+                    <span>روز اشتراک</span>
+                    <input id="giftDaysInput" type="number" min="0" max="730" value="30" />
+                  </label>
+                  <label class="field">
+                    <span>پلن اشتراک</span>
+                    <select id="giftPlanSelect">
+                      <option value="starter">شروع</option>
+                      <option value="pro" selected>حرفه‌ای</option>
+                      <option value="business">کسب‌وکار</option>
+                      <option value="agency">آژانس</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>F-coin (اختیاری)</span>
+                    <input id="giftAmountInput" type="number" min="0" value="0" />
                   </label>
                 </div>
                 <div class="inline-actions" style="margin-top:.75rem">
@@ -313,7 +442,7 @@
                 </div>
                 <div class="table-wrap" style="margin-top:1rem">
                   <table class="table">
-                    <thead><tr><th>کد</th><th>مقدار</th><th>وضعیت</th><th>عملیات</th></tr></thead>
+                    <thead><tr><th>کد</th><th>هدیه</th><th>پلن</th><th>وضعیت</th><th>عملیات</th></tr></thead>
                     <tbody id="giftCodesBody"></tbody>
                   </table>
                 </div>
@@ -370,6 +499,14 @@
                   <button class="switch" id="urgentToggle" type="button" role="switch" aria-pressed="false" aria-label="هشدار فوری"></button>
                 </div>
                 <div class="setting-row">
+                  <div><strong>حذف پیام با کلیدواژه</strong><span>هر پیام گروه/کانال یا Business که کلیدواژه داشته باشد همان لحظه پاک می‌شود، حتی وقتی فرستنده آنلاین است.</span></div>
+                  <button class="switch" id="keywordDeleteToggle" type="button" role="switch" aria-pressed="false" aria-label="حذف پیام با کلیدواژه"></button>
+                </div>
+                <div class="setting-row">
+                  <div><strong>اعلان پیام حذف‌شده</strong><span>وقتی کسی پیام خود را در گفتگوی Business پاک می‌کند، محتوای آن برای مدیر ارسال می‌شود.</span></div>
+                  <button class="switch" id="deletedNotifyToggle" type="button" role="switch" aria-pressed="false" aria-label="اعلان پیام حذف‌شده"></button>
+                </div>
+                <div class="setting-row">
                   <div><strong>پیگیری خودکار</strong><span>به گفتگوهای بی‌پاسخ یک یادآوری فرستاده می‌شود.</span></div>
                   <button class="switch" id="followupToggle" type="button" role="switch" aria-pressed="false" aria-label="پیگیری خودکار"></button>
                 </div>
@@ -388,6 +525,7 @@
                 <div class="form-grid" style="margin-top:.75rem">
                   <label class="field"><span>بازهٔ ضد تکرار (ثانیه)</span><input id="cooldownSec" type="number" min="0" max="3600" value="15" /></label>
                   <label class="field"><span>کلیدواژه‌های فوری (با کاما)</span><input id="urgentKeywords" type="text" placeholder="شکایت, فوری, تخلف" /></label>
+                  <label class="field"><span>کلیدواژه‌های حذف پیام (با کاما)</span><input id="deleteKeywords" type="text" maxlength="1200" placeholder="لینک, تبلیغ, کلمهٔ حساس" /></label>
                   <label class="field"><span>فاصلهٔ پیگیری (ساعت)</span><input id="followupHours" type="number" min="1" max="168" value="24" /></label>
                   <label class="field"><span>ساعت خلاصهٔ روزانه</span><input id="digestHour" type="number" min="0" max="23" value="21" /></label>
                   <label class="field"><span>سکوت از</span><input id="quietFrom" type="time" value="23:00" /></label>
@@ -415,6 +553,10 @@
                   <label class="field">
                     <span>پیام خوش‌آمدگویی (/start)</span>
                     <textarea id="greetingMessage" rows="3" maxlength="1200"></textarea>
+                  </label>
+                  <label class="field">
+                    <span>متن تبلیغاتی اولین چت</span>
+                    <textarea id="firstChatAdText" rows="3" maxlength="1200"></textarea>
                   </label>
                 </div>
               </article>
@@ -488,8 +630,13 @@
                   <div class="thread-messages" id="threadMessages"></div>
                   <form class="composer" id="replyForm">
                     <div class="quick-chips" id="templateChips"></div>
-                    <textarea id="replyInput" rows="1" maxlength="4000" placeholder="پاسخ خود را بنویسید…"></textarea>
-                    <button class="btn btn-primary" type="submit">ارسال</button>
+                    <div class="composer-row">
+                      <input type="file" id="replyFile" accept="image/*,video/*,audio/*,.gif,.webp" hidden />
+                      <button type="button" class="icon-btn" id="attachBtn" title="پیوست تصویر/گیف/استیکر/فایل" aria-label="پیوست">📎</button>
+                      <textarea id="replyInput" rows="1" maxlength="4000" placeholder="پاسخ خود را بنویسید…"></textarea>
+                      <button class="btn btn-primary" type="submit">ارسال</button>
+                    </div>
+                    <div id="replyFilePreview" class="reply-file-preview hidden"></div>
                   </form>
                 </div>
               </div>
@@ -502,12 +649,31 @@
               <div class="card-head">
                 <div><h2>مخاطبین</h2><p>برچسب و یادداشت بگذارید تا ارسال گروهی هدفمند شود.</p></div>
                 <div class="head-tools">
+                  <select id="replyScope" class="search-input" aria-label="پاسخ منشی به چه کسانی">
+                    <option value="all">پاسخ به همه</option>
+                    <option value="approved">فقط تأییدشده‌ها</option>
+                  </select>
                   <select id="contactTagFilter" class="search-input" aria-label="فیلتر برچسب">
                     <option value="">همهٔ برچسب‌ها</option>
                   </select>
                   <input class="search-input" id="contactSearch" type="search" placeholder="جستجو…" aria-label="جستجوی مخاطب" />
                 </div>
               </div>
+              <form id="addContactForm" class="stack-sm" autocomplete="off">
+                <div class="form-grid">
+                  <label class="field"><span>شناسهٔ عددی یا نام کاربری</span><input id="addContactQuery" type="text" dir="ltr" placeholder="123456789 یا @username" required /></label>
+                  <label class="field"><span>نام (اختیاری)</span><input id="addContactName" type="text" maxlength="80" placeholder="نام مخاطب" /></label>
+                </div>
+                <div class="save-bar">
+                  <span>مخاطب به لیست پنل اضافه می‌شود.</span>
+                  <button class="btn btn-primary" type="submit" id="addContactBtn">افزودن مخاطب</button>
+                </div>
+                <div class="hint-box">
+                  <strong>دربارهٔ لیست مخاطبین تلگرام</strong>
+                  <p>ربات تلگرام به دفترچهٔ تلفن یا لیست کامل مخاطبان حساب شما دسترسی ندارد؛ فقط مخاطبانی را می‌بیند که با ربات تعامل داشته‌اند. افزودن با نام کاربری فقط وقتی کار می‌کند که کاربر قبلاً ربات را استارت کرده باشد.</p>
+                  <p>با گزینهٔ «فقط تأییدشده‌ها» منشی تنها به مخاطبانی جواب می‌دهد که با دکمهٔ ✓ همین جدول یا دستور <code dir="ltr">/approve &lt;id&gt;</code> تأیید شده باشند. مخاطب مسدود در هر حالتی جواب نمی‌گیرد؛ پیام‌ها همچنان در پنل ثبت می‌شوند.</p>
+                </div>
+              </form>
               <div class="table-wrap">
                 <table class="table">
                   <thead><tr><th>مخاطب</th><th>شناسه</th><th>برچسب‌ها</th><th>پیام‌ها</th><th>آخرین فعالیت</th><th>وضعیت</th><th></th></tr></thead>
@@ -643,6 +809,52 @@
             </article>
           </section>
 
+          <!-- receipts -->
+          <section class="page" data-page="receipts">
+            <article class="card">
+              <div class="card-head">
+                <div><h2>رسیدهای مشتریان</h2><p>عکس یا فایل رسیدی که مشتری فرستاده؛ با تأیید یا رد، نتیجه به خودش اطلاع داده می‌شود.</p></div>
+                <span class="badge" id="receiptsBadge">۰</span>
+              </div>
+              <div class="table-wrap">
+                <table class="table">
+                  <thead><tr><th>مشتری</th><th>نوع</th><th>توضیح</th><th>وضعیت</th><th>زمان</th><th></th></tr></thead>
+                  <tbody id="receiptsBody"></tbody>
+                </table>
+                <div class="empty hidden" id="receiptsEmpty"><strong>رسیدی نیست</strong><span>وقتی مشتری عکس رسید بفرستد، همین‌جا ظاهر می‌شود.</span></div>
+              </div>
+            </article>
+          </section>
+
+          <!-- profiles -->
+          <section class="page" data-page="profiles">
+            <div class="grid-2">
+              <article class="card glass">
+                <div class="card-head"><div><h2>پروفایل‌های اتصال</h2><p>هر اتصال مجاز تلگرام، اجازهٔ پاسخ و آخرین بررسی.</p></div><span class="badge" id="profileConnBadge">۰</span></div>
+                <div class="profile-list" id="profileConnections"></div>
+              </article>
+              <article class="card glass">
+                <div class="card-head"><div><h2>پروفایل ربات‌ها</h2><p>هر ربات توکن، وبهوک و تنظیمات مستقل دارد.</p></div><span class="badge" id="profileBotBadge">۰</span></div>
+                <div class="profile-list" id="profileBots"></div>
+              </article>
+            </div>
+            <article class="card glass">
+              <div class="card-head"><div><h2>چند پروفایلی</h2><p>چند حساب و چند اتصال را جدا مدیریت کنید.</p></div></div>
+              <div class="hint-box">
+                <strong>چطور جدا بمانند</strong>
+                <ol>
+                  <li>هر ربات در تب «ساخت ربات» توکن مستقل دارد؛ قواعد و پاسخ‌های آماده همان ربات از هم جدا می‌شوند.</li>
+                  <li>هر اتصال Business با نام حساب خودش اینجا دیده می‌شود؛ با کلید کنار آن می‌توانید پاسخ‌دهی همان اتصال را خاموش یا روشن کنید.</li>
+                  <li>برای شروع، اتصال‌ها را تازه کنید؛ پروفایل جدید از تلگرام (Chat Automation) به‌صورت خودکار اینجا ساخته می‌شود.</li>
+                </ol>
+              </div>
+              <div class="inline-actions">
+                <button class="btn btn-soft" id="profileRefresh" type="button">تازه‌سازی اتصال‌ها</button>
+                <button class="btn btn-ghost" type="button" data-action="open-bot-page">افزودن ربات</button>
+              </div>
+            </article>
+          </section>
+
           <!-- bot -->
           <section class="page" data-page="bot">
             <article class="card">
@@ -701,6 +913,10 @@
               <article class="card">
                 <div class="card-head"><div><h2>شخصی‌سازی پروفایل ربات</h2><p>نام، معرفی و دستورهای منو در تلگرام.</p></div></div>
                 <form id="profileForm" class="stack-sm">
+                  <div class="field" style="align-items:center;gap:12px;flex-direction:row;">
+                    <img id="botProfilePhoto" src="" alt="تصویر پروفایل ربات" style="width:64px;height:64px;border-radius:50%;object-fit:cover;background:#eef5ed;border:1px solid #d7e3d4;" />
+                    <span class="muted" id="botProfilePhotoLabel">تصویر پروفایل ربات از تلگرام</span>
+                  </div>
                   <label class="field"><span>نام ربات</span><input id="botName" type="text" maxlength="64" /></label>
                   <label class="field"><span>توضیح کوتاه</span><input id="botAbout" type="text" maxlength="120" /></label>
                   <label class="field"><span>درباره ربات</span><textarea id="botDescription" rows="3" maxlength="512"></textarea></label>
@@ -750,9 +966,10 @@
               <article class="card">
                 <div class="card-head"><div><h2>قالب‌های پاسخ سریع</h2><p>در گفتگو با یک کلیک داخل کادر پاسخ می‌نشینند.</p></div></div>
                 <form id="templateForm" class="stack-sm">
+                  <input id="templateId" type="hidden" />
                   <label class="field"><span>عنوان</span><input id="templateTitle" type="text" maxlength="60" required placeholder="مثلاً: ارسال قیمت" /></label>
-                  <label class="field"><span>متن</span><textarea id="templateBody" rows="3" maxlength="2000" required placeholder="متن آماده… می‌توانید از {name} استفاده کنید"></textarea></label>
-                  <div class="save-bar"><span>قالب قابل ویرایش و حذف است.</span><button class="btn btn-primary" type="submit">افزودن قالب</button></div>
+                  <label class="field"><span>متن</span><textarea id="templateBody" rows="3" maxlength="2000" required placeholder="متن آماده… مثلاً: {name} عزیز، قیمت‌ها را برایتان می‌فرستم."></textarea><small>متغیرها: <code>{name}</code> نام مخاطب، <code>{username}</code> یوزرنیم، <code>{chatId}</code> شناسه، <code>{date}</code> تاریخ امروز.</small></label>
+                  <div class="save-bar"><span id="templateFormMode">قالب جدید</span><div class="inline-actions"><button class="btn btn-ghost" id="templateCancel" type="button">پاک کردن</button><button class="btn btn-primary" type="submit">افزودن قالب</button></div></div>
                 </form>
                 <div class="stack-sm" id="templateList"></div>
               </article>
@@ -794,6 +1011,26 @@
                 <div class="bot-list" id="botList"></div>
               </article>
             </div>
+
+            <article class="card" id="mainUsersCard">
+              <div class="card-head">
+                <div><h2>کاربران ربات اصلی</h2><p>کاربران مجاز بدون لینک پنل؛ تنظیمات ادمین پیش‌فرض است و هر کاربر می‌تواند تنظیمات خودش را داشته باشد.</p></div>
+                <span class="badge" id="mainUsersBadge">—</span>
+              </div>
+              <form id="mainUserForm" class="stack-sm" autocomplete="off">
+                <div class="form-grid">
+                  <label class="field"><span>شناسهٔ گفتگو</span><input id="mainUserChatId" type="text" dir="ltr" placeholder="123456789" required /></label>
+                  <label class="field"><span>نام</span><input id="mainUserName" type="text" maxlength="80" placeholder="نام کاربر" /></label>
+                </div>
+                <label class="field"><span>یوزرنیم (اختیاری)</span><input id="mainUserUsername" type="text" dir="ltr" maxlength="80" placeholder="username" /></label>
+                <div class="save-bar">
+                  <span>شناسه را از دستور /id در ربات بگیرید.</span>
+                  <button class="btn btn-primary" type="submit" id="addMainUserBtn">افزودن کاربر</button>
+                </div>
+              </form>
+              <div class="notice hidden" id="mainUsersAlert" role="status"></div>
+              <div class="stack-sm" id="mainUsersList"></div>
+            </article>
 
             <article class="card">
               <div class="card-head"><div><h2>کد پروژه</h2><p>همین سایت را روی سرور خودتان اجرا کنید.</p></div></div>
