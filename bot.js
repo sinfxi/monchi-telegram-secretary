@@ -7547,18 +7547,21 @@ async function escalateUrgent(env, settings, { chatId, from, text, botId, skipTa
 // must arrive complete; only ordinary prose is shortened.
 const PROTECTED_REPLY =
   /(?:رمز|پسورد|password|passcode|توکن|token|اعتبارنامه|کد ورود|کد تأیید|کد یکبار|OTP|شماره کارت|شماره حساب|شبا|IBAN|CVV|کد هدیه|کد پیگیری|فاکتور|واریز|پرداخت|مبلغ|قیمت)/i;
-const PROTECTED_COMMAND = /(^|\s)\/(?:start|help|id|stats|inbox|on|off|away|back|scope|block|approve|sales|plans|subscribe|fcoin|redeem)\b/i;
+// Any slash command counts, including ones added later, so a menu line such as
+// /whatever never gets cut in half by concise mode.
+const PROTECTED_COMMAND = /(^|\s)\/[A-Za-z][A-Za-z0-9_]{0,31}\b/;
 const PROTECTED_LINK = /https?:\/\/|www\.|t\.me\//i;
-const MENU_LINE = /(^|\n)\s*(?:[•●▪◦\-–—*]|\d+[.)]|[۰-۹]+[.)])\s+\S/;
+const MENU_LINE = /(^|\n)\s*(?:[•●▪◦\-–—*]|\d+[.)-]|[۰-۹]+[.)-])\s*\S/;
 
 function isProtectedReply(value) {
   const body = String(value || "");
   if (!body.trim()) return false;
   if (PROTECTED_REPLY.test(body) || PROTECTED_COMMAND.test(body) || PROTECTED_LINK.test(body)) return true;
-  if (MENU_LINE.test(body) && body.split("\n").filter((line) => line.trim()).length >= 3) return true;
+  // A bullet or numbered line is an option list even when it is only two lines.
+  if (MENU_LINE.test(body)) return true;
   const lines = body.split("\n").filter((line) => line.trim());
   // A heading followed by a list is a menu even when it uses plain lines.
-  if (lines.length >= 4 && /[:：]\s*$/.test(lines[0].trim())) return true;
+  if (lines.length >= 2 && /[:：]\s*$/.test(lines[0].trim())) return true;
   // Long digit runs are ids, card tails or phone numbers, not prose.
   if (/\d{8,}/.test(body)) return true;
   return false;

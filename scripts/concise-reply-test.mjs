@@ -39,5 +39,19 @@ check("پاسخ پرداخت/کارت بریده نمی‌شود", conciseText(c
 const link = "لینک ورود: https://example.com/login. " + plain;
 check("پاسخ دارای لینک بریده نمی‌شود", conciseText(link) === link);
 
+const unknownCommand = "برای ادامه /whatever را بزنید. " + plain;
+check("هر دستور /… بریده نمی‌شود", conciseText(unknownCommand) === unknownCommand);
+check("دستور ناشناخته محافظت‌شده است", isProtectedReply("/whatever"));
+
+const shortMenu = ["یک گزینه را انتخاب کنید:", "• خرید", "• تمدید"].join("\n");
+check("منوی کوتاه دوخطی بریده نمی‌شود", conciseText(shortMenu + " " + plain) === shortMenu + " " + plain);
+
+const numberedMenu = ["۱- خرید اشتراک", "۲- تمدید اشتراک"].join("\n");
+check("منوی شماره‌دار کوتاه بریده نمی‌شود", conciseText(numberedMenu + " " + plain) === numberedMenu + " " + plain);
+check("منوی شماره‌دار محافظت‌شده است", isProtectedReply(numberedMenu));
+
+check("یک خط بولت هم محافظت می‌شود", isProtectedReply("• فقط یک گزینه"));
+check("عنوان + فهرست دوخطی محافظت می‌شود", isProtectedReply("گزینه‌ها:\nخرید یا تمدید"));
+
 console.log(failures ? `\n${failures} تست ناموفق` : "\nPASS — concise reply guard");
 process.exit(failures ? 1 : 0);
