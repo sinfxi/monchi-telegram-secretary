@@ -2850,6 +2850,7 @@ function renderBots() {
       <div class="bot-actions">
         <span class="badge ${online ? "ok" : "warn"}">${bot.webhookStale ? "نیازمند به‌روزرسانی" : online ? "آنلاین" : bot.status === "disabled" ? "خاموش" : "خطا"}</span>
         <button class="btn btn-soft btn-sm" type="button" data-bot-action="connect" data-bot-id="${esc(bot.id)}">${online ? "تازه‌سازی" : "آنلاین کن"}</button>
+        <button class="btn btn-soft btn-sm" type="button" data-bot-action="promote" data-bot-id="${esc(bot.id)}">ارتقا به ربات اصلی</button>
         <button class="icon-btn" type="button" data-bot-action="remove" data-bot-id="${esc(bot.id)}" aria-label="حذف ربات">✕</button>
       </div>
     </div>`);
@@ -3055,15 +3056,25 @@ $("#botList")?.addEventListener("click", async (event) => {
   if (!button) return;
   const { botAction, botId } = button.dataset;
   if (botAction === "remove" && !confirm("این ربات حذف شود؟ وبهوکش هم برداشته می‌شود.")) return;
+  if (
+    botAction === "promote" &&
+    !confirm("این ربات جای ربات اصلی فعلی بنشیند؟ توکنش به‌عنوان توکن اصلی ذخیره می‌شود و وبهوک اصلی روی همین دامنه ست می‌شود.")
+  )
+    return;
   if (button.disabled) return;
   button.disabled = true;
   try {
-    state.bots = await api(
-      `/api/admin/bots/${encodeURIComponent(botId)}${botAction === "remove" ? "" : "/connect"}`,
-      { method: botAction === "remove" ? "DELETE" : "POST" }
-    );
+    const suffix = botAction === "remove" ? "" : botAction === "promote" ? "/promote" : "/connect";
+    state.bots = await api(`/api/admin/bots/${encodeURIComponent(botId)}${suffix}`, {
+      method: botAction === "remove" ? "DELETE" : "POST",
+    });
     renderBots();
-    toast(botAction === "remove" ? "ربات حذف شد." : "وبهوک تازه شد.");
+    if (botAction === "promote") {
+      toast(`@${state.bots.username || botId} ربات اصلی شد.`);
+      await loadBots();
+    } else {
+      toast(botAction === "remove" ? "ربات حذف شد." : "وبهوک تازه شد.");
+    }
   } catch (error) {
     toast(error.message, "error");
   } finally {
