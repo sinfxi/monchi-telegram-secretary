@@ -9766,6 +9766,37 @@ async function botRemove(request, env, id) {
   return { ok: true, ...(await botList(env, new URL(request.url).origin)) };
 }
 
+// Promote one of the saved bots to be the main bot: store its token, point the
+// main webhook at this deployment and drop the now-duplicate row.
+async function botPromote(request, env, id) {
+  assertPrimary(env, new URL(request.url).origin);
+  const row = await env.DB.prepare("SELECT * FROM bots WHERE id = ?").bind(id).first();
+  if (!row) throw new ApiError(404, "ربات پیدا نشد.");
+  const token = await openToken(env, row.token_enc);
+  if (!token) throw new ApiError(409, "توکن این ربات قابل خواندن نیست؛ حذفش کنید و دوباره اضافه کنید.");
+  const me = await tg(env, "getMe", {}, token);
+  if (!me.ok) throw new ApiError(502, `توکن این ربات معتبر نیست: ${String(me.description || "getMe").slice(0, 200)}`);
+
+  const origin = new URL(request.url).origin;
+  const username = String(me.result?.username || row.username || "");
+  const settings = await getSettings(env);
+  const secret = settings.webhook_secret || randomHex(24);
+  await saveSettings(env, { main_bot_token: token, bot_username: username, webhook_secret: secret, public_origin: origin });
+
+  const webhook = await tg(env, "setWebhook", {
+    url: `${origin}/api/tg/${secret}`,
+    secret_token: secret,
+    allowed_updates: ALLOWED_UPDATES,
+    drop_pending_updates: false,
+  });
+  if (!webhook.ok) throw new ApiError(502, `وبهوک ست نشد: ${String(webhook.description || "setWebhook").slice(0, 200)}`);
+
+  await env.DB.prepare("DELETE FROM bots WHERE id = ?").bind(id).run();
+  await clearRuntimeCaches(env);
+  await logAudit(env, "bot.promote", `${id} @${username}`, clientIp(request));
+  return { ok: true, username, ...(await botList(env, origin)) };
+}
+
 /* ------------------------------------------------------------------ */
 /* site owner panel                                                    */
 /* ------------------------------------------------------------------ */
@@ -10467,6 +10498,9 @@ async function handleAdminApi(request, env, url, session = null, ctx = null) {
   if (path === "/api/admin/bots" && method === "POST") return json(await botAdd(request, env));
   if ((match = path.match(/^\/api\/admin\/bots\/([A-Za-z0-9_-]{3,40})\/(connect|disable)$/))) {
     if (method === "POST") return json(await botAction(request, env, match[1], match[2]));
+  }
+  if ((match = path.match(/^\/api\/admin\/bots\/([A-Za-z0-9_-]{3,40})\/promote$/))) {
+    if (method === "POST") return json(await botPromote(request, env, match[1]));
   }
   if ((match = path.match(/^\/api\/admin\/bots\/([A-Za-z0-9_-]{3,40})$/))) {
     if (method === "DELETE") return json(await botRemove(request, env, match[1]));
