@@ -381,6 +381,8 @@ async function loadSettings() {
   $("#settingsBotBadge").textContent = data.bot?.username ? `@${data.bot.username}` : botId;
   $("#setSecretary").value = settings.secretary_enabled ? "1" : "0";
   $("#setNotify").value = settings.notify_admin ? "1" : "0";
+  $("#setConcise").value = settings.concise_mode === "1" || settings.concise_mode === true ? "1" : "0";
+  $("#setTyping").value = settings.typing_indicator === "0" || settings.typing_indicator === false ? "0" : "1";
   $("#setTimezone").value = settings.timezone || "Asia/Tehran";
   $("#setAdminChat").value = settings.admin_chat_id || "";
   $("#setGreeting").value = settings.greeting_message || "";
@@ -436,6 +438,8 @@ $("#settingsForm").addEventListener("submit", (event) => {
       settings: {
         secretary_enabled: $("#setSecretary").value === "1",
         notify_admin: $("#setNotify").value === "1",
+        concise_mode: $("#setConcise").value === "1",
+        typing_indicator: $("#setTyping").value === "1",
         timezone: $("#setTimezone").value.trim(),
         admin_chat_id: $("#setAdminChat").value.trim(),
         greeting_message: $("#setGreeting").value,

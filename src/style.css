@@ -2571,3 +2571,34 @@ html { overflow-x: hidden; }
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }
 }
+
+/* ---------------- micro-motion polish ---------------- */
+@keyframes float-soft {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-9px); }
+}
+@keyframes sheen {
+  from { transform: translateX(-120%) skewX(-18deg); }
+  to { transform: translateX(240%) skewX(-18deg); }
+}
+
+.paper-tag { animation: float-soft 7s ease-in-out infinite; }
+.live-strip { animation: float-soft 9s ease-in-out infinite; }
+
+.btn-primary { position: relative; overflow: hidden; }
+.btn-primary::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 38%;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.32), transparent);
+  transform: translateX(-120%) skewX(-18deg);
+}
+.btn-primary:hover::after { animation: sheen 0.9s ease; }
+
+@media (prefers-reduced-motion: reduce) {
+  .paper-tag,
+  .live-strip,
+  .btn-primary:hover::after { animation: none; }
+}

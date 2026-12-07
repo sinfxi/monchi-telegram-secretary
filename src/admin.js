@@ -1119,6 +1119,9 @@ function renderSettings() {
   setSwitch($("#workHoursToggle"), settings.feature_work_hours === "1");
   setSwitch($("#commandsToggle"), settings.feature_commands === "1");
   setSwitch($("#firstChatAdToggle"), settings.feature_first_chat_ad === "1");
+  setSwitch($("#conciseToggle"), settings.concise_mode === "1");
+  setSwitch($("#typingToggle"), settings.typing_indicator === "1");
+  setSwitch($("#inboxForwardToggle"), settings.admin_inbox_forward === "1");
   $("#firstChatAdText").value = settings.first_chat_ad_text || "";
   $("#adminChatId").value = settings.admin_chat_id || "";
   $("#mainBotToken").value = "";
@@ -1168,6 +1171,7 @@ async function loadSettings() {
   const data = await api("/api/admin/settings", { cacheTtl: 30000 });
   state.settings = data.settings;
   renderSettings();
+  refreshCacheStats();
   await loadAiTokens();
 }
 
@@ -1597,6 +1601,9 @@ $("#settingsForm").addEventListener("submit", (event) => {
     feature_work_hours: $("#workHoursToggle").getAttribute("aria-pressed") === "true" ? "1" : "0",
     feature_commands: $("#commandsToggle").getAttribute("aria-pressed") === "true" ? "1" : "0",
     feature_first_chat_ad: $("#firstChatAdToggle").getAttribute("aria-pressed") === "true" ? "1" : "0",
+    concise_mode: $("#conciseToggle").getAttribute("aria-pressed") === "true" ? "1" : "0",
+    typing_indicator: $("#typingToggle").getAttribute("aria-pressed") === "true" ? "1" : "0",
+    admin_inbox_forward: $("#inboxForwardToggle").getAttribute("aria-pressed") === "true" ? "1" : "0",
     first_chat_ad_text: $("#firstChatAdText").value,
     admin_chat_id: $("#adminChatId").value.trim(),
     timezone: $("#timezone").value.trim(),
@@ -1635,6 +1642,43 @@ $("#settingsForm").addEventListener("submit", (event) => {
   if (button.disabled) return;
   if (newToken) payload.main_bot_token = newToken;
   queueSettingsSave(payload, button);
+});
+
+async function refreshCacheStats() {
+  const status = $("#cacheStatus");
+  if (!status) return;
+  try {
+    const data = await api("/api/admin/cache", { cacheTtl: 5000 });
+    status.textContent =
+      `وضعیت کش سرور: تنظیمات ${formatNumber(data.settings || 0)} · ربات‌ها ${formatNumber(data.botSettings || 0)} · ` +
+      `توکن ${formatNumber(data.botToken || 0)} · JSON عمومی ${formatNumber(data.publicJson || 0)}`;
+  } catch {
+    status.textContent = "وضعیت کش سرور: نامشخص";
+  }
+}
+
+$("#clearCacheBtn")?.addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  if (button.disabled) return;
+  button.disabled = true;
+  button.textContent = "در حال پاک کردن…";
+  try {
+    __adminApiCache.clear();
+    if (typeof caches !== "undefined" && caches?.keys) {
+      caches
+        .keys()
+        .then((keys) => Promise.all(keys.map((key) => caches.delete(key))))
+        .catch(() => {});
+    }
+    const data = await api("/api/admin/cache/clear", { method: "POST" });
+    await refreshCacheStats();
+    toast("همهٔ کش‌ها پاک شد.");
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    button.disabled = false;
+    button.textContent = "پاک کردن همهٔ کش‌ها";
+  }
 });
 
 $("#runBioClockBtn")?.addEventListener("click", async () => {

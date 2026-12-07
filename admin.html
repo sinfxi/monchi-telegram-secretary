@@ -607,6 +607,30 @@
                 </div>
               </article>
 
+              <article class="card">
+                <div class="card-head"><div><h2>تنظیمات پیشرفته</h2><p>ظاهر گفتگو و دسترسی سریع مدیر به پیام‌های کاربران.</p></div></div>
+                <div class="setting-row">
+                  <div><strong>پاسخ‌های کوتاه</strong><span>پاسخ‌های بلند روی اولین جملهٔ کامل بریده می‌شوند.</span></div>
+                  <button class="switch" id="conciseToggle" type="button" role="switch" aria-pressed="false" aria-label="پاسخ‌های کوتاه"></button>
+                </div>
+                <div class="setting-row">
+                  <div><strong>نشانگر تایپ</strong><span>وقتی ربات پاسخ می‌نویسد، «در حال تایپ…» نمایش داده می‌شود.</span></div>
+                  <button class="switch" id="typingToggle" type="button" role="switch" aria-pressed="false" aria-label="نشانگر تایپ"></button>
+                </div>
+                <div class="setting-row">
+                  <div><strong>ارسال پیام کاربران به ربات مدیر</strong><span>هر پیام جدید، حتی با اعلان خاموش، در تلگرام برای مدیر فرستاده می‌شود. با دستور <code>/inbox</code> هم ۱۰ پیام آخر را ببینید.</span></div>
+                  <button class="switch" id="inboxForwardToggle" type="button" role="switch" aria-pressed="false" aria-label="ارسال پیام کاربران به مدیر"></button>
+                </div>
+              </article>
+
+              <article class="card">
+                <div class="card-head"><div><h2>کش و نگهداری</h2><p>تنظیمات، توکن و پاسخ‌های عمومی در حافظهٔ هر سرور موقتاً نگه داشته می‌شوند؛ پاک کردن، نسخهٔ تازه را از D1 می‌خواند.</p></div></div>
+                <div class="setting-row">
+                  <div><strong>پاک کردن همهٔ کش‌ها</strong><span id="cacheStatus">وضعیت کش سرور: —</span></div>
+                  <button class="btn btn-soft" id="clearCacheBtn" type="button">پاک کردن همهٔ کش‌ها</button>
+                </div>
+              </article>
+
               <div class="save-bar">
                 <span>تغییرات پس از ذخیره بلافاصله روی ربات اعمال می‌شود.</span>
                 <button class="btn btn-primary" type="submit" id="saveSettingsBtn">ذخیره تنظیمات</button>

@@ -152,6 +152,10 @@ const DEFAULTS = {
   feature_notify: "1",
   feature_commands: "1",
   feature_first_chat_ad: "0",
+  // UX: shorter answers and a typing bubble keep the chat calm and fast.
+  concise_mode: "1",
+  typing_indicator: "1",
+  admin_inbox_forward: "0",
   first_chat_ad_text: "سلام 👋 اگر می‌خواهی ربات منشی را رایگان امتحان کنی، همین‌جا شروع کن: https://fxi-nwpyz4.freebuff.site",
   main_bot_token: "",
   // Fallback handle for the site links and the panel until the token's own
@@ -1157,6 +1161,24 @@ async function saveSettings(env, patch) {
   return getSettings(env);
 }
 
+// One place to drop every in-isolate memo the bot keeps. Saving a setting
+// clears the ones it affects; the admin button clears all of them at once.
+function clearRuntimeCaches() {
+  settingsCache = null;
+  botSettingsCache.clear();
+  botTokenCache = null;
+  edgeJsonMemo.clear();
+}
+
+function runtimeCacheStats() {
+  return {
+    settings: settingsCache ? 1 : 0,
+    botSettings: botSettingsCache.size,
+    botToken: botTokenCache ? 1 : 0,
+    publicJson: edgeJsonMemo.size,
+  };
+}
+
 // Settings that a customer may override for their own bot. Anything not in
 // this list (site content, panel secrets, webhook key) stays owner-only.
 const CUSTOMER_SETTING_KEYS = [
@@ -1172,6 +1194,8 @@ const CUSTOMER_SETTING_KEYS = [
   "bot_about",
   "bot_description",
   "bot_commands",
+  "concise_mode",
+  "typing_indicator",
 ];
 
 async function getSettingsForBot(env, botId = "main") {
@@ -1576,7 +1600,12 @@ async function notifyAdmin(env, settings, from, chatId, text, { business = null,
   // Quiet hours keep the owner's phone silent at night; the daily digest covers it.
   if (inQuietHours(settings)) return;
   const adminId = Number(settings.admin_chat_id || 0);
-  if (!adminId || settings.notify_admin !== "1" || settings.feature_notify !== "1") return;
+  if (
+    !adminId ||
+    settings.feature_notify !== "1" ||
+    (settings.notify_admin !== "1" && settings.admin_inbox_forward !== "1")
+  )
+    return;
   const who = [from?.first_name, from?.last_name].filter(Boolean).join(" ") || "کاربر";
   const username = from?.username ? `@${from.username}` : "بدون یوزرنیم";
   const source = business ? `\n💼 حساب: ${business.user_name || business.username || "Business"}` : "";
@@ -2058,19 +2087,26 @@ async function autoRespond(
   const adText = settings.feature_first_chat_ad === "1" ? String(settings.first_chat_ad_text || "").trim() : "";
   const withAd = (body) => (isFirstContact && adText ? `${body}\n\n${adText}` : body);
   const send = async (body, direction, ruleId = null) => {
-    const finalBody = withAd(body);
+    const finalBody = withAd(settings.concise_mode === "1" ? conciseText(body) : body);
     if (
       settings.feature_cooldown === "1" &&
       (await isDuplicateReply(env, chatId, botId, finalBody, settings, now))
     ) {
       return { ok: false, status: "cooldown" };
     }
-    return sendAndStore(env, chatId, finalBody, direction, ruleId, {
+    // The typing bubble runs alongside the send so it never delays the answer.
+    const typing =
+      settings.typing_indicator === "1"
+        ? tg(env, "sendChatAction", { chat_id: chatId, action: "typing" }, token)
+        : null;
+    const sent = await sendAndStore(env, chatId, finalBody, direction, ruleId, {
       businessConnectionId,
       botId,
       token,
       replyToMessageId: message?.message_id || null,
     });
+    if (typing) await typing;
+    return sent;
   };
 
   // The secretary's own away/ack wording, used when the model is off, has
@@ -2516,6 +2552,32 @@ async function handleAdminMessage(env, settings, message, text, ctx = {}) {
         "/approve": `✅ ${target} تأیید شد و پاسخ می‌گیرد.`,
         "/unapprove": `⛔️ تأیید ${target} برداشته شد.`,
       }[command];
+      break;
+    }
+    case "/inbox": {
+      const { results } = await env.DB.prepare(
+        `SELECT m.chat_id, m.text, m.media_type, m.created_at,
+                COALESCE(NULLIF(c.first_name, ''), NULLIF(c.username, ''), 'کاربر') AS who
+           FROM messages m LEFT JOIN contacts c ON c.chat_id = m.chat_id
+          WHERE m.direction = 'in' AND m.bot_id = ?
+          ORDER BY m.id DESC LIMIT 10`
+      )
+        .bind(botId)
+        .all();
+      const rows = results || [];
+      reply = rows.length
+        ? "📥 آخرین پیام‌های کاربران:\n\n" +
+          rows
+            .reverse()
+            .map((row) => {
+              const when = new Date(Number(row.created_at) || 0).toISOString().slice(5, 16).replace("T", " ");
+              const body =
+                String(row.text || "").trim() ||
+                (row.media_type && row.media_type !== "text" ? `[${row.media_type}]` : "—");
+              return `• ${row.who} (${row.chat_id}) · ${when}\n  ${body.slice(0, 90)}`;
+            })
+            .join("\n\n")
+        : "📭 هنوز پیامی از کاربران ثبت نشده.";
       break;
     }
     case "/stats":
@@ -4140,7 +4202,7 @@ function sanitizeSettings(input) {
     out.reply_scope = value;
   }
 
-  for (const key of ["secretary_enabled", "notify_admin", "ai_enabled", "feature_bio_clock", "feature_welcome", "feature_auto_reply", "feature_work_hours", "feature_notify", "feature_commands", "feature_start_all_messages", "feature_first_chat_ad"]) {
+  for (const key of ["secretary_enabled", "notify_admin", "ai_enabled", "feature_bio_clock", "feature_welcome", "feature_auto_reply", "feature_work_hours", "feature_notify", "feature_commands", "feature_start_all_messages", "feature_first_chat_ad", "concise_mode", "typing_indicator", "admin_inbox_forward"]) {
     if (input[key] === undefined) continue;
     out[key] = input[key] === "1" || input[key] === 1 || input[key] === true ? "1" : "0";
   }
@@ -7437,6 +7499,16 @@ async function escalateUrgent(env, settings, { chatId, from, text, botId, skipTa
   return true;
 }
 
+// Keeps a long rule/AI answer readable in a chat bubble: cut on a sentence edge
+// instead of mid-word when the owner asked for concise replies.
+function conciseText(value, limit = 420) {
+  const body = String(value || "").trim();
+  if (body.length <= limit) return body;
+  const cut = body.slice(0, limit);
+  const stop = Math.max(cut.lastIndexOf("."), cut.lastIndexOf("!"), cut.lastIndexOf("؟"), cut.lastIndexOf("\n"));
+  return (stop > limit * 0.55 ? cut.slice(0, stop) : cut).trim() + "…";
+}
+
 // Who the secretary answers: never a blocked contact, and in "approved" mode
 // only contacts the owner allowed. Everyone else is still stored and readable
 // in the panel, but the bot stays silent.
@@ -10130,6 +10202,12 @@ async function handleAdminApi(request, env, url, session = null, ctx = null) {
   if (path === "/api/admin/analytics" && method === "GET") return json(await adminAnalytics(env, url));
   if (path === "/api/admin/analytics/export" && method === "GET") {
     return adminAnalyticsExport(request, env, url);
+  }
+  if (path === "/api/admin/cache" && method === "GET") return json({ ok: true, ...runtimeCacheStats() });
+  if (path === "/api/admin/cache/clear" && method === "POST") {
+    clearRuntimeCaches();
+    await logAudit(env, "cache.clear", "all", clientIp(request));
+    return json({ ok: true, clearedAt: Date.now(), ...runtimeCacheStats() });
   }
   if (path === "/api/admin/settings" && method === "GET") return json(await adminSettings(env));
   if (path === "/api/admin/settings" && method === "PUT") return json(await adminSaveSettings(request, env));
