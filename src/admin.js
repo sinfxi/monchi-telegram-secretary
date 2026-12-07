@@ -284,6 +284,9 @@ async function api(path, { method = "GET", body, cacheTtl = 0 } = {}) {
       error.status = response.status;
       throw error;
     }
+    // Any successful mutation can change the lists we cache; drop it now so
+    // the next load call reflects the save instead of a stale snapshot.
+    if (method !== "GET") __adminApiCache.clear();
     if (method === "GET" && cacheTtl > 0) {
       __adminApiCache.set(key, { data, exp: Date.now() + cacheTtl });
     }
@@ -823,12 +826,12 @@ function renderDashboard() {
 }
 
 async function loadOverview() {
-  state.overview = await api("/api/admin/overview");
+  state.overview = await api("/api/admin/overview", { cacheTtl: 30000 });
   renderDashboard();
 }
 
 async function loadAudit() {
-  const data = await api("/api/admin/audit");
+  const data = await api("/api/admin/audit", { cacheTtl: 30000 });
   const list = $("#auditList");
   list.innerHTML = data.events.length
     ? data.events
@@ -1021,7 +1024,7 @@ function renderAnalytics() {
 async function loadAnalytics() {
   if (!state.analyticsFrom || !state.analyticsTo) analyticsRangeDays(ANALYTICS_DEFAULT_DAYS);
   const query = new URLSearchParams({ from: state.analyticsFrom, to: state.analyticsTo });
-  state.analytics = await api(`/api/admin/analytics?${query.toString()}`);
+  state.analytics = await api(`/api/admin/analytics?${query.toString()}`, { cacheTtl: 30000 });
   updateAnalyticsLinks();
   renderAnalytics();
 }
@@ -1162,7 +1165,7 @@ function renderSettings() {
 }
 
 async function loadSettings() {
-  const data = await api("/api/admin/settings");
+  const data = await api("/api/admin/settings", { cacheTtl: 30000 });
   state.settings = data.settings;
   renderSettings();
   await loadAiTokens();
@@ -1174,7 +1177,7 @@ async function loadAiTokens() {
   const card = $("#aiTokensCard");
   if (!card) return;
   try {
-    state.aiTokens = await api("/api/admin/ai-tokens");
+    state.aiTokens = await api("/api/admin/ai-tokens", { cacheTtl: 30000 });
     card.classList.remove("hidden");
     renderAiTokens();
   } catch (error) {
@@ -1334,7 +1337,7 @@ $("#aiTokensBody")?.addEventListener("click", async (event) => {
 const PLAN_TITLES = { starter: "شروع", pro: "حرفه‌ای", business: "کسب‌وکار", agency: "آژانس" };
 
 async function loadGiftCodes() {
-  const data = await api("/api/admin/gift-codes");
+  const data = await api("/api/admin/gift-codes", { cacheTtl: 30000 });
   const body = $("#giftCodesBody");
   if (!body) return;
   body.innerHTML = (data.giftCodes || []).length
@@ -1352,7 +1355,7 @@ async function loadChats(preview) {
   const body = $("#chatsBody");
   if (!body) return;
   try {
-    const data = preview || (await api("/api/admin/chats"));
+    const data = preview || (await api("/api/admin/chats", { cacheTtl: 30000 }));
     const chats = data.chats || [];
     body.innerHTML = chats.length
       ? chats
@@ -1385,7 +1388,7 @@ async function loadSubscriptions() {
   const body = $("#subsBody");
   if (!body) return;
   try {
-    const data = await api("/api/admin/subscriptions");
+    const data = await api("/api/admin/subscriptions", { cacheTtl: 30000 });
     setSwitch($("#subscriptionToggle"), !!data.enforcement);
     body.innerHTML = (data.customers || []).length
       ? data.customers
@@ -1529,7 +1532,48 @@ $$("[data-away]").forEach((button) =>
   })
 );
 
-$("#settingsForm").addEventListener("submit", async (event) => {
+let settingsSaveTimer = null;
+let pendingSettings = null;
+let settingsSaving = false;
+
+function queueSettingsSave(payload, button) {
+  pendingSettings = payload;
+  if (button) {
+    button.disabled = true;
+    button.textContent = "در حال ذخیره…";
+  }
+  if (settingsSaveTimer) clearTimeout(settingsSaveTimer);
+  settingsSaveTimer = setTimeout(flushSettingsSave, 450);
+}
+
+async function flushSettingsSave() {
+  settingsSaveTimer = null;
+  if (settingsSaving || !pendingSettings) return;
+  const payload = pendingSettings;
+  pendingSettings = null;
+  settingsSaving = true;
+  const button = $("#saveSettingsBtn");
+  try {
+    const data = await api("/api/admin/settings", { method: "PUT", body: { settings: payload } });
+    state.settings = data.settings;
+    renderSettings();
+    __adminApiCache.clear();
+    await loadOverview();
+    toast("تنظیمات ذخیره شد.");
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    settingsSaving = false;
+    if (button) {
+      button.disabled = false;
+      button.textContent = "ذخیره تنظیمات";
+    }
+    // A save arrived while the previous one was in flight: send the newest now.
+    if (pendingSettings) queueSettingsSave(pendingSettings, button);
+  }
+}
+
+$("#settingsForm").addEventListener("submit", (event) => {
   event.preventDefault();
   const button = $("#saveSettingsBtn");
   const workHours = $$("#workHours .wh-row").map((row) => ({
@@ -1589,23 +1633,8 @@ $("#settingsForm").addEventListener("submit", async (event) => {
   };
 
   if (button.disabled) return;
-  if (button.disabled) return;
-  button.disabled = true;
-  button.textContent = "در حال ذخیره…";
   if (newToken) payload.main_bot_token = newToken;
-  try {
-    const data = await api("/api/admin/settings", { method: "PUT", body: { settings: payload } });
-    state.settings = data.settings;
-    renderSettings();
-    __adminApiCache.clear();
-    await loadOverview();
-    toast("تنظیمات ذخیره شد.");
-  } catch (error) {
-    toast(error.message, "error");
-  } finally {
-    button.disabled = false;
-    button.textContent = "ذخیره تنظیمات";
-  }
+  queueSettingsSave(payload, button);
 });
 
 $("#runBioClockBtn")?.addEventListener("click", async () => {
@@ -1913,7 +1942,7 @@ function renderConversations() {
 async function loadConversations(silent = false) {
   try {
     const query = state.convQuery ? `?q=${encodeURIComponent(state.convQuery)}` : "";
-    const data = await api(`/api/admin/conversations${query}`);
+    const data = await api(`/api/admin/conversations${query}`, { cacheTtl: 15000 });
     state.conversations = data.conversations;
     renderConversations();
     const badge = $("#navInboxCount");
@@ -1998,7 +2027,7 @@ function renderThread(messages) {
 
 async function loadMessages(chatId, silent = false) {
   try {
-    const data = await api(`/api/admin/conversations/${chatId}/messages`);
+    const data = await api(`/api/admin/conversations/${chatId}/messages`, { cacheTtl: 15000 });
     state.activeContact = data.contact;
     $("#threadEmpty").classList.add("hidden");
     $("#threadWrap").classList.remove("hidden");
@@ -3316,7 +3345,7 @@ async function loadEvents({ append = false } = {}) {
   if (state.eventQuery) params.set("q", state.eventQuery);
   if (state.eventAction) params.set("action", state.eventAction);
   if (state.eventBefore) params.set("before", String(state.eventBefore));
-  const data = await api(`/api/admin/audit?${params.toString()}`);
+  const data = await api(`/api/admin/audit?${params.toString()}`, { cacheTtl: 30000 });
   state.events = append ? state.events.concat(data.events || []) : data.events || [];
   state.eventBefore = data.nextBefore || 0;
   state.eventHasMore = Boolean(data.hasMore);
@@ -3602,7 +3631,7 @@ async function loadBotUsers() {
   if (state.botUserQuery) params.set("q", state.botUserQuery);
   if (state.botUserStatus) params.set("status", state.botUserStatus);
   const suffix = params.toString() ? `?${params.toString()}` : "";
-  state.botUsers = await api(`/api/admin/bot-users${suffix}`);
+  state.botUsers = await api(`/api/admin/bot-users${suffix}`, { cacheTtl: 30000 });
   renderBotUsers();
 }
 
@@ -4105,7 +4134,7 @@ async function loadLeadsData() {
   const params = new URLSearchParams();
   if (state.leadStatus) params.set("status", state.leadStatus);
   if (state.leadQuery) params.set("q", state.leadQuery);
-  const data = await api(`/api/admin/leads?${params.toString()}`);
+  const data = await api(`/api/admin/leads?${params.toString()}`, { cacheTtl: 30000 });
   state.leads = data.leads || [];
   state.leadCounts = data.counts || {};
 }

@@ -96,6 +96,8 @@ async function api(path, { method = "GET", body, cacheTtl = 0 } = {}) {
     if (!response.ok) {
       throw new Error(data.message || data.error || "خطای سرور");
     }
+    // Saves can change cached lists; clear them so the next load is fresh.
+    if (method !== "GET") __customerApiCache.clear();
     if (method === "GET" && cacheTtl > 0) {
       __customerApiCache.set(key, { data, exp: Date.now() + cacheTtl });
     }
@@ -271,7 +273,7 @@ function renderOverview() {
 }
 
 async function loadOverview() {
-  state.overview = await api("/api/portal/overview");
+  state.overview = await api("/api/portal/overview", { cacheTtl: 30000 });
   state.customer = state.overview.customer || state.customer;
   renderOverview();
 }
@@ -310,7 +312,7 @@ function renderBots() {
 }
 
 async function loadBots() {
-  const data = await api("/api/portal/bots");
+  const data = await api("/api/portal/bots", { cacheTtl: 30000 });
   state.bots = data.bots || [];
   renderBots();
   const filter = $("#inboxBotFilter");
@@ -373,7 +375,7 @@ async function loadSettings() {
     $("#settingsBotBadge").textContent = "بدون ربات";
     return;
   }
-  const data = await api(`/api/portal/settings?botId=${encodeURIComponent(botId)}`);
+  const data = await api(`/api/portal/settings?botId=${encodeURIComponent(botId)}`, { cacheTtl: 30000 });
   state.settings = data.settings || {};
   const settings = state.settings;
   $("#settingsBotBadge").textContent = data.bot?.username ? `@${data.bot.username}` : botId;
@@ -388,37 +390,62 @@ async function loadSettings() {
 }
 
 $("#settingsBotSelect").addEventListener("change", () => loadSettings().catch((error) => toast(error.message, "error")));
-$("#settingsForm").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const button = event.target.querySelector("button[type=submit]");
-  if (button.disabled) return;
-  button.disabled = true;
-  button.textContent = "در حال ذخیره…";
+let portalSettingsTimer = null;
+let pendingPortalSettings = null;
+let portalSettingsSaving = false;
+
+function queuePortalSettings(body, button) {
+  pendingPortalSettings = body;
+  if (button) {
+    button.disabled = true;
+    button.textContent = "در حال ذخیره…";
+  }
+  if (portalSettingsTimer) clearTimeout(portalSettingsTimer);
+  portalSettingsTimer = setTimeout(flushPortalSettings, 450);
+}
+
+async function flushPortalSettings() {
+  portalSettingsTimer = null;
+  if (portalSettingsSaving || !pendingPortalSettings) return;
+  const body = pendingPortalSettings;
+  pendingPortalSettings = null;
+  portalSettingsSaving = true;
+  const button = $("#settingsForm")?.querySelector("button[type=submit]");
   try {
-    const botId = $("#settingsBotSelect").value;
-    await api("/api/portal/settings", {
-      method: "PUT",
-      body: {
-        botId,
-        settings: {
-          secretary_enabled: $("#setSecretary").value === "1",
-          notify_admin: $("#setNotify").value === "1",
-          timezone: $("#setTimezone").value.trim(),
-          admin_chat_id: $("#setAdminChat").value.trim(),
-          greeting_message: $("#setGreeting").value,
-          ack_message: $("#setAck").value,
-          away_message: $("#setAway").value,
-          work_hours: collectHours(),
-        },
-      },
-    });
+    await api("/api/portal/settings", { method: "PUT", body });
     toast("تنظیمات این ربات ذخیره شد");
   } catch (error) {
     toast(error.message, "error");
   } finally {
-    button.disabled = false;
-    button.textContent = "ذخیره تنظیمات";
+    portalSettingsSaving = false;
+    if (button) {
+      button.disabled = false;
+      button.textContent = "ذخیره تنظیمات";
+    }
+    if (pendingPortalSettings) queuePortalSettings(pendingPortalSettings, button);
   }
+}
+
+$("#settingsForm").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const button = event.target.querySelector("button[type=submit]");
+  const botId = $("#settingsBotSelect").value;
+  queuePortalSettings(
+    {
+      botId,
+      settings: {
+        secretary_enabled: $("#setSecretary").value === "1",
+        notify_admin: $("#setNotify").value === "1",
+        timezone: $("#setTimezone").value.trim(),
+        admin_chat_id: $("#setAdminChat").value.trim(),
+        greeting_message: $("#setGreeting").value,
+        ack_message: $("#setAck").value,
+        away_message: $("#setAway").value,
+        work_hours: collectHours(),
+      },
+    },
+    button
+  );
 });
 
 async function loadRules() {
@@ -429,7 +456,7 @@ async function loadRules() {
     renderRules();
     return;
   }
-  const data = await api(`/api/portal/rules?botId=${encodeURIComponent(botId)}`);
+  const data = await api(`/api/portal/rules?botId=${encodeURIComponent(botId)}`, { cacheTtl: 30000 });
   state.rules = data.rules || [];
   renderRules();
 }
@@ -601,7 +628,7 @@ async function loadInbox() {
   if (state.activeBotId) params.set("botId", state.activeBotId);
   const query = $("#inboxSearch").value.trim();
   if (query) params.set("q", query);
-  const data = await api(`/api/portal/conversations?${params}`);
+  const data = await api(`/api/portal/conversations?${params}`, { cacheTtl: 15000 });
   state.conversations = data.conversations || [];
   $("#navUnread").textContent = num(state.conversations.reduce((sum, item) => sum + Number(item.unread || 0), 0));
   $("#navUnread").classList.toggle("hidden", !state.conversations.some((item) => item.unread > 0));
@@ -634,7 +661,7 @@ $("#inboxSearch").addEventListener("input", () => {
 });
 
 async function openConversation(chatId, botId) {
-  const data = await api(`/api/portal/conversations/${chatId}/messages?botId=${encodeURIComponent(botId)}`);
+  const data = await api(`/api/portal/conversations/${chatId}/messages?botId=${encodeURIComponent(botId)}`, { cacheTtl: 15000 });
   state.activeConversation = data.contact;
   state.activeConversation.chatId = chatId;
   state.activeConversation.botId = botId;
@@ -809,7 +836,7 @@ function updateRenewAmount() {
 }
 
 async function loadBilling() {
-  const data = await api("/api/portal/billing");
+  const data = await api("/api/portal/billing", { cacheTtl: 30000 });
   state.billing = data;
   state.customer = data.customer || state.customer;
   renderBilling(data);
