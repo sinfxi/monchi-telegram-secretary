@@ -1110,6 +1110,11 @@ async function readJson(request) {
 
 const SETTINGS_CACHE_TTL_MS = 5000;
 let settingsCache = null;
+// Health guardian (cron + /healthz): how long to wait before re-alerting about
+// an already-unhealthy bot, and how many pending webhook updates count as a
+// backlog worth paging the admin about.
+const HEALTH_ALERT_COOLDOWN_MS = 30 * 60 * 1000;
+const HEALTH_PENDING_BACKLOG_THRESHOLD = 25;
 // Per-bot overrides and the resolved main token change rarely; short caches keep
 // those D1 reads off the per-message path and every save clears them.
 const BOT_SETTINGS_CACHE_TTL_MS = 5000;
@@ -10944,7 +10949,7 @@ async function checkBotHealth(env) {
   const hookSecret = String(settings.webhook_secret || "").trim();
   const adminId = Number(settings.admin_chat_id || 0);
   const now = Date.now();
-  const pendingThreshold = 25;
+  const pendingThreshold = HEALTH_PENDING_BACKLOG_THRESHOLD;
 
   let status = "ok";
   let tokenInvalid = false;
@@ -10992,7 +10997,7 @@ async function checkBotHealth(env) {
 
   const previousStatus = String(settings.bot_health_status || "unknown");
   const lastAlerted = Number(settings.bot_health_alerted_at || 0);
-  const cooldownMs = 30 * 60 * 1000;
+  const cooldownMs = HEALTH_ALERT_COOLDOWN_MS;
 
   await saveSettings(env, {
     bot_health_status: status,
