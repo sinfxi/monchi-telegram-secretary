@@ -10712,16 +10712,21 @@ async function publicConfigPayload(env) {
   const tokenConfigured = Boolean(
     String(settings.main_bot_token || "").trim() || String(env.TELEGRAM_BOT_TOKEN || "").trim()
   );
-  const [business, botsOnline] = await env.DB.batch([
+  // Single source of truth: the main bot lives in settings/env (main_bot_token /
+  // TELEGRAM_BOT_TOKEN) and is never a row in the bots table (promote deletes
+  // the duplicate). Extra bots live in the bots table. botsOnline therefore
+  // counts the main bot when its token is configured, plus online extras.
+  const [business, extraBotsOnline] = await env.DB.batch([
     env.DB.prepare("SELECT 1 AS ok FROM business_connections WHERE is_enabled = 1 LIMIT 1"),
     env.DB.prepare("SELECT COUNT(*) AS c FROM bots WHERE status = 'online'"),
   ]);
+  const extraOnline = Number((extraBotsOnline.results || [])[0]?.c || 0);
   return {
     brand: settings.site_brand || "منشی",
     botUsername: settings.bot_username || "",
     tokenConfigured,
     businessConnected: tokenConfigured && Boolean((business.results || [])[0]),
-    botsOnline: Number((botsOnline.results || [])[0]?.c || 0),
+    botsOnline: (tokenConfigured ? 1 : 0) + extraOnline,
     secretary: settings.secretary_enabled === "1",
     demoMode: String(env.DEMO_MODE || "").trim() === "1",
     site: sitePublicSettings(settings),
