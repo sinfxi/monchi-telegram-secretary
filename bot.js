@@ -162,6 +162,9 @@ const DEFAULTS = {
   // getMe answer replaces it on connect.
   bot_username: "fxibot1_bot",
   session_epoch: "initial",
+  // Bumped by the admin cache button; every isolate compares it before serving
+  // a memoised value, so one clear reaches all of them within a few seconds.
+  cache_epoch: "",
   // Public site content and owner-controlled switches (the site panel edits
   // these; the landing page reads them from /api/public/config).
   site_title: "منشی | پاسخگویی تلگرام از حساب خودت",
@@ -1049,12 +1052,13 @@ function edgeCacheStore() {
 const edgeJsonMemo = new Map();
 const EDGE_JSON_MAX_ENTRIES = 32;
 
-async function edgeCachedJson(request, ctx, ttlSeconds, build) {
+async function edgeCachedJson(env, request, ctx, ttlSeconds, build) {
   const url = new URL(request.url);
   const ttlMs = ttlSeconds * 1000;
   const now = Date.now();
+  const epoch = await getCacheEpoch(env);
   const memo = edgeJsonMemo.get(url.pathname);
-  if (memo && now - memo.at < ttlMs) return memo.response.clone();
+  if (memo && memo.epoch === epoch && now - memo.at < ttlMs) return memo.response.clone();
 
   // The Cache API is best effort: on hosts that reject it, the request must
   // still be answered from the database instead of failing.
@@ -1063,7 +1067,11 @@ async function edgeCachedJson(request, ctx, ttlSeconds, build) {
   if (store) {
     try {
       const hit = await store.match(key);
-      if (hit) return hit;
+      if (hit) {
+        // A response stamped with an older epoch is from before the last clear.
+        if ((hit.headers.get("x-cache-epoch") || "") === epoch) return hit;
+        await store.delete(key);
+      }
     } catch {
       /* fall through to a fresh answer */
     }
@@ -1071,9 +1079,10 @@ async function edgeCachedJson(request, ctx, ttlSeconds, build) {
 
   const response = json(await build(), 200, {
     "cache-control": `public, max-age=${ttlSeconds}, stale-while-revalidate=${ttlSeconds * 2}`,
+    "x-cache-epoch": epoch,
   });
   if (edgeJsonMemo.size > EDGE_JSON_MAX_ENTRIES) edgeJsonMemo.clear();
-  edgeJsonMemo.set(url.pathname, { at: now, response: response.clone() });
+  edgeJsonMemo.set(url.pathname, { at: now, epoch, response: response.clone() });
   if (store) {
     try {
       const put = store.put(key, response.clone());
@@ -1107,11 +1116,32 @@ const BOT_SETTINGS_CACHE_TTL_MS = 5000;
 let botSettingsCache = new Map();
 const BOT_TOKEN_CACHE_TTL_MS = 30000;
 let botTokenCache = null;
+// The clear button stores a new epoch in D1. Each isolate re-reads it at most
+// every few seconds and drops any memo stamped with an older value, so one
+// clear reaches every isolate without a D1 read on every cached request.
+const CACHE_EPOCH_TTL_MS = 3000;
+let cacheEpoch = null;
+
+async function getCacheEpoch(env) {
+  const now = Date.now();
+  if (cacheEpoch && cacheEpoch.db === env.DB && now - cacheEpoch.at < CACHE_EPOCH_TTL_MS) {
+    return cacheEpoch.value;
+  }
+  let value = "";
+  try {
+    const row = await env.DB.prepare("SELECT value FROM settings WHERE key = 'cache_epoch'").first();
+    value = String(row?.value || "");
+  } catch {
+    value = "";
+  }
+  cacheEpoch = { db: env.DB, at: now, value };
+  return value;
+}
 
 async function resolveMainBotToken(env) {
   const now = Date.now();
   if (botTokenCache && botTokenCache.db === env.DB && now - botTokenCache.at < BOT_TOKEN_CACHE_TTL_MS) {
-    return botTokenCache.value;
+    if (botTokenCache.epoch === (await getCacheEpoch(env))) return botTokenCache.value;
   }
   let token = "";
   try {
@@ -1119,7 +1149,7 @@ async function resolveMainBotToken(env) {
     token = String(settings.main_bot_token || "").trim();
   } catch {}
   if (!token) token = String(env.TELEGRAM_BOT_TOKEN || "").trim();
-  botTokenCache = { db: env.DB, at: now, value: token };
+  botTokenCache = { db: env.DB, at: now, value: token, epoch: await getCacheEpoch(env) };
   return token;
 }
 
@@ -1137,10 +1167,10 @@ async function getSettings(env) {
 async function getSettingsCached(env) {
   const now = Date.now();
   if (settingsCache && settingsCache.db === env.DB && now - settingsCache.at < SETTINGS_CACHE_TTL_MS) {
-    return { ...settingsCache.value };
+    if (settingsCache.epoch === (await getCacheEpoch(env))) return { ...settingsCache.value };
   }
   const settings = await getSettings(env);
-  settingsCache = { db: env.DB, at: now, value: settings };
+  settingsCache = { db: env.DB, at: now, value: settings, epoch: await getCacheEpoch(env) };
   return { ...settings };
 }
 
@@ -1163,11 +1193,19 @@ async function saveSettings(env, patch) {
 
 // One place to drop every in-isolate memo the bot keeps. Saving a setting
 // clears the ones it affects; the admin button clears all of them at once.
-function clearRuntimeCaches() {
+async function clearRuntimeCaches(env) {
+  const next = randomHex(16);
+  try {
+    await saveSettings(env, { cache_epoch: next });
+  } catch {
+    /* a failed write must not stop the local clear */
+  }
   settingsCache = null;
   botSettingsCache.clear();
   botTokenCache = null;
   edgeJsonMemo.clear();
+  cacheEpoch = { db: env.DB, at: Date.now(), value: next };
+  return next;
 }
 
 function runtimeCacheStats() {
@@ -1176,6 +1214,7 @@ function runtimeCacheStats() {
     botSettings: botSettingsCache.size,
     botToken: botTokenCache ? 1 : 0,
     publicJson: edgeJsonMemo.size,
+    epoch: cacheEpoch?.value || "",
   };
 }
 
@@ -1204,7 +1243,12 @@ async function getSettingsForBot(env, botId = "main") {
   const now = Date.now();
   const cached = botSettingsCache.get(botId);
   let overrides;
-  if (cached && cached.db === env.DB && now - cached.at < BOT_SETTINGS_CACHE_TTL_MS) {
+  if (
+    cached &&
+    cached.db === env.DB &&
+    now - cached.at < BOT_SETTINGS_CACHE_TTL_MS &&
+    cached.epoch === (await getCacheEpoch(env))
+  ) {
     overrides = cached.value;
   } else {
     const { results } = await env.DB.prepare(
@@ -1216,7 +1260,7 @@ async function getSettingsForBot(env, botId = "main") {
     for (const row of results || []) {
       if (CUSTOMER_SETTING_KEYS.includes(row.key)) overrides[row.key] = row.value;
     }
-    botSettingsCache.set(botId, { db: env.DB, at: now, value: overrides });
+    botSettingsCache.set(botId, { db: env.DB, at: now, value: overrides, epoch: await getCacheEpoch(env) });
   }
   return { ...settings, ...overrides, admin_chat_id: "", webhook_secret: "" };
 }
@@ -7499,11 +7543,32 @@ async function escalateUrgent(env, settings, { chatId, from, text, botId, skipTa
   return true;
 }
 
+// Menus, commands, links, prices and anything with credentials or payment data
+// must arrive complete; only ordinary prose is shortened.
+const PROTECTED_REPLY =
+  /(?:رمز|پسورد|password|passcode|توکن|token|اعتبارنامه|کد ورود|کد تأیید|کد یکبار|OTP|شماره کارت|شماره حساب|شبا|IBAN|CVV|کد هدیه|کد پیگیری|فاکتور|واریز|پرداخت|مبلغ|قیمت)/i;
+const PROTECTED_COMMAND = /(^|\s)\/(?:start|help|id|stats|inbox|on|off|away|back|scope|block|approve|sales|plans|subscribe|fcoin|redeem)\b/i;
+const PROTECTED_LINK = /https?:\/\/|www\.|t\.me\//i;
+const MENU_LINE = /(^|\n)\s*(?:[•●▪◦\-–—*]|\d+[.)]|[۰-۹]+[.)])\s+\S/;
+
+function isProtectedReply(value) {
+  const body = String(value || "");
+  if (!body.trim()) return false;
+  if (PROTECTED_REPLY.test(body) || PROTECTED_COMMAND.test(body) || PROTECTED_LINK.test(body)) return true;
+  if (MENU_LINE.test(body) && body.split("\n").filter((line) => line.trim()).length >= 3) return true;
+  const lines = body.split("\n").filter((line) => line.trim());
+  // A heading followed by a list is a menu even when it uses plain lines.
+  if (lines.length >= 4 && /[:：]\s*$/.test(lines[0].trim())) return true;
+  // Long digit runs are ids, card tails or phone numbers, not prose.
+  if (/\d{8,}/.test(body)) return true;
+  return false;
+}
+
 // Keeps a long rule/AI answer readable in a chat bubble: cut on a sentence edge
 // instead of mid-word when the owner asked for concise replies.
 function conciseText(value, limit = 420) {
   const body = String(value || "").trim();
-  if (body.length <= limit) return body;
+  if (body.length <= limit || isProtectedReply(body)) return body;
   const cut = body.slice(0, limit);
   const stop = Math.max(cut.lastIndexOf("."), cut.lastIndexOf("!"), cut.lastIndexOf("؟"), cut.lastIndexOf("\n"));
   return (stop > limit * 0.55 ? cut.slice(0, stop) : cut).trim() + "…";
@@ -10205,9 +10270,9 @@ async function handleAdminApi(request, env, url, session = null, ctx = null) {
   }
   if (path === "/api/admin/cache" && method === "GET") return json({ ok: true, ...runtimeCacheStats() });
   if (path === "/api/admin/cache/clear" && method === "POST") {
-    clearRuntimeCaches();
+    const epoch = await clearRuntimeCaches(env);
     await logAudit(env, "cache.clear", "all", clientIp(request));
-    return json({ ok: true, clearedAt: Date.now(), ...runtimeCacheStats() });
+    return json({ ok: true, clearedAt: Date.now(), epoch, ...runtimeCacheStats() });
   }
   if (path === "/api/admin/settings" && method === "GET") return json(await adminSettings(env));
   if (path === "/api/admin/settings" && method === "PUT") return json(await adminSaveSettings(request, env));
@@ -10647,7 +10712,7 @@ async function handleApi(request, env, url, ctx) {
     else maybeUpdateBioClock(env).catch(() => {});
     // The landing strip must never fail because of an optional cache layer.
     try {
-      return await edgeCachedJson(request, ctx, 30, () => publicConfigPayload(env));
+      return await edgeCachedJson(env, request, ctx, 30, () => publicConfigPayload(env));
     } catch (error) {
       console.error("public config failed:", error?.message || error);
       return json(await publicConfigPayload(env), 200, { "cache-control": "no-store" });
@@ -10658,7 +10723,7 @@ async function handleApi(request, env, url, ctx) {
 
   if (path === "/api/public/plans" && method === "GET") {
     try {
-      return await edgeCachedJson(request, ctx, 60, () => publicPlans(env));
+      return await edgeCachedJson(env, request, ctx, 60, () => publicPlans(env));
     } catch (error) {
       console.error("public plans failed:", error?.message || error);
       return json(await publicPlans(env), 200, { "cache-control": "no-store" });
@@ -10919,4 +10984,4 @@ export default {
   },
 };
 
-export { maybeUpdateBioClock };
+export { maybeUpdateBioClock, conciseText, isProtectedReply, clearRuntimeCaches, runtimeCacheStats };
