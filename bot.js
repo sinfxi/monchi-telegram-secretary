@@ -1115,6 +1115,7 @@ let settingsCache = null;
 // backlog worth paging the admin about.
 const HEALTH_ALERT_COOLDOWN_MS = 30 * 60 * 1000;
 const HEALTH_PENDING_BACKLOG_THRESHOLD = 25;
+const HEALTH_REPAIR_COOLDOWN_MS = 5 * 60 * 1000;
 // Per-bot overrides and the resolved main token change rarely; short caches keep
 // those D1 reads off the per-message path and every save clears them.
 const BOT_SETTINGS_CACHE_TTL_MS = 5000;
@@ -10988,9 +10989,65 @@ async function checkBotHealth(env) {
       pending = Number(health.pending || 0);
       lastError = String(health.lastError || health.error || "").slice(0, 300);
       issue = String(health.issue || "");
+
+      // Auto-repair: a stale webhook (url mismatch / missing secret / 401) is
+      // the most common silent-failure mode. Try to re-register it from the
+      // saved public origin instead of only paging the admin. Throttled so we
+      // do not hammer Telegram on every cron tick.
+      const repairOrigin = String(settings.public_origin || "").trim().replace(/\/+$/, "");
+      const lastRepairAt = Number(settings.bot_health_repaired_at || 0);
+      const repairDue = !lastRepairAt || now - lastRepairAt > HEALTH_REPAIR_COOLDOWN_MS;
+      let autoRepaired = false;
+      if (health.stale && !health.tokenInvalid && hookSecret && repairOrigin && repairDue) {
+        await saveSettings(env, { bot_health_repaired_at: String(now) });
+        try {
+          const webhook = await tg(
+            env,
+            "setWebhook",
+            {
+              url: `${repairOrigin}/api/tg/${hookSecret}`,
+              secret_token: hookSecret,
+              allowed_updates: ALLOWED_UPDATES,
+              drop_pending_updates: false,
+            },
+            token
+          );
+          if (webhook.ok) {
+            const me2 = await tg(env, "getMe", {}, token);
+            const uname = me2.ok ? String(me2.result?.username || "").trim() : "";
+            if (uname) {
+              meUsername = uname;
+              await saveSettings(env, { bot_username: uname });
+            }
+            const recheck = await webhookHealth(env, token, hookSecret);
+            webhookConfigured = Boolean(recheck.checked && recheck.configured);
+            pending = Number(recheck.pending || 0);
+            lastError = String(recheck.lastError || recheck.error || "").slice(0, 300);
+            issue = String(recheck.issue || "");
+            autoRepaired =
+              !recheck.tokenInvalid &&
+              !(recheck.stale || recheck.issue) &&
+              !(pending > pendingThreshold);
+            await logAudit(
+              env,
+              "bot.health.repair",
+              autoRepaired ? "auto-repaired stale webhook" : `repair incomplete: ${lastError || issue}`,
+              "cron"
+            );
+          } else {
+            lastError = String(webhook.description || "setWebhook ناموفق بود.").slice(0, 300);
+            await logAudit(env, "bot.health.repair", `setWebhook failed: ${lastError}`, "cron");
+          }
+        } catch (err) {
+          await logAudit(env, "bot.health.repair", `error: ${String(err?.message || err).slice(0, 200)}`, "cron");
+        }
+      }
+
       if (health.tokenInvalid) {
         tokenInvalid = true;
         status = "degraded";
+      } else if (autoRepaired) {
+        status = "ok";
       } else if (health.stale || issue) {
         status = "degraded";
       } else if (pending > pendingThreshold) {
