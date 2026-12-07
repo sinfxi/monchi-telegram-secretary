@@ -243,30 +243,58 @@ function toast(message, type = "success") {
   }, 4200);
 }
 
-async function api(path, { method = "GET", body } = {}) {
+// In-flight dedup + short-lived GET cache to cut duplicate server hits.
+const __adminApiCache = new Map();
+const __adminApiInFlight = new Map();
+function __adminCacheKey(path) { return `GET ${path}`; }
+
+async function api(path, { method = "GET", body, cacheTtl = 0 } = {}) {
   const isForm = typeof FormData !== "undefined" && body instanceof FormData;
-  const response = await fetch(path, {
-    method,
-    credentials: "same-origin",
-    headers: body && !isForm ? { "content-type": "application/json" } : {},
-    body: body ? (isForm ? body : JSON.stringify(body)) : undefined,
-  });
-  let data = {};
+  const key = `${method} ${path}`;
+  // Only GETs are cacheable/dedupable; mutations must always reach the server.
+  if (method === "GET" && __adminApiInFlight.has(key)) {
+    return __adminApiInFlight.get(key);
+  }
+  if (method === "GET" && cacheTtl > 0) {
+    const cached = __adminApiCache.get(key);
+    if (cached && cached.exp > Date.now()) return cached.data;
+  }
+  const promise = (async () => {
+    const response = await fetch(path, {
+      method,
+      credentials: "same-origin",
+      headers: body && !isForm
+        ? { "content-type": "application/json", accept: "application/json" }
+        : { accept: "application/json" },
+      body: body ? (isForm ? body : JSON.stringify(body)) : undefined,
+    });
+    const ct = String(response.headers.get("content-type") || "");
+    let data = {};
+    try {
+      data = ct.includes("application/json") ? await response.json() : { message: await response.text() };
+    } catch {
+      data = {};
+    }
+    if (response.status === 401 && path !== "/api/auth/login") {
+      showLogin();
+      throw new Error("نشست شما منقضی شده است. دوباره وارد شوید.");
+    }
+    if (!response.ok) {
+      const error = new Error(data.message || data.error || "خطای سرور");
+      error.status = response.status;
+      throw error;
+    }
+    if (method === "GET" && cacheTtl > 0) {
+      __adminApiCache.set(key, { data, exp: Date.now() + cacheTtl });
+    }
+    return data;
+  })();
+  if (method === "GET") __adminApiInFlight.set(key, promise);
   try {
-    data = await response.json();
-  } catch {
-    data = {};
+    return await promise;
+  } finally {
+    if (method === "GET") __adminApiInFlight.delete(key);
   }
-  if (response.status === 401 && path !== "/api/auth/login") {
-    showLogin();
-    throw new Error("نشست شما منقضی شده است. دوباره وارد شوید.");
-  }
-  if (!response.ok) {
-    const error = new Error(data.message || data.error || "خطای سرور");
-    error.status = response.status;
-    throw error;
-  }
-  return data;
 }
 
 /* ------------------------------------------------------------------ */
@@ -336,6 +364,7 @@ $("#loginForm").addEventListener("submit", async (event) => {
   const password = $("#loginPassword").value;
   const username = $("#loginUsername").value.trim();
   $("#loginError").textContent = "";
+  if (button.disabled) return;
   button.disabled = true;
   button.textContent = "در حال بررسی…";
   try {
@@ -1212,6 +1241,7 @@ async function addAiToken() {
     return;
   }
   const button = $("#addAiTokenBtn");
+  if (button.disabled) return;
   button.disabled = true;
   try {
     state.aiTokens = await api("/api/admin/ai-tokens", {
@@ -1239,6 +1269,7 @@ $("#addAiTokenBtn")?.addEventListener("click", addAiToken);
 
 $("#testAiTokenBtn")?.addEventListener("click", async () => {
   const button = $("#testAiTokenBtn");
+  if (button.disabled) return;
   button.disabled = true;
   button.textContent = "در حال تست…";
   try {
@@ -1272,6 +1303,7 @@ $("#aiTokensBody")?.addEventListener("click", async (event) => {
   const token = (state.aiTokens?.tokens || []).find((item) => Number(item.id) === id);
   if (!token) return;
   if (action === "delete" && !window.confirm(`توکن «${token.label || id}» حذف شود؟`)) return;
+  if (button.disabled) return;
   button.disabled = true;
   try {
     if (action === "test") {
@@ -1384,6 +1416,7 @@ async function loadSubscriptions() {
 $("#subsBody")?.addEventListener("click", async (event) => {
   const button = event.target.closest("[data-sub-action]");
   if (!button) return;
+  if (button.disabled) return;
   button.disabled = true;
   try {
     await api(`/api/admin/customers/${button.dataset.subId}/subscription`, {
@@ -1555,6 +1588,8 @@ $("#settingsForm").addEventListener("submit", async (event) => {
     cleanup_enabled: $("#cleanupMode").value === "auto" ? "1" : "0",
   };
 
+  if (button.disabled) return;
+  if (button.disabled) return;
   button.disabled = true;
   button.textContent = "در حال ذخیره…";
   if (newToken) payload.main_bot_token = newToken;
@@ -1562,6 +1597,7 @@ $("#settingsForm").addEventListener("submit", async (event) => {
     const data = await api("/api/admin/settings", { method: "PUT", body: { settings: payload } });
     state.settings = data.settings;
     renderSettings();
+    __adminApiCache.clear();
     await loadOverview();
     toast("تنظیمات ذخیره شد.");
   } catch (error) {
@@ -1717,6 +1753,7 @@ $("#ruleForm").addEventListener("submit", async (event) => {
     window_to: $("#ruleWindowTo").value,
   };
   const submit = $("#ruleForm button[type='submit']");
+  if (submit.disabled) return;
   submit.disabled = true;
   try {
     if (id) {
@@ -2012,6 +2049,7 @@ $("#replyForm").addEventListener("submit", async (event) => {
   const file = replyFile && replyFile.files && replyFile.files[0];
   if (!text && !file) return;
   const button = $("#replyForm button[type='submit']");
+  if (button.disabled) return;
   button.disabled = true;
   try {
     let result;
@@ -2145,6 +2183,7 @@ $("#addContactForm")?.addEventListener("submit", async (event) => {
   const query = $("#addContactQuery").value.trim();
   const name = $("#addContactName").value.trim();
   const button = $("#addContactBtn");
+  if (button.disabled) return;
   button.disabled = true;
   button.textContent = "در حال افزودن…";
   try {
@@ -2212,6 +2251,7 @@ $("#contactForm").addEventListener("submit", async (event) => {
   event.preventDefault();
   const chatId = Number($("#contactChatId").value);
   const submit = $("#contactForm button[type='submit']");
+  if (submit.disabled) return;
   submit.disabled = true;
   try {
     await api(`/api/admin/contacts/${chatId}/meta`, {
@@ -2617,6 +2657,7 @@ function renderProfiles() {
 
 $("#profileRefresh")?.addEventListener("click", async () => {
   const button = $("#profileRefresh");
+  if (button.disabled) return;
   button.disabled = true;
   try {
     await api("/api/admin/business/refresh", { method: "POST" });
@@ -2820,6 +2861,7 @@ $("#mainUserForm")?.addEventListener("submit", async (event) => {
   const name = $("#mainUserName").value.trim();
   const username = $("#mainUserUsername").value.trim();
   const button = $("#addMainUserBtn");
+  if (button.disabled) return;
   button.disabled = true;
   button.textContent = "در حال افزودن…";
   try {
@@ -2858,6 +2900,7 @@ $("#mainUsersList")?.addEventListener("click", async (event) => {
   }
   if (action === "reset" && !confirm("تنظیمات این کاربر به پیش‌فرض ادمین برگردد؟")) return;
   if (action === "remove" && !confirm("این کاربر از ربات اصلی حذف شود؟")) return;
+  if (button.disabled) return;
   button.disabled = true;
   try {
     if (action === "reset") {
@@ -2897,6 +2940,7 @@ $("#mainUsersList")?.addEventListener("submit", async (event) => {
     work_hours: JSON.stringify(userHours) === JSON.stringify(adminHours) ? null : userHours,
   };
   const button = form.querySelector('button[type="submit"]');
+  if (button.disabled) return;
   button.disabled = true;
   button.textContent = "در حال ذخیره…";
   try {
@@ -2916,6 +2960,7 @@ $("#addBotForm")?.addEventListener("submit", async (event) => {
   const token = $("#botToken").value.trim();
   const label = $("#botLabel").value.trim();
   const button = $("#addBotBtn");
+  if (button.disabled) return;
   button.disabled = true;
   button.textContent = "در حال ساخت…";
   try {
@@ -2937,6 +2982,7 @@ $("#botList")?.addEventListener("click", async (event) => {
   if (!button) return;
   const { botAction, botId } = button.dataset;
   if (botAction === "remove" && !confirm("این ربات حذف شود؟ وبهوکش هم برداشته می‌شود.")) return;
+  if (button.disabled) return;
   button.disabled = true;
   try {
     state.bots = await api(
@@ -2956,6 +3002,7 @@ $("#addCommand").addEventListener("click", () => addCommandRow());
 
 $("#connectBtn").addEventListener("click", async () => {
   const button = $("#connectBtn");
+  if (button.disabled) return;
   button.disabled = true;
   button.textContent = "در حال اتصال…";
   try {
@@ -2982,6 +3029,7 @@ $("#refreshBotBtn").addEventListener("click", async () => {
 $("#refreshBusinessBtn").addEventListener("click", async () => {
   const button = $("#refreshBusinessBtn");
   const label = button.textContent;
+  if (button.disabled) return;
   button.disabled = true;
   button.textContent = "در حال بررسی…";
   try {
@@ -3029,6 +3077,7 @@ $("#profileForm").addEventListener("submit", async (event) => {
     })
     .filter((item) => item.command && item.description);
 
+  if (button.disabled) return;
   button.disabled = true;
   button.textContent = "در حال اعمال…";
   try {
@@ -3122,6 +3171,7 @@ $("#broadcastBtn").addEventListener("click", async () => {
     : `این پیام همین حالا برای ${target} ارسال شود؟`;
   if (!window.confirm(question)) return;
   const button = $("#broadcastBtn");
+  if (button.disabled) return;
   button.disabled = true;
   button.textContent = "در حال ارسال…";
   try {
@@ -3192,6 +3242,7 @@ function renderTemplates() {
 $("#templateForm")?.addEventListener("submit", async (event) => {
   event.preventDefault();
   const submit = $("#templateForm button[type='submit']");
+  if (submit.disabled) return;
   submit.disabled = true;
   try {
     const id = Number($("#templateId")?.value || 0);
@@ -3338,6 +3389,7 @@ async function loadUsers() {
 $("#userForm")?.addEventListener("submit", async (event) => {
   event.preventDefault();
   const submit = $("#userForm button[type='submit']");
+  if (submit.disabled) return;
   submit.disabled = true;
   try {
     const data = await api("/api/admin/users", {
@@ -3610,6 +3662,7 @@ async function loadReceipts() {
 $("#customerForm")?.addEventListener("submit", async (event) => {
   event.preventDefault();
   const submit = $("#customerForm button[type='submit']");
+  if (submit.disabled) return;
   submit.disabled = true;
   try {
     const data = await api("/api/admin/customers", {
@@ -3645,6 +3698,7 @@ $("#customerCancel")?.addEventListener("click", resetCustomerForm);
 $("#billingSettingsForm")?.addEventListener("submit", async (event) => {
   event.preventDefault();
   const button = event.target.querySelector("button[type=submit]");
+  if (button.disabled) return;
   button.disabled = true;
   try {
     state.billing = await api("/api/admin/billing", {
@@ -4068,6 +4122,7 @@ async function loadSitePage() {
 async function saveSite(event) {
   event.preventDefault();
   const button = $("#siteSaveBtn");
+  if (button.disabled) return;
   button.disabled = true;
   $("#siteFormResult").textContent = "ذخیره…";
   try {

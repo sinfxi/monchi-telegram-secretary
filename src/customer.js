@@ -63,27 +63,50 @@ function toast(message, type = "success") {
   setTimeout(() => node.remove(), 4200);
 }
 
-async function api(path, { method = "GET", body } = {}) {
-  const response = await fetch(path, {
-    method,
-    credentials: "same-origin",
-    headers: body ? { "content-type": "application/json" } : {},
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  let data = {};
+const __customerApiCache = new Map();
+const __customerApiInFlight = new Map();
+
+async function api(path, { method = "GET", body, cacheTtl = 0 } = {}) {
+  const key = `${method} ${path}`;
+  if (method === "GET" && __customerApiInFlight.has(key)) {
+    return __customerApiInFlight.get(key);
+  }
+  if (method === "GET" && cacheTtl > 0) {
+    const cached = __customerApiCache.get(key);
+    if (cached && cached.exp > Date.now()) return cached.data;
+  }
+  const promise = (async () => {
+    const response = await fetch(path, {
+      method,
+      credentials: "same-origin",
+      headers: body ? { "content-type": "application/json", accept: "application/json" } : { accept: "application/json" },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const ct = String(response.headers.get("content-type") || "");
+    let data = {};
+    try {
+      data = ct.includes("application/json") ? await response.json() : { message: await response.text() };
+    } catch {
+      data = {};
+    }
+    if (response.status === 401 && path !== "/api/portal/login") {
+      showLogin();
+      throw new Error("نشست شما منقضی شده است. دوباره وارد شوید.");
+    }
+    if (!response.ok) {
+      throw new Error(data.message || data.error || "خطای سرور");
+    }
+    if (method === "GET" && cacheTtl > 0) {
+      __customerApiCache.set(key, { data, exp: Date.now() + cacheTtl });
+    }
+    return data;
+  })();
+  if (method === "GET") __customerApiInFlight.set(key, promise);
   try {
-    data = await response.json();
-  } catch {
-    data = {};
+    return await promise;
+  } finally {
+    if (method === "GET") __customerApiInFlight.delete(key);
   }
-  if (response.status === 401 && path !== "/api/portal/login") {
-    showLogin();
-    throw new Error("نشست شما منقضی شده است. دوباره وارد شوید.");
-  }
-  if (!response.ok) {
-    throw new Error(data.message || data.error || "خطای سرور");
-  }
-  return data;
 }
 
 function showLogin() {
@@ -124,6 +147,7 @@ $("#loginForm").addEventListener("submit", async (event) => {
   event.preventDefault();
   const button = $("#loginBtn");
   $("#loginError").textContent = "";
+  if (button.disabled) return;
   button.disabled = true;
   button.textContent = "در حال بررسی…";
   try {
@@ -367,6 +391,7 @@ $("#settingsBotSelect").addEventListener("change", () => loadSettings().catch((e
 $("#settingsForm").addEventListener("submit", async (event) => {
   event.preventDefault();
   const button = event.target.querySelector("button[type=submit]");
+  if (button.disabled) return;
   button.disabled = true;
   button.textContent = "در حال ذخیره…";
   try {
@@ -444,6 +469,7 @@ $("#ruleForm").addEventListener("submit", async (event) => {
   event.preventDefault();
   const button = event.target.querySelector("button[type=submit]");
   const label = button.textContent;
+  if (button.disabled) return;
   button.disabled = true;
   button.textContent = "در حال ذخیره…";
   try {
@@ -525,6 +551,7 @@ $("#rulesBody").addEventListener("click", async (event) => {
 $("#botForm").addEventListener("submit", async (event) => {
   event.preventDefault();
   const button = event.target.querySelector("button[type=submit]");
+  if (button.disabled) return;
   button.disabled = true;
   button.textContent = "در حال اتصال…";
   try {
@@ -552,6 +579,7 @@ $("#botsList").addEventListener("click", async (event) => {
   const action = button.dataset.botAction;
   const id = button.dataset.botId;
   if (action === "remove" && !confirm("این ربات و وبهوکش حذف شود؟")) return;
+  if (button.disabled) return;
   button.disabled = true;
   try {
     const data = await api(`/api/portal/bots/${encodeURIComponent(id)}${action === "remove" ? "" : `/${action}`}`, {
@@ -633,6 +661,7 @@ async function sendReply(event) {
   const text = input.value.trim();
   if (!text) return;
   const button = event.target.querySelector("button[type=submit]");
+  if (button.disabled) return;
   button.disabled = true;
   try {
     await api(`/api/portal/conversations/${state.activeConversation.chatId}/reply`, { method: "POST", body: { text } });
@@ -791,6 +820,7 @@ $("#renewMonths")?.addEventListener("change", updateRenewAmount);
 $("#renewForm")?.addEventListener("submit", async (event) => {
   event.preventDefault();
   const button = event.target.querySelector("button[type=submit]");
+  if (button.disabled) return;
   button.disabled = true;
   try {
     const data = await api("/api/portal/billing/invoice", {
@@ -810,6 +840,7 @@ $("#renewForm")?.addEventListener("submit", async (event) => {
 $("#proofForm")?.addEventListener("submit", async (event) => {
   event.preventDefault();
   const button = event.target.querySelector("button[type=submit]");
+  if (button.disabled) return;
   button.disabled = true;
   try {
     await api("/api/portal/billing/proof", {
@@ -858,6 +889,7 @@ $("#accountForm")?.addEventListener("submit", async (event) => {
   event.preventDefault();
   const button = event.target.querySelector("button[type=submit]");
   const label = button.textContent;
+  if (button.disabled) return;
   button.disabled = true;
   button.textContent = "در حال ذخیره…";
   try {
@@ -886,6 +918,7 @@ $("#passwordForm")?.addEventListener("submit", async (event) => {
   event.preventDefault();
   const button = event.target.querySelector("button[type=submit]");
   const label = button.textContent;
+  if (button.disabled) return;
   button.disabled = true;
   button.textContent = "در حال تغییر…";
   try {

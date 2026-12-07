@@ -115,15 +115,33 @@ try {
 /* ---------- live bot link ---------- */
 let siteConfigApplied = false;
 let liveConfigInFlight = false;
+// Short-lived client cache for the public config so a single visitor doesn't
+// hammer the server on every poll; revalidated in the background after TTL.
+let __publicConfigCache = { data: null, exp: 0 };
+async function fetchPublicConfig() {
+  if (__publicConfigCache.data && __publicConfigCache.exp > Date.now()) {
+    // Revalidate in background without blocking the UI.
+    if (__publicConfigCache.exp - Date.now() < 5000) {
+      fetch("/api/public/config", { headers: { accept: "application/json" } })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => { if (d) __publicConfigCache = { data: d, exp: Date.now() + 30000 }; })
+        .catch(() => {});
+    }
+    return __publicConfigCache.data;
+  }
+  const response = await fetch("/api/public/config", { headers: { accept: "application/json" } });
+  if (!response.ok) throw new Error("unavailable");
+  const data = await response.json();
+  __publicConfigCache = { data, exp: Date.now() + 30000 };
+  return data;
+}
 async function refreshLiveConfig() {
   if (document.hidden) return;
   if (liveConfigInFlight) return;
   liveConfigInFlight = true;
   const status = $("#botStatus");
   try {
-    const response = await fetch(`/api/public/config?_=${Date.now()}`, { headers: { accept: "application/json" }, cache: "no-store" });
-    if (!response.ok) throw new Error("unavailable");
-    const config = await response.json();
+    const config = await fetchPublicConfig();
     if (!siteConfigApplied) {
       applySiteConfig(config.site);
       siteConfigApplied = true;
