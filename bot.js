@@ -1095,13 +1095,28 @@ async function readJson(request) {
 /* storage helpers                                                     */
 /* ------------------------------------------------------------------ */
 
+const SETTINGS_CACHE_TTL_MS = 5000;
+let settingsCache = null;
+// Per-bot overrides and the resolved main token change rarely; short caches keep
+// those D1 reads off the per-message path and every save clears them.
+const BOT_SETTINGS_CACHE_TTL_MS = 5000;
+let botSettingsCache = new Map();
+const BOT_TOKEN_CACHE_TTL_MS = 30000;
+let botTokenCache = null;
+
 async function resolveMainBotToken(env) {
+  const now = Date.now();
+  if (botTokenCache && botTokenCache.db === env.DB && now - botTokenCache.at < BOT_TOKEN_CACHE_TTL_MS) {
+    return botTokenCache.value;
+  }
+  let token = "";
   try {
-    const settings = await getSettings(env);
-    const dbToken = String(settings.main_bot_token || "").trim();
-    if (dbToken) return dbToken;
+    const settings = await getSettingsCached(env);
+    token = String(settings.main_bot_token || "").trim();
   } catch {}
-  return String(env.TELEGRAM_BOT_TOKEN || "").trim();
+  if (!token) token = String(env.TELEGRAM_BOT_TOKEN || "").trim();
+  botTokenCache = { db: env.DB, at: now, value: token };
+  return token;
 }
 
 async function getSettings(env) {
@@ -1115,9 +1130,6 @@ async function getSettings(env) {
 // anyone edits them. This copy keeps one D1 round-trip out of every landing
 // view, sitemap and analytics hit, and every write through saveSettings clears
 // it, so the panel is never served a stale value after a change.
-const SETTINGS_CACHE_TTL_MS = 5000;
-let settingsCache = null;
-
 async function getSettingsCached(env) {
   const now = Date.now();
   if (settingsCache && settingsCache.db === env.DB && now - settingsCache.at < SETTINGS_CACHE_TTL_MS) {
@@ -1138,6 +1150,8 @@ async function saveSettings(env, patch) {
   );
   if (statements.length) await env.DB.batch(statements);
   settingsCache = null;
+  botSettingsCache.clear();
+  botTokenCache = null;
   // Public JSON is memoised per isolate; a saved setting must show up instantly.
   edgeJsonMemo.clear();
   return getSettings(env);
@@ -1161,18 +1175,26 @@ const CUSTOMER_SETTING_KEYS = [
 ];
 
 async function getSettingsForBot(env, botId = "main") {
-  const settings = await getSettings(env);
+  const settings = await getSettingsCached(env);
   if (!botId || botId === "main") return settings;
-  const { results } = await env.DB.prepare(
-    "SELECT key, value FROM bot_settings WHERE bot_id = ?"
-  )
-    .bind(botId)
-    .all();
-  const merged = { ...settings, admin_chat_id: "", webhook_secret: "" };
-  for (const row of results || []) {
-    if (CUSTOMER_SETTING_KEYS.includes(row.key)) merged[row.key] = row.value;
+  const now = Date.now();
+  const cached = botSettingsCache.get(botId);
+  let overrides;
+  if (cached && cached.db === env.DB && now - cached.at < BOT_SETTINGS_CACHE_TTL_MS) {
+    overrides = cached.value;
+  } else {
+    const { results } = await env.DB.prepare(
+      "SELECT key, value FROM bot_settings WHERE bot_id = ?"
+    )
+      .bind(botId)
+      .all();
+    overrides = {};
+    for (const row of results || []) {
+      if (CUSTOMER_SETTING_KEYS.includes(row.key)) overrides[row.key] = row.value;
+    }
+    botSettingsCache.set(botId, { db: env.DB, at: now, value: overrides });
   }
-  return merged;
+  return { ...settings, ...overrides, admin_chat_id: "", webhook_secret: "" };
 }
 
 async function saveBotSettings(env, botId, patch) {
@@ -1189,6 +1211,7 @@ async function saveBotSettings(env, botId, patch) {
       ).bind(botId, key, String(value), now)
     )
   );
+  botSettingsCache.delete(botId);
   return getSettingsForBot(env, botId);
 }
 
@@ -3657,7 +3680,8 @@ async function handleTelegramUpdate(env, update, ctx = {}) {
   const chatId = message.chat.id;
   if (botId === "main") {
     const mainUser = await mainBotUserRow(env, chatId);
-    if (mainUser) settings = await getMainBotUserSettings(env, chatId);
+    // Reuse the row we just read instead of selecting it a second time.
+    if (mainUser) settings = await getMainBotUserSettings(env, chatId, mainUser);
   }
   const from = message.from || {};
   const adminId = Number(settings.admin_chat_id || 0);
@@ -3709,15 +3733,18 @@ async function handleTelegramUpdate(env, update, ctx = {}) {
     return;
   }
 
-  const contact = await upsertContact(env, chatId, from, true, null, botId);
   const media = extractMedia(message);
-  await insertMessage(env, chatId, "in", text, "received", {
-    botId,
-    mediaType: media.type,
-    mediaFileId: media.fileId,
-    mediaMime: media.mime,
-    mediaName: media.name,
-  });
+  // Both writes are independent: one parallel round-trip instead of two.
+  const [contact] = await Promise.all([
+    upsertContact(env, chatId, from, true, null, botId),
+    insertMessage(env, chatId, "in", text, "received", {
+      botId,
+      mediaType: media.type,
+      mediaFileId: media.fileId,
+      mediaMime: media.mime,
+      mediaName: media.name,
+    }),
+  ]);
 
   // A photo/PDF sent to an owner bot is a payment receipt for the store flow.
   if ((message.photo || message.document) && (await handleSaleReceipt(env, message, { botId, token, settings }))) {
@@ -5510,12 +5537,12 @@ async function mainBotUserRow(env, chatId) {
   return env.DB.prepare("SELECT * FROM main_bot_users WHERE chat_id = ?").bind(id).first();
 }
 
-async function getMainBotUserSettings(env, chatId) {
-  const base = await getSettings(env);
-  const row = await mainBotUserRow(env, chatId);
-  if (!row) return base;
+async function getMainBotUserSettings(env, chatId, row = null) {
+  const base = await getSettingsCached(env);
+  const userRow = row || (await mainBotUserRow(env, chatId));
+  if (!userRow) return base;
   let overrides = {};
-  try { overrides = JSON.parse(row.settings_json || "{}") || {}; } catch { overrides = {}; }
+  try { overrides = JSON.parse(userRow.settings_json || "{}") || {}; } catch { overrides = {}; }
   return { ...base, ...overrides, admin_chat_id: base.admin_chat_id, webhook_secret: base.webhook_secret };
 }
 
@@ -7388,7 +7415,7 @@ async function captureLead(env, settings, { from, text, botId }) {
   return true;
 }
 
-async function escalateUrgent(env, settings, { chatId, from, text, botId }) {
+async function escalateUrgent(env, settings, { chatId, from, text, botId, skipTag = false }) {
   if (String(settings.feature_urgent || "1") !== "1") return false;
   const keywords = String(settings.urgent_keywords || "")
     .split(",")
@@ -7406,7 +7433,7 @@ async function escalateUrgent(env, settings, { chatId, from, text, botId }) {
     text: `🚨 پیام فوری (${hit})\n\n👤 ${who}${from?.username ? ` (@${from.username})` : ""}\n🆔 ${chatId}\n\n${String(text).slice(0, 800)}`,
     link_preview_options: { is_disabled: true },
   });
-  await autoTagContact(env, settings, { chatId, botId, text: hit });
+  if (!skipTag) await autoTagContact(env, settings, { chatId, botId, text: hit });
   return true;
 }
 
@@ -7422,9 +7449,13 @@ function repliesAllowed(settings, contact) {
 
 async function engageContact(env, settings, { chatId, from, text, botId, contact }) {
   if (!contact) return;
-  await autoTagContact(env, settings, { chatId, botId, text });
-  await captureLead(env, settings, { from, text, botId });
-  await escalateUrgent(env, settings, { chatId, from, text, botId });
+  // Independent follow-ups (tag, lead, escalation) run together; the tag pass
+  // happens here once, so escalation must not redo it.
+  await Promise.all([
+    autoTagContact(env, settings, { chatId, botId, text }),
+    captureLead(env, settings, { from, text, botId }),
+    escalateUrgent(env, settings, { chatId, from, text, botId, skipTag: true }),
+  ]);
 }
 
 /* ---- chats the bot sits in, and the cleanup of stale ones ---------- */

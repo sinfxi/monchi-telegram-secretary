@@ -94,6 +94,14 @@ await env.DB.prepare("UPDATE settings SET value = 'saleshooktest123' WHERE key =
 let result = await call("/api/auth/login", { method: "POST", body: { username: "1111", password: adminPassword } });
 const adminCookie = String(result.response.headers.get("set-cookie") || "").split(";")[0];
 
+// The settings above were written straight to D1; one panel save clears the
+// isolate cache so the webhook below reads them.
+await call("/api/admin/settings", {
+  method: "PUT",
+  body: { settings: { admin_chat_id: "555" } },
+  cookie: adminCookie,
+});
+
 // Create a sale and approve it to produce a customer account.
 sent.length = 0;
 await telegram({ update_id: ++updateId, message: { message_id: ++updateId, from: { id: 900, is_bot: false, first_name: "سارا", username: "sara" }, chat: { id: 900, type: "private" }, date: Math.floor(Date.now() / 1000), text: "/start" } });

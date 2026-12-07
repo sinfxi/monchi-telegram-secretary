@@ -116,6 +116,14 @@ let result = await call("/api/auth/login", {
 const adminCookie = String(result.response.headers.get("set-cookie") || "").split(";")[0];
 check("ورود مدیر با نام کاربری 1111 و رمز sinafxi", result.response.status === 200 && Boolean(adminCookie), JSON.stringify(result.data));
 
+// The settings above were written straight to D1; one panel save clears the
+// isolate cache so the webhook below reads them.
+await call("/api/admin/settings", {
+  method: "PUT",
+  body: { settings: { admin_chat_id: "555" } },
+  cookie: adminCookie,
+});
+
 sent.length = 0;
 await telegram(message(900, { id: 900, first_name: "سارا", username: "sara" }, { text: "/start" }));
 const menu = sent.find((item) => item.method === "sendMessage" && item.payload.chat_id === 900);
