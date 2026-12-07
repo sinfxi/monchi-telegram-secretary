@@ -10937,6 +10937,125 @@ function withAssetCache(path, response) {
   return new Response(response.body, { status: response.status, headers });
 }
 
+
+async function checkBotHealth(env) {
+  const settings = await getSettings(env);
+  const token = await resolveMainBotToken(env);
+  const hookSecret = String(settings.webhook_secret || "").trim();
+  const adminId = Number(settings.admin_chat_id || 0);
+  const now = Date.now();
+  const pendingThreshold = 25;
+
+  let status = "ok";
+  let tokenInvalid = false;
+  let webhookConfigured = false;
+  let pending = 0;
+  let lastError = "";
+  let issue = "";
+  let meOk = false;
+  let meUsername = String(settings.bot_username || "").trim();
+
+  if (!token) {
+    status = "degraded";
+    issue = "missing_token";
+    lastError = "توکن ربات اصلی تنظیم نشده است.";
+  } else {
+    const me = await tg(env, "getMe", {}, token);
+    if (!me.ok) {
+      status = "degraded";
+      const error = String(me.description || "بررسی توکن با خطا روبه‌رو شد.").slice(0, 300);
+      lastError = error;
+      tokenInvalid =
+        Number(me.code) === 401 ||
+        Number(me.code) === 404 ||
+        /unauthorized|not found/i.test(error);
+      issue = tokenInvalid ? "invalid_token" : "check_failed";
+    } else {
+      meOk = true;
+      meUsername = String(me.result?.username || meUsername).trim();
+      const health = await webhookHealth(env, token, hookSecret);
+      webhookConfigured = Boolean(health.checked && health.configured);
+      pending = Number(health.pending || 0);
+      lastError = String(health.lastError || health.error || "").slice(0, 300);
+      issue = String(health.issue || "");
+      if (health.tokenInvalid) {
+        tokenInvalid = true;
+        status = "degraded";
+      } else if (health.stale || issue) {
+        status = "degraded";
+      } else if (pending > pendingThreshold) {
+        status = "degraded";
+        issue = "pending_backlog";
+      }
+    }
+  }
+
+  const previousStatus = String(settings.bot_health_status || "unknown");
+  const lastAlerted = Number(settings.bot_health_alerted_at || 0);
+  const cooldownMs = 30 * 60 * 1000;
+
+  await saveSettings(env, {
+    bot_health_status: status,
+    bot_health_checked_at: String(now),
+    bot_health_token_invalid: tokenInvalid ? "1" : "0",
+    bot_health_webhook_configured: webhookConfigured ? "1" : "0",
+    bot_health_pending: String(pending),
+    bot_health_last_error: lastError,
+    bot_health_issue: issue,
+    bot_health_me_ok: meOk ? "1" : "0",
+    bot_health_me_username: meUsername,
+  });
+
+  const becameUnhealthy = status !== "ok" && previousStatus === "ok";
+  const stillUnhealthyDue = status !== "ok" && now - lastAlerted > cooldownMs;
+  const recovered = status === "ok" && previousStatus !== "ok" && previousStatus !== "unknown";
+
+  if (adminId && token && (becameUnhealthy || stillUnhealthyDue || recovered)) {
+    const text =
+      status !== "ok"
+        ? `⚠️ نگهبان سلامت ربات
+وضعیت: ${status}
+توکن: ${tokenInvalid ? "نامعتبر" : "معتبر"}
+وبهوک: ${webhookConfigured ? "ثبت شده" : "ثبت نشده/خطا"}
+مشکل: ${lastError || issue || "نامشخص"}
+pending: ${pending}`
+        : "✅ ربات اصلی دوباره سالم شد (توکن و وبهوک OK).";
+    try {
+      await tg(env, "sendMessage", { chat_id: adminId, text }, token);
+    } catch {}
+    await saveSettings(env, { bot_health_alerted_at: String(now) });
+  }
+
+  await logAudit(env, "bot.health", `${status} tokenInvalid=${tokenInvalid} pending=${pending} issue=${issue}`, "cron");
+}
+
+async function healthzPayload(env) {
+  const settings = await getSettingsCached(env);
+  const token = await resolveMainBotToken(env);
+  let d1Ok = false;
+  try {
+    await env.DB.prepare("SELECT 1").first();
+    d1Ok = true;
+  } catch {}
+  const checkedAt = Number(settings.bot_health_checked_at || 0);
+  const status = String(settings.bot_health_status || "unknown");
+  const overall =
+    !d1Ok ? "degraded" : status === "ok" ? "ok" : status === "unknown" ? "unknown" : "degraded";
+  return {
+    status: overall,
+    d1: d1Ok,
+    tokenConfigured: Boolean(token),
+    tokenInvalid: String(settings.bot_health_token_invalid || "") === "1",
+    webhookConfigured: String(settings.bot_health_webhook_configured || "") === "1",
+    webhookPending: Number(settings.bot_health_pending || 0),
+    lastError: String(settings.bot_health_last_error || "").slice(0, 300),
+    issue: String(settings.bot_health_issue || ""),
+    checkedAt: checkedAt || null,
+    botUsername: String(settings.bot_username || ""),
+  };
+}
+
+
 export default {
   // Cloudflare Cron Trigger (see wrangler.jsonc). Freebuff Sites has no cron, so
   // the dashboard also refreshes a stale connection lazily in adminOverview.
@@ -10948,6 +11067,9 @@ export default {
       await runFeatureJobs(env);
       await refreshBusinessConnections(env, { notify: true });
       await updateBioClock(env).catch(() => {});
+      await checkBotHealth(env).catch((error) =>
+        logAudit(env, "bot.health_failed", String(error?.message || error), "cron")
+      );
       await saveSettings(env, { business_checked_at: String(Date.now()) });
     } catch (error) {
       await logAudit(env, "business.check_failed", String(error?.message || error), "cron");
@@ -10957,6 +11079,10 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const path = url.pathname;
+
+    if (path === "/healthz" && (request.method === "GET" || request.method === "HEAD")) {
+      return json(await healthzPayload(env));
+    }
 
     try {
       if (path.startsWith("/api/")) {
