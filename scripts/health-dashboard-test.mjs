@@ -135,13 +135,58 @@ overview = await json("/api/admin/overview");
 check("dead count follows the queue rows", overview.data?.outbound?.dead === 0, String(overview.data?.outbound?.dead));
 check("dead letter reason survives queue cleanup", String(overview.data?.outbound?.lastDeadDetail || "").includes("still down"));
 
-// 4. Static guard: the dashboard still renders the card into these containers.
+// 4. Dead letters are actionable: requeue restarts the backoff, clear drops the
+//    rows, and both leave an audit entry behind.
+await env.DB.prepare(
+  `INSERT INTO outbound_retry(bot_id, method, payload, chat_id, attempts, next_attempt_at, last_error, state, created_at, updated_at)
+   VALUES ('main', 'sendMessage', ?, 557, 5, ?, 'Forbidden: bot was blocked', 'dead', ?, ?)`
+)
+  .bind(JSON.stringify({ chat_id: 557, text: "بازپخش" }), now, now, now)
+  .run();
+let action = await json("/api/admin/outbound/requeue", { method: "POST" });
+check("requeue succeeds", action.response.status === 200 && action.data?.requeued === 1, JSON.stringify(action.data));
+let row = await env.DB.prepare("SELECT state, attempts FROM outbound_retry WHERE chat_id = 557").first();
+check(
+  "requeued row waits for replay with a fresh attempt count",
+  row?.state === "pending" && Number(row?.attempts) === 0,
+  JSON.stringify(row)
+);
+let auditRow = await env.DB.prepare("SELECT detail FROM audit WHERE action = 'outbound.requeue' ORDER BY id DESC LIMIT 1").first();
+check("requeue is audited", Boolean(auditRow), JSON.stringify(auditRow));
+
+await env.DB.prepare(
+  `INSERT INTO outbound_retry(bot_id, method, payload, chat_id, attempts, next_attempt_at, last_error, state, created_at, updated_at)
+   VALUES ('main', 'sendMessage', ?, 558, 5, ?, 'chat not found', 'dead', ?, ?)`
+)
+  .bind(JSON.stringify({ chat_id: 558, text: "پاک‌شدنی" }), now, now, now)
+  .run();
+action = await json("/api/admin/outbound/clear", { method: "POST" });
+check("clear succeeds", action.response.status === 200 && action.data?.cleared === 1, JSON.stringify(action.data));
+row = await env.DB.prepare("SELECT COUNT(*) AS n FROM outbound_retry WHERE chat_id = 558").first();
+check("cleared dead letter is gone from the queue", Number(row?.n || 0) === 0, String(row?.n));
+auditRow = await env.DB.prepare("SELECT detail FROM audit WHERE action = 'outbound.clear' ORDER BY id DESC LIMIT 1").first();
+check("clear is audited", Boolean(auditRow), JSON.stringify(auditRow));
+overview = await json("/api/admin/overview");
+check("no dead letters are left after clearing", overview.data?.outbound?.dead === 0, String(overview.data?.outbound?.dead));
+
+// A signed-out caller must not be able to touch the queue.
+const signedIn = cookie;
+cookie = "";
+action = await json("/api/admin/outbound/clear", { method: "POST" });
+check("signed-out clear is rejected", action.response.status === 401, String(action.response.status));
+cookie = signedIn;
+
+// 5. Static guard: the dashboard still renders the card into these containers.
 const html = fs.readFileSync("admin.html", "utf8");
 for (const id of ["healthCard", "healthBadge", "healthStatus", "healthQueue"]) {
   check(`admin.html keeps #${id}`, html.includes(`id="${id}"`));
 }
 const adminJs = fs.readFileSync("src/admin.js", "utf8");
 check("admin.js renders the health card", /function renderHealth\(/.test(adminJs) && /renderHealth\(data\)/.test(adminJs));
+check(
+  "admin.js wires the dead-letter actions",
+  /data-action="outbound-requeue"/.test(adminJs) && /data-action="outbound-clear"/.test(adminJs)
+);
 
 globalThis.fetch = realFetch;
 db.close();

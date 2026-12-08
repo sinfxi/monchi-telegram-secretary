@@ -770,6 +770,13 @@ function renderHealth(data) {
     },
   ];
   const queue = $("#healthQueue");
+  const dead = Number(outbound.dead) || 0;
+  const deadActions = dead
+    ? `<div class="health-actions">
+          <button class="btn btn-soft" type="button" data-action="outbound-requeue">بازپخش دوبارهٔ ${formatNumber(dead)} پیام</button>
+          <button class="btn btn-soft" type="button" data-action="outbound-clear">پاک‌کردن dead-letter</button>
+        </div>`
+    : "";
   if (queue)
     queue.innerHTML = tiles
       .map(
@@ -779,7 +786,7 @@ function renderHealth(data) {
           <small>${esc(tile.hint)}</small>
         </div>`
       )
-      .join("");
+      .join("") + deadActions;
 }
 
 function renderDashboard() {
@@ -4099,6 +4106,22 @@ document.addEventListener("click", async (event) => {
       }
       renderDashboard();
       renderExtraBots();
+    } else if (action === "outbound-requeue" || action === "outbound-clear") {
+      const clear = action === "outbound-clear";
+      target.disabled = true;
+      try {
+        const data = await api(`/api/admin/outbound/${clear ? "clear" : "requeue"}`, { method: "POST" });
+        const count = clear ? Number(data.cleared || 0) : Number(data.requeued || 0);
+        await loadOverview();
+        toast(
+          clear
+            ? `${formatNumber(count)} dead-letter پاک شد.`
+            : `${formatNumber(count)} پیام دوباره در صف بازپخش قرار گرفت.`
+        );
+      } catch (error) {
+        target.disabled = false;
+        throw error;
+      }
     } else if (action === "dashboard-webhook") {
       target.disabled = true;
       target.textContent = "در حال ثبت…";

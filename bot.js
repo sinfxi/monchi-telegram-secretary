@@ -1568,6 +1568,28 @@ async function processOutboundRetries(env, limit = OUTBOUND_BATCH_SIZE) {
   return { sent, rescheduled, dead };
 }
 
+// A dead letter is a message Telegram never accepted. Requeueing resets the
+// attempt counter so the five backoff steps are available once more; clearing
+// drops the rows and leaves the audit entry as the record that they existed.
+async function adminRequeueDeadLetters(request, env) {
+  const now = Date.now();
+  const result = await env.DB.prepare(
+    "UPDATE outbound_retry SET state = 'pending', attempts = 0, next_attempt_at = ?, updated_at = ? WHERE state = 'dead'"
+  )
+    .bind(now, now)
+    .run();
+  const requeued = Number(result.meta?.changes || 0);
+  await logAudit(env, "outbound.requeue", `${requeued} dead letters`, clientIp(request));
+  return { ok: true, requeued, nextAttemptAt: now };
+}
+
+async function adminClearDeadLetters(request, env) {
+  const result = await env.DB.prepare("DELETE FROM outbound_retry WHERE state = 'dead'").run();
+  const cleared = Number(result.meta?.changes || 0);
+  await logAudit(env, "outbound.clear", `${cleared} dead letters`, clientIp(request));
+  return { ok: true, cleared };
+}
+
 // A registered webhook is not proof of a working one: Telegram keeps serving an
 // old URL (with an old secret) or keeps rejecting updates with 401. The main bot
 // and every extra bot go through this single check so the panel reports them the
@@ -10518,6 +10540,14 @@ async function handleAdminApi(request, env, url, session = null, ctx = null) {
     const epoch = await clearRuntimeCaches(env);
     await logAudit(env, "cache.clear", "all", clientIp(request));
     return json({ ok: true, clearedAt: Date.now(), epoch, ...runtimeCacheStats() });
+  }
+  if (path === "/api/admin/outbound/requeue" && method === "POST") {
+    if (!isAdmin) throw new ApiError(403, "مدیریت صف خروجی فقط برای نقش مدیر مجاز است.");
+    return json(await adminRequeueDeadLetters(request, env));
+  }
+  if (path === "/api/admin/outbound/clear" && method === "POST") {
+    if (!isAdmin) throw new ApiError(403, "مدیریت صف خروجی فقط برای نقش مدیر مجاز است.");
+    return json(await adminClearDeadLetters(request, env));
   }
   if (path === "/api/admin/settings" && method === "GET") return json(await adminSettings(env));
   if (path === "/api/admin/settings" && method === "PUT") return json(await adminSaveSettings(request, env));

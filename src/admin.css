@@ -2133,6 +2133,13 @@ code {
   color: var(--muted-2);
 }
 
+.health-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .hint-box {
   margin-top: 14px;
   padding: 13px 15px;
