@@ -187,6 +187,7 @@ check(
   "admin.js wires the dead-letter actions",
   /data-action="outbound-requeue"/.test(adminJs) && /data-action="outbound-clear"/.test(adminJs)
 );
+check("admin.js asks before clearing dead letters", /همهٔ dead-letterها پاک شوند/.test(adminJs));
 
 globalThis.fetch = realFetch;
 db.close();

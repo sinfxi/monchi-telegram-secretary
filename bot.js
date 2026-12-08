@@ -1491,14 +1491,21 @@ async function processOutboundRetries(env, limit = OUTBOUND_BATCH_SIZE) {
   )
     .bind(now, now, OUTBOUND_MAX_ATTEMPTS, staleCutoff)
     .run();
-  await env.DB.prepare(
+  const interruptedRows = await env.DB.prepare(
     "UPDATE outbound_retry SET state = 'dead', last_error = ?, updated_at = ? WHERE state = 'sending' AND attempts >= ? AND updated_at <= ?"
   )
     .bind("replay interrupted after the last attempt", now, OUTBOUND_MAX_ATTEMPTS, staleCutoff)
     .run();
+  const interrupted = Number(interruptedRows.meta?.changes || 0);
+  if (interrupted > 0) {
+    await notifyOwner(
+      env,
+      `⚠️ ${interrupted} پیام در حال ارسال رها شده بود و به dead-letter رفت.\n\nبازپخش وسط کار قطع شده بود؛ از پنل → کارت سلامت بررسی کنید.`
+    );
+  }
 
   const { results } = await env.DB.prepare(
-    "SELECT id, bot_id, method, payload, attempts FROM outbound_retry WHERE state = 'pending' AND next_attempt_at <= ? ORDER BY next_attempt_at ASC LIMIT ?"
+    "SELECT id, bot_id, method, payload, chat_id, attempts FROM outbound_retry WHERE state = 'pending' AND next_attempt_at <= ? ORDER BY next_attempt_at ASC LIMIT ?"
   )
     .bind(now, limit)
     .all();
@@ -1557,6 +1564,12 @@ async function processOutboundRetries(env, limit = OUTBOUND_BATCH_SIZE) {
         "outbound.dead",
         `id=${row.id} method=${row.method} attempts=${attempts} ${reason}`,
         "cron"
+      );
+      // The queue will not try this message again, so the owner has to learn
+      // about it without opening the panel.
+      await notifyOwner(
+        env,
+        `⚠️ پیام به dead-letter رسید\n\nمقصد: ${row.chat_id || "—"}\nمتد: ${row.method} · تلاش: ${attempts}\nخطا: ${reason}\n\nاز پنل → کارت سلامت می‌توانید دوباره بازپخش یا پاکش کنید.`
       );
     }
   }

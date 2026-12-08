@@ -4108,6 +4108,11 @@ document.addEventListener("click", async (event) => {
       renderExtraBots();
     } else if (action === "outbound-requeue" || action === "outbound-clear") {
       const clear = action === "outbound-clear";
+      if (
+        clear &&
+        !window.confirm("همهٔ dead-letterها پاک شوند؟ متن خطا در رویدادها می‌ماند، ولی دیگر در صف بازپخش نیستند.")
+      )
+        return;
       target.disabled = true;
       try {
         const data = await api(`/api/admin/outbound/${clear ? "clear" : "requeue"}`, { method: "POST" });

@@ -225,6 +225,36 @@ check("تعداد تلاش از سقف پنج عبور نمی‌کند", Number(
 const deadAudit = await env.DB.prepare("SELECT COUNT(*) AS n FROM audit WHERE action = 'outbound.dead'").first();
 check("رویداد outbound.dead در audit ثبت شده است", Number(deadAudit?.n || 0) >= 1, String(deadAudit?.n));
 
+/* 6b. The owner is warned on Telegram when a message becomes a dead letter. */
+const deadAlerts = delivered.filter(
+  (item) => Number(item.chat_id) === 900 && /dead-letter/.test(String(item.text))
+);
+check("هشدار dead-letter برای ادمین فرستاده می‌شود", deadAlerts.length === 1, String(deadAlerts.length));
+check(
+  "هشدار شامل مقصد و خطای تلگرام است",
+  /7105/.test(String(deadAlerts.at(-1)?.text || "")) &&
+    /Internal Server Error/i.test(String(deadAlerts.at(-1)?.text || "")),
+  String(deadAlerts.at(-1)?.text || "")
+);
+
+/* 6c. Without an admin chat id there is nobody to warn. */
+await saveSettings({ admin_chat_id: "" });
+chatMode.set(7108, "500");
+await post(privateMessage(208, 7108, "سلام"));
+await env.DB.prepare("UPDATE outbound_retry SET attempts = 4 WHERE chat_id = 7108").run();
+await makeDue(7108);
+const alertsBefore = deadAlerts.length;
+await runCron();
+row = await rowFor(7108);
+const alertsAfter = delivered.filter(
+  (item) => Number(item.chat_id) === 900 && /dead-letter/.test(String(item.text))
+).length;
+check(
+  "بدون شناسهٔ ادمین هشداری نمی‌رود",
+  row?.state === "dead" && alertsAfter === alertsBefore,
+  `state=${row?.state} alerts=${alertsBefore}->${alertsAfter}`
+);
+
 /* 7. A row claimed by a Worker that died mid-send is replayed on a later tick. */
 await env.DB.prepare(
   `INSERT INTO outbound_retry(
