@@ -117,6 +117,7 @@ result = await call("/api/admin/customers", {
   },
 });
 check("مشتری دوم برای آزمون تکراری‌بودن ساخته می‌شود", result.response.status === 200, JSON.stringify(result.data));
+const secondId = Number(result.data?.id || 0);
 
 result = await call("/api/admin/overview", { cookie: adminCookie });
 check(
@@ -284,6 +285,31 @@ result = await call("/api/portal/login", {
   body: { username: "accshop-new", password: customerPassword },
 });
 check("ورود با حساب حذف‌شده ممکن نیست", result.response.status === 401, String(result.response.status));
+
+// مسدودکردن مشتری باید نشست فعال او را بلافاصله باطل کند.
+result = await call("/api/portal/login", {
+  method: "POST",
+  body: { username: "secondshop", password: secondPassword },
+});
+const secondCookie = cookieOf(result);
+check("ورود مشتری دوم برقرار است", result.response.status === 200 && Boolean(secondCookie), JSON.stringify(result.data));
+
+result = await call("/api/admin/customers", {
+  method: "POST",
+  cookie: adminCookie,
+  body: { id: secondId, status: "suspended", username: "secondshop", name: "فروشگاه دوم", plan: "starter", price: 0, bot_limit: 1, expires_at: "2030-01-01" },
+});
+check("امنیت: مسدودسازی مشتری ذخیره می‌شود", result.response.status === 200, JSON.stringify(result.data));
+
+result = await call("/api/portal/session", { cookie: secondCookie });
+check("نشست مشتری مسدودشده باطل می‌شود", result.data?.authenticated !== true, JSON.stringify(result.data));
+
+// بازگرداندن وضعیت برای تمیزی (اختیاری)
+await call("/api/admin/customers", {
+  method: "POST",
+  cookie: adminCookie,
+  body: { id: secondId, status: "active", username: "secondshop", name: "فروشگاه دوم", plan: "starter", price: 0, bot_limit: 1, expires_at: "2030-01-01" },
+});
 
 globalThis.fetch = realFetch;
 db.close();
