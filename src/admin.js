@@ -2348,9 +2348,17 @@ async function toggleBlock(chatId) {
 /* contacts                                                            */
 /* ------------------------------------------------------------------ */
 
+function contactStatus(contact) {
+  if (contact.blocked) return "blocked";
+  if (state.settings?.reply_scope === "approved" && !contact.approved) return "pending";
+  return "active";
+}
+
 function renderContacts() {
   const query = normalizeText($("#contactSearch").value);
+  const statusFilter = $("#contactStatusFilter")?.value || "";
   const items = state.contacts.filter((contact) => {
+    if (statusFilter && contactStatus(contact) !== statusFilter) return false;
     if (!query) return true;
     return (
       normalizeText(contact.name).includes(query) ||
@@ -2362,6 +2370,7 @@ function renderContacts() {
   $("#contactsBody").innerHTML = items
     .map(
       (contact) => `<tr>
+        <td style="width:32px"><input type="checkbox" class="contact-select" data-chat="${contact.chatId}" ${state.selectedContacts && state.selectedContacts.has(String(contact.chatId)) ? "checked" : ""} />
         <td>
           <div class="cell-title"><span class="avatar">${initials(contact.name)}</span>${esc(contact.name)}${contact.blocked ? ' <span class="contact-pill danger">مسدود</span>' : ""}${!contact.blocked && state.settings?.reply_scope === "approved" && !contact.approved ? ' <span class="contact-pill">تأییدنشده</span>' : ""}${contact.namePending ? ' <span class="contact-pill pending" title="نام و نام کاربری هنوز از تلگرام دریافت نشده">در حال دریافت…</span>' : ""}</div>
           ${contact.note ? `<div class="cell-sub">${esc(contact.note)}</div>` : ""}
@@ -2441,6 +2450,45 @@ $("#addContactForm")?.addEventListener("submit", async (event) => {
 
 $("#contactSearch").addEventListener("input", renderContacts);
 $("#contactTagFilter")?.addEventListener("change", () => loadContacts().catch((error) => toast(error.message, "error")));
+$("#contactStatusFilter")?.addEventListener("change", renderContacts);
+$("#contactSelectAll")?.addEventListener("change", (event) => {
+  const checked = event.target.checked;
+  const visible = Array.from(document.querySelectorAll(".contact-select")).map((el) => el.dataset.chat);
+  visible.forEach((chat) => {
+    if (checked) state.selectedContacts.add(String(chat)); else state.selectedContacts.delete(String(chat));
+  });
+  document.querySelectorAll(".contact-select").forEach((el) => { el.checked = checked; });
+  updateContactBulkBar();
+});
+document.addEventListener("change", (event) => {
+  const target = event.target;
+  if (!target || !target.classList || !target.classList.contains("contact-select")) return;
+  const chat = target.dataset.chat;
+  if (target.checked) state.selectedContacts.add(String(chat)); else state.selectedContacts.delete(String(chat));
+  updateContactBulkBar();
+});
+function updateContactBulkBar() {
+  const bar = $("#contactBulkBar");
+  const count = $("#contactBulkCount");
+  if (!bar) return;
+  const n = state.selectedContacts.size;
+  if (count) count.textContent = `${n} مخاطب انتخاب شده`;
+  bar.classList.toggle("hidden", n === 0);
+}
+async function bulkBlockContacts(blocked) {
+  const chats = Array.from(state.selectedContacts);
+  if (!chats.length) return;
+  try {
+    await Promise.all(chats.map((chat) => api(`/api/admin/contacts/${chat}/block`, { method: "POST", body: { blocked } })));
+    state.selectedContacts.clear();
+    await loadContacts();
+    toast(blocked ? "مخاطبان انتخاب‌شده مسدود شدند." : "مسدودی مخاطبان انتخاب‌شده برداشته شد.");
+  } catch (error) { toast(error.message, "error"); }
+}
+$("#contactBulkBlock")?.addEventListener("click", () => bulkBlockContacts(true));
+$("#contactBulkUnblock")?.addEventListener("click", () => bulkBlockContacts(false));
+$("#contactBulkClear")?.addEventListener("click", () => { state.selectedContacts.clear(); document.querySelectorAll(".contact-select").forEach((el) => { el.checked = false; }); const sa = $("#contactSelectAll"); if (sa) sa.checked = false; updateContactBulkBar(); });
+
 
 $("#replyScope")?.addEventListener("change", async (event) => {
   const value = event.target.value === "approved" ? "approved" : "all";

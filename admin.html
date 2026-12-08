@@ -308,7 +308,13 @@
             <div class="grid-2">
               <article class="card">
                 <div class="card-head"><div><h2>اجرای قواعد</h2><p>پاسخ‌های خودکار به تفکیک قاعده در بازه</p></div></div>
-                <div class="table-wrap"><table class="table"><thead><tr><th>قاعده</th><th>اجرا</th></tr></thead><tbody id="analyticsRules"></tbody></table></div>
+                <div class="bulk-bar hidden" id="contactBulkBar">
+                <span id="contactBulkCount">۰ مخاطب انتخاب شده</span>
+                <button class="btn btn-danger btn-sm" type="button" id="contactBulkBlock">مسدودسازی انتخاب‌شده‌ها</button>
+                <button class="btn btn-secondary btn-sm" type="button" id="contactBulkUnblock">رفع مسدودی انتخاب‌شده‌ها</button>
+                <button class="btn btn-ghost btn-sm" type="button" id="contactBulkClear">لغو انتخاب</button>
+              </div>
+              <div class="table-wrap"><table class="table"><thead><tr><th>قاعده</th><th>اجرا</th></tr></thead><tbody id="analyticsRules"></tbody></table></div>
               </article>
               <article class="card">
                 <div class="card-head"><div><h2>خطاها</h2><p>خطاهای ثبت‌شده در رویدادهای همین بازه</p></div></div>
@@ -744,6 +750,12 @@
                     <option value="all">پاسخ به همه</option>
                     <option value="approved">فقط تأییدشده‌ها</option>
                   </select>
+                  <select id="contactStatusFilter" class="search-input" aria-label="فیلتر وضعیت">
+                    <option value="">همهٔ وضعیت‌ها</option>
+                    <option value="active">فعال</option>
+                    <option value="blocked">مسدود</option>
+                    <option value="pending">در انتظار تأیید</option>
+                  </select>
                   <select id="contactTagFilter" class="search-input" aria-label="فیلتر برچسب">
                     <option value="">همهٔ برچسب‌ها</option>
                   </select>
@@ -767,7 +779,7 @@
               </form>
               <div class="table-wrap">
                 <table class="table">
-                  <thead><tr><th>مخاطب</th><th>شناسه</th><th>برچسب‌ها</th><th>پیام‌ها</th><th>آخرین فعالیت</th><th>وضعیت</th><th></th></tr></thead>
+                  <thead><tr><th style="width:32px"><input type="checkbox" id="contactSelectAll" aria-label="انتخاب همه" /></th><th>مخاطب</th><th>شناسه</th><th>برچسب‌ها</th><th>پیام‌ها</th><th>آخرین فعالیت</th><th>وضعیت</th><th></th></tr></thead>
                   <tbody id="contactsBody"></tbody>
                 </table>
                 <div class="empty hidden" id="contactsEmpty">
