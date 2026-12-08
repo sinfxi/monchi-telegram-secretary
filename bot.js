@@ -11297,6 +11297,8 @@ async function checkBotHealth(env) {
   let issue = "";
   let meOk = false;
   let meUsername = String(settings.bot_username || "").trim();
+  let meId = String(settings.bot_health_me_id || "").trim();
+  let meFirstName = String(settings.bot_health_me_first_name || "").trim();
 
   if (!token) {
     status = "degraded";
@@ -11316,6 +11318,8 @@ async function checkBotHealth(env) {
     } else {
       meOk = true;
       meUsername = String(me.result?.username || meUsername).trim();
+      meId = String(me.result?.id || meId).trim();
+      meFirstName = String(me.result?.first_name || meFirstName).trim();
       const health = await webhookHealth(env, token, hookSecret);
       webhookConfigured = Boolean(health.checked && health.configured);
       pending = Number(health.pending || 0);
@@ -11350,6 +11354,16 @@ async function checkBotHealth(env) {
             if (uname) {
               meUsername = uname;
               await saveSettings(env, { bot_username: uname });
+            }
+            const uid2 = me2.ok ? String(me2.result?.id || "").trim() : "";
+            const fname2 = me2.ok ? String(me2.result?.first_name || "").trim() : "";
+            if (uid2) meId = uid2;
+            if (fname2) meFirstName = fname2;
+            if (uid2 || fname2) {
+              await saveSettings(env, {
+                ...(uid2 ? { bot_health_me_id: uid2 } : {}),
+                ...(fname2 ? { bot_health_me_first_name: fname2 } : {}),
+              });
             }
             const recheck = await webhookHealth(env, token, hookSecret);
             webhookConfigured = Boolean(recheck.checked && recheck.configured);
@@ -11403,6 +11417,8 @@ async function checkBotHealth(env) {
     bot_health_issue: issue,
     bot_health_me_ok: meOk ? "1" : "0",
     bot_health_me_username: meUsername,
+    bot_health_me_id: meId,
+    bot_health_me_first_name: meFirstName,
   });
 
   const becameUnhealthy = status !== "ok" && previousStatus === "ok";
@@ -11446,6 +11462,8 @@ function healthSnapshot(settings, { d1Ok = true, tokenConfigured = false } = {})
     issue: String(settings.bot_health_issue || ""),
     checkedAt: checkedAt || null,
     botUsername: String(settings.bot_username || ""),
+    botId: String(settings.bot_health_me_id || ""),
+    botFirstName: String(settings.bot_health_me_first_name || ""),
   };
 }
 
