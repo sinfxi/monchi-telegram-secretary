@@ -4940,6 +4940,21 @@ async function adminOverview(env, origin = "") {
     .bind(now, now, now + 7 * 86400_000, now, now - 30 * 86400_000)
     .first();
 
+  // Outbound replay queue: a transient Telegram failure parks a message here
+  // until cron replays it, and one that never makes it becomes a dead letter in
+  // the audit log. The panel reads both so a silent delivery problem is visible.
+  const outboundStats = await env.DB.prepare(
+    `SELECT
+       COALESCE(SUM(CASE WHEN state = 'pending' THEN 1 ELSE 0 END), 0) AS pending,
+       COALESCE(SUM(CASE WHEN state = 'sending' THEN 1 ELSE 0 END), 0) AS sending,
+       COALESCE(SUM(CASE WHEN state = 'dead' THEN 1 ELSE 0 END), 0) AS dead,
+       MIN(CASE WHEN state = 'pending' THEN next_attempt_at END) AS next_due
+     FROM outbound_retry`
+  ).first();
+  const lastDeadLetter = await env.DB.prepare(
+    "SELECT detail, created_at FROM audit WHERE action = 'outbound.dead' ORDER BY id DESC LIMIT 1"
+  ).first();
+
   return {
     stats: {
       contacts: countOf(results[0]),
@@ -4960,6 +4975,15 @@ async function adminOverview(env, origin = "") {
       new30: Number(customerStats?.new30 || 0),
     },
     series: dayKeys.map((date) => ({ date, count: seriesMap.get(date) || 0 })),
+    health: healthSnapshot(settings, { d1Ok: true, tokenConfigured }),
+    outbound: {
+      pending: Number(outboundStats?.pending || 0),
+      sending: Number(outboundStats?.sending || 0),
+      dead: Number(outboundStats?.dead || 0),
+      nextDueAt: Number(outboundStats?.next_due || 0) || null,
+      lastDeadAt: Number(lastDeadLetter?.created_at || 0) || null,
+      lastDeadDetail: String(lastDeadLetter?.detail || "").slice(0, 300),
+    },
     status: {
       tokenConfigured,
       botUsername: settings.bot_username || "",
@@ -11277,14 +11301,9 @@ pending: ${pending}`
   await logAudit(env, "bot.health", `${status} tokenInvalid=${tokenInvalid} pending=${pending} issue=${issue}`, "cron");
 }
 
-async function healthzPayload(env) {
-  const settings = await getSettingsCached(env);
-  const token = await resolveMainBotToken(env);
-  let d1Ok = false;
-  try {
-    await env.DB.prepare("SELECT 1").first();
-    d1Ok = true;
-  } catch {}
+// One snapshot feeds /healthz and the panel card, so the JSON probe and the
+// dashboard can never disagree about whether the bot is healthy.
+function healthSnapshot(settings, { d1Ok = true, tokenConfigured = false } = {}) {
   const checkedAt = Number(settings.bot_health_checked_at || 0);
   const status = String(settings.bot_health_status || "unknown");
   const overall =
@@ -11292,7 +11311,7 @@ async function healthzPayload(env) {
   return {
     status: overall,
     d1: d1Ok,
-    tokenConfigured: Boolean(token),
+    tokenConfigured,
     tokenInvalid: String(settings.bot_health_token_invalid || "") === "1",
     webhookConfigured: String(settings.bot_health_webhook_configured || "") === "1",
     webhookPending: Number(settings.bot_health_pending || 0),
@@ -11303,7 +11322,16 @@ async function healthzPayload(env) {
   };
 }
 
-
+async function healthzPayload(env) {
+  const settings = await getSettingsCached(env);
+  const token = await resolveMainBotToken(env);
+  let d1Ok = false;
+  try {
+    await env.DB.prepare("SELECT 1").first();
+    d1Ok = true;
+  } catch {}
+  return healthSnapshot(settings, { d1Ok, tokenConfigured: Boolean(token) });
+}
 export default {
   // Cloudflare Cron Trigger (see wrangler.jsonc). Freebuff Sites has no cron, so
   // the dashboard also refreshes a stale connection lazily in adminOverview.

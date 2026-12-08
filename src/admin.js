@@ -704,6 +704,84 @@ function renderOnboarding(data) {
     .join("");
 }
 
+function healthLabel(health) {
+  if (!health || health.status === "unknown") return { text: "در انتظار بررسی", tone: "warn" };
+  return health.status === "ok"
+    ? { text: "سالم", tone: "ok" }
+    : { text: "نیازمند بررسی", tone: "warn" };
+}
+
+function renderHealth(data) {
+  const health = data.health || {};
+  const outbound = data.outbound || {};
+  const badge = $("#healthBadge");
+  if (badge) {
+    const label = healthLabel(health);
+    badge.className = `badge ${label.tone}`;
+    badge.textContent = label.text;
+  }
+
+  const probe = health.status === "ok" ? "سالم" : health.status === "unknown" ? "در انتظار بررسی" : "مشکل دارد";
+  const rows = [
+    ["/healthz", probe],
+    ["دیتابیس D1", health.d1 ? "در دسترس" : "خطا در دسترسی"],
+    ["آخرین بررسی", health.checkedAt ? relativeTime(health.checkedAt) : "انجام نشده"],
+    [
+      "توکن ربات",
+      health.tokenInvalid ? "نامعتبر" : health.tokenConfigured ? "تنظیم شده" : "تنظیم نشده",
+    ],
+    [
+      "وبهوک",
+      health.tokenInvalid
+        ? "بررسی نشد · توکن نامعتبر"
+        : health.webhookConfigured
+          ? "ثبت شده"
+          : "ثبت نشده",
+    ],
+    ["آپدیت‌های در انتظار تلگرام", formatNumber(Number(health.webhookPending) || 0)],
+  ];
+  const list = $("#healthStatus");
+  if (list)
+    list.innerHTML = rows
+      .map(([label, value]) => `<div class="status-row"><span>${label}</span><strong>${value}</strong></div>`)
+      .join("");
+
+  const queued = Number(outbound.pending || 0) + Number(outbound.sending || 0);
+  const tiles = [
+    {
+      label: "در انتظار بازپخش",
+      value: formatNumber(queued),
+      hint: queued
+        ? outbound.nextDueAt
+          ? `تلاش بعدی ${relativeTime(outbound.nextDueAt)}`
+          : "در حال ارسال"
+        : "صف خالی است",
+    },
+    {
+      label: "dead-letter هفتهٔ اخیر",
+      value: formatNumber(Number(outbound.dead) || 0),
+      hint: outbound.lastDeadAt ? `آخرین ${relativeTime(outbound.lastDeadAt)}` : "خطای بازپخش‌نشده‌ای نیست",
+    },
+    {
+      label: "آخرین خطای سلامت",
+      value: health.lastError || health.issue || "—",
+      hint: health.checkedAt ? "از آخرین اجرای نگهبان" : "نگهبان هنوز اجرا نشده",
+      wide: true,
+    },
+  ];
+  const queue = $("#healthQueue");
+  if (queue)
+    queue.innerHTML = tiles
+      .map(
+        (tile) => `<div class="health-tile ${tile.wide ? "is-wide" : ""}">
+          <span>${tile.label}</span>
+          <strong dir="auto">${esc(tile.value)}</strong>
+          <small>${esc(tile.hint)}</small>
+        </div>`
+      )
+      .join("");
+}
+
 function renderDashboard() {
   const data = state.overview;
   if (!data) return;
@@ -864,6 +942,7 @@ function renderDashboard() {
   }
 
   renderOnboarding(data);
+  renderHealth(data);
   updateChips();
 
   const feed = $("#recentMessages");

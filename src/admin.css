@@ -2094,6 +2094,45 @@ code {
   flex: none;
 }
 
+/* health card */
+.health-queue {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.health-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 12px 13px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fbfcfa;
+  min-width: 0;
+}
+
+.health-tile.is-wide {
+  grid-column: 1 / -1;
+}
+
+.health-tile span {
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
+.health-tile strong {
+  font-size: 1.05rem;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.health-tile small {
+  font-size: 0.68rem;
+  color: var(--muted-2);
+}
+
 .hint-box {
   margin-top: 14px;
   padding: 13px 15px;
