@@ -630,6 +630,80 @@ function updateChips() {
   }`;
 }
 
+function renderOnboarding(data) {
+  const card = $("#onboardingCard");
+  if (!card) return;
+  const status = data.status || {};
+  const rules = Number(data.stats?.activeRules || 0);
+  const tokenReady = Boolean(status.tokenConfigured) && !status.tokenInvalid;
+  const webhookReady =
+    Boolean(status.webhookRemote) || (Boolean(status.webhookConfigured) && !status.webhookStale);
+  const steps = [
+    {
+      done: tokenReady,
+      title: "اتصال ربات تلگرام",
+      hint: "توکن BotFather را در بخش «ربات و اتصال» ثبت کنید.",
+      label: "اتصال ربات",
+      action: "go-view",
+      view: "bot",
+    },
+    {
+      done: tokenReady && webhookReady,
+      waiting: !tokenReady,
+      title: "ثبت وبهوک",
+      hint: "تا وبهوک ثبت نشود پیام‌های تلگرام به منشی نمی‌رسند.",
+      label: status.webhookStale ? "ثبت دوبارهٔ وبهوک" : "بررسی وبهوک",
+      action: "dashboard-webhook",
+    },
+    {
+      done: Boolean(status.businessConnected),
+      waiting: !tokenReady,
+      title: "اتصال حساب Business",
+      hint: "حساب تلگرام Business را وصل کنید تا منشی پاسخ دهد.",
+      label: "بررسی اتصال",
+      action: "dashboard-business",
+    },
+    {
+      done: Boolean(status.secretary),
+      title: "روشن کردن حالت منشی",
+      hint: "پاسخ خودکار فقط وقتی منشی روشن باشد ارسال می‌شود.",
+      label: "روشن کردن",
+      action: "onboarding-secretary",
+    },
+    {
+      done: rules > 0,
+      title: "ساخت اولین قاعدهٔ پاسخ",
+      hint: "برای پاسخ خودکار به کلیدواژه‌ها حداقل یک قاعده بسازید.",
+      label: "ساخت قاعده",
+      action: "go-view",
+      view: "rules",
+    },
+  ];
+  const done = steps.filter((step) => step.done).length;
+  card.classList.toggle("hidden", done === steps.length);
+  $("#onboardingProgress").textContent = `${formatNumber(done)} از ${formatNumber(steps.length)}`;
+  const bar = $("#onboardingBar");
+  if (bar) bar.style.width = `${Math.round((done / steps.length) * 100)}%`;
+  $("#onboardingList").innerHTML = steps
+    .map((step) => {
+      const attrs =
+        step.action === "go-view"
+          ? `data-action="go-view" data-view="${step.view}"`
+          : `data-action="${step.action}"`;
+      const trailing = step.done
+        ? `<span class="onboarding-done">انجام شد</span>`
+        : step.waiting
+          ? `<span class="onboarding-wait">در انتظار اتصال ربات</span>`
+          : `<button class="notice-btn" type="button" ${attrs}>${step.label}</button>`;
+      return `<div class="onboarding-item ${step.done ? "is-done" : ""}">
+        <span class="onboarding-check" aria-hidden="true">${step.done ? "✓" : ""}</span>
+        <span class="onboarding-text"><strong>${step.title}</strong><small>${step.hint}</small></span>
+        ${trailing}
+      </div>`;
+    })
+    .join("");
+}
+
 function renderDashboard() {
   const data = state.overview;
   if (!data) return;
@@ -789,6 +863,7 @@ function renderDashboard() {
       : "";
   }
 
+  renderOnboarding(data);
   updateChips();
 
   const feed = $("#recentMessages");
@@ -3920,6 +3995,8 @@ document.addEventListener("click", async (event) => {
     else if (action === "renew-webhook") $("#connectBtn").click();
     else if (action === "retry-business-check") $("#refreshBusinessBtn").click();
     else if (action === "open-bot-page") await switchView("bot");
+    else if (action === "go-view") await switchView(target.dataset.view);
+    else if (action === "onboarding-secretary") $("#quickSecretary").click();
     else if (action === "dismiss-dashboard-result") {
       state.dashboardResult = null;
       renderDashboard();
