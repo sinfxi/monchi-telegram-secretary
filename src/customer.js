@@ -24,6 +24,8 @@ const state = {
   rules: [],
   settings: null,
   billing: null,
+  operators: [],
+  operator: null,
 };
 
 function esc(value) {
@@ -129,7 +131,17 @@ function startPanel() {
   $("#sidePlan").textContent = `${plan} · ${num(state.customer?.botLimit)} ربات`;
   $("#chipPlan").innerHTML = `<span class="dot"></span> ${esc(plan)}`;
   $("#botLimitHint").textContent = `سقف پلن: ${num(state.customer?.botLimit)} ربات`;
+  renderAccess();
   switchView("dashboard");
+}
+
+// Only the account owner may rename the login, manage operators or delete the
+// account; everyone else sees the same panels without those controls.
+function renderAccess() {
+  const owner = !state.operator || state.operator.role === "owner";
+  for (const id of ["#operatorsCard", "#deleteAccountCard", "#usernameForm"]) {
+    $(id)?.classList.toggle("hidden", !owner);
+  }
 }
 
 async function init() {
@@ -137,6 +149,7 @@ async function init() {
     const session = await api("/api/portal/session");
     if (!session.authenticated) throw new Error("unauthorized");
     state.customer = session.customer;
+    state.operator = session.operator || null;
     await loadOverview();
     await loadBots();
     startPanel();
@@ -158,6 +171,7 @@ $("#loginForm").addEventListener("submit", async (event) => {
       body: { username: $("#loginUsername").value.trim(), password: $("#loginPassword").value },
     });
     state.customer = result.customer;
+    state.operator = result.operator || null;
     $("#loginPassword").value = "";
     await loadOverview();
     await loadBots();
@@ -798,6 +812,25 @@ function renderBilling(data) {
 
   $("#accountChatId").value = customer.telegramChatId || "";
   $("#accountNotify").value = customer.notifyTelegram ? "1" : "0";
+  $("#accountName").value = customer.name || "";
+  $("#accountCompany").value = customer.company || "";
+  $("#accountPhone").value = customer.phone || "";
+  $("#accountEmail").value = customer.email || "";
+  $("#accountUsername").value = customer.username || "";
+
+  const siteUrl = location.origin;
+  const panelUrl = `${siteUrl}${location.pathname}`;
+  $("#accountSiteLink").href = siteUrl;
+  $("#accountSiteLink").textContent = siteUrl;
+  $("#sideSiteLink").href = siteUrl;
+  $("#sideSiteLink").textContent = siteUrl;
+  $("#accountLogin").innerHTML = [
+    ["نام کاربری", `<span dir="ltr">${esc(customer.username || "—")}</span>`],
+    ["نشانی سایت", `<a href="${esc(siteUrl)}" target="_blank" rel="noopener" dir="ltr">${esc(siteUrl)}</a>`],
+    ["لینک پنل", `<span dir="ltr">${esc(panelUrl)}</span>`],
+  ]
+    .map(([label, value]) => `<div class="status-row"><span>${label}</span><strong>${value}</strong></div>`)
+    .join("");
 
   const referral = data.referral || {};
   $("#referralBadge").textContent = referral.code || "—";
@@ -844,6 +877,42 @@ async function loadBilling() {
   state.billing = data;
   state.customer = data.customer || state.customer;
   renderBilling(data);
+  // Operators are owner-only; a 403 here just leaves the card empty.
+  loadOperators().catch(() => {});
+}
+
+function renderOperators(data) {
+  const operators = data.operators || [];
+  state.operators = operators;
+  const limit = Number(data.limit) || 1;
+  $("#operatorsBadge").textContent = `${num(operators.length)} کاربر`;
+  $("#operatorHint").textContent = `سقف پلن شما ${num(limit)} کاربر`;
+  $("#operatorsList").innerHTML = operators.length
+    ? operators
+        .map(
+          (op) => `<div class="status-row">
+            <span dir="ltr">${esc(op.username)}</span>
+            <strong>${op.role === "viewer" ? "فقط مشاهده" : "اپراتور"}</strong>
+            <span class="inline-actions">
+              <button class="btn btn-ghost" type="button" data-operator-edit="${op.id}">ویرایش</button>
+              <button class="btn btn-ghost" type="button" data-operator-delete="${op.id}">حذف</button>
+            </span>
+          </div>`
+        )
+        .join("")
+    : `<div class="empty"><strong>کاربری ساخته نشده</strong><span>فقط حساب مالک فعال است.</span></div>`;
+}
+
+async function loadOperators() {
+  renderOperators(await api("/api/portal/operators", { cacheTtl: 15000 }));
+}
+
+function resetOperatorForm() {
+  $("#operatorId").value = "";
+  $("#operatorUsername").value = "";
+  $("#operatorName").value = "";
+  $("#operatorRole").value = "agent";
+  $("#operatorPassword").value = "";
 }
 
 $("#renewMonths")?.addEventListener("change", updateRenewAmount);
@@ -929,12 +998,20 @@ $("#accountForm")?.addEventListener("submit", async (event) => {
       body: {
         telegram_chat_id: $("#accountChatId").value.trim(),
         notify_telegram: $("#accountNotify").value === "1",
+        name: $("#accountName").value.trim(),
+        company: $("#accountCompany").value.trim(),
+        phone: $("#accountPhone").value.trim(),
+        email: $("#accountEmail").value.trim(),
       },
     });
     // Show what the server actually stored, not what was typed.
     const customer = data.customer || {};
     if (customer.telegramChatId !== undefined) $("#accountChatId").value = customer.telegramChatId || "";
     if (customer.notifyTelegram !== undefined) $("#accountNotify").value = customer.notifyTelegram ? "1" : "0";
+    if (customer.name !== undefined) $("#accountName").value = customer.name || "";
+    if (customer.company !== undefined) $("#accountCompany").value = customer.company || "";
+    if (customer.phone !== undefined) $("#accountPhone").value = customer.phone || "";
+    if (customer.email !== undefined) $("#accountEmail").value = customer.email || "";
     toast("حساب ذخیره شد");
     await loadBilling();
   } catch (error) {
@@ -976,6 +1053,122 @@ $("#copyReferralBtn")?.addEventListener("click", async (event) => {
     toast("لینک دعوت کپی شد");
   } catch {
     toast(link);
+  }
+});
+
+$("#usernameForm")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = event.target.querySelector("button[type=submit]");
+  const label = button.textContent;
+  if (button.disabled) return;
+  button.disabled = true;
+  button.textContent = "در حال ذخیره…";
+  try {
+    const data = await api("/api/portal/account/username", {
+      method: "PUT",
+      body: { username: $("#accountUsername").value.trim() },
+    });
+    state.customer = data.customer || state.customer;
+    $("#accountUsername").value = state.customer?.username || "";
+    toast("نام کاربری ذخیره شد؛ از این به بعد با همین نام وارد شوید");
+    await loadBilling();
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    button.disabled = false;
+    button.textContent = label;
+  }
+});
+
+$("#copyPanelLink")?.addEventListener("click", async () => {
+  const link = `${location.origin}${location.pathname}`;
+  try {
+    await navigator.clipboard.writeText(link);
+    toast("لینک پنل کپی شد");
+  } catch {
+    toast(link);
+  }
+});
+
+$("#operatorForm")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = event.target.querySelector("button[type=submit]");
+  const editing = Number($("#operatorId").value) > 0;
+  if (button.disabled) return;
+  button.disabled = true;
+  try {
+    const data = await api("/api/portal/operators", {
+      method: "POST",
+      body: {
+        id: Number($("#operatorId").value) || 0,
+        username: $("#operatorUsername").value.trim(),
+        name: $("#operatorName").value.trim(),
+        role: $("#operatorRole").value,
+        password: $("#operatorPassword").value,
+      },
+    });
+    resetOperatorForm();
+    renderOperators(data);
+    toast(editing ? "کاربر ذخیره شد" : "کاربر اضافه شد");
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    button.disabled = false;
+  }
+});
+
+$("#operatorCancel")?.addEventListener("click", resetOperatorForm);
+
+$("#operatorsList")?.addEventListener("click", async (event) => {
+  const edit = event.target.closest("[data-operator-edit]");
+  const remove = event.target.closest("[data-operator-delete]");
+  try {
+    if (edit) {
+      const operator = state.operators.find((item) => Number(item.id) === Number(edit.dataset.operatorEdit));
+      if (!operator) return;
+      $("#operatorId").value = operator.id;
+      $("#operatorUsername").value = operator.username || "";
+      $("#operatorName").value = operator.name || "";
+      $("#operatorRole").value = operator.role === "viewer" ? "viewer" : "agent";
+      $("#operatorPassword").value = "";
+      return;
+    }
+    if (remove) {
+      const id = Number(remove.dataset.operatorDelete);
+      const operator = state.operators.find((item) => Number(item.id) === id);
+      if (!window.confirm(`کاربر «${operator?.username || id}» حذف شود؟`)) return;
+      const data = await api(`/api/portal/operators/${id}`, { method: "DELETE" });
+      renderOperators(data);
+      toast("کاربر حذف شد");
+    }
+  } catch (error) {
+    toast(error.message, "error");
+  }
+});
+
+$("#deleteAccountForm")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!window.confirm("حساب، ربات‌ها و همهٔ داده‌های شما برای همیشه پاک شود؟ این کار برگشت‌پذیر نیست.")) return;
+  const button = event.target.querySelector("button[type=submit]");
+  const label = button.textContent;
+  if (button.disabled) return;
+  button.disabled = true;
+  button.textContent = "در حال حذف…";
+  try {
+    await api("/api/portal/account/delete", {
+      method: "POST",
+      body: { password: $("#deleteAccountPassword").value },
+    });
+    $("#deleteAccountPassword").value = "";
+    state.customer = null;
+    state.operator = null;
+    toast("حساب حذف شد");
+    showLogin();
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    button.disabled = false;
+    button.textContent = label;
   }
 });
 

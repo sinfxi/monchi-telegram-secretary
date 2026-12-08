@@ -144,6 +144,9 @@
             <span class="mini-lock">🛡</span>
             <div><strong>رمز و مسیر مخفی</strong><span>پنل فقط از بخش ورود سایت یا مسیر مستقیم باز می‌شود.</span></div>
           </div>
+          <p class="side-credit">
+            سایت: <a id="sideSiteLink" href="/" target="_blank" rel="noopener" dir="ltr">—</a>
+          </p>
           <button class="btn btn-ghost btn-block" id="logoutBtn" type="button">خروج از پنل</button>
           <p class="side-credit">
             ساخته شده با <span class="credit-heart" aria-hidden="true">♥</span> توسط
@@ -861,6 +864,7 @@
                   <label class="field"><span>یادداشت</span><textarea id="customerNote" rows="2" maxlength="500" placeholder="اختیاری"></textarea></label>
                   <div class="save-bar"><span id="customerSaveHint">رمزنگاری‌شده در D1</span><div class="inline-actions"><button class="btn btn-ghost" id="customerCancel" type="button">پاک کردن فرم</button><button class="btn btn-primary" type="submit">ذخیره مشتری</button></div></div>
                 </form>
+                <div class="notice notice-ok hidden" id="customerCredentials" role="status"></div>
               </article>
               <article class="card">
                 <div class="card-head"><div><h2>مشتریان</h2><p>درآمد ماهانه، تعداد ربات و آخرین ورود.</p></div><span class="badge" id="customersBadge">۰ مشتری</span></div>

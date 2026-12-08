@@ -2870,10 +2870,12 @@ async function handleAdminMessage(env, settings, message, text, ctx = {}) {
     case "/panel": {
       const origin = ctx.origin || settings.public_origin || "";
       const secret = (env.PANEL_SECRET || "").trim();
+      const site = siteUrlFrom(settings, origin);
       reply =
         origin && secret
           ? `🔐 ${botId === "main" ? "پنل مدیریت" : "پنل مشتری"}:\n${origin}/${botId === "main" ? "p" : "u"}/${encodeURIComponent(secret)}`
           : "آدرس عمومی پنل مشخص نیست؛ یک بار در پنل روی «اتصال ربات» بزنید.";
+      if (site) reply += `\n🌐 سایت: ${site}`;
       break;
     }
     case "/bots":
@@ -3005,6 +3007,13 @@ function supportLink(value) {
   return `https://t.me/${raw.replace(/^@/, "")}`;
 }
 
+// The public address of this deployment. It is saved on the last webhook
+// connect, so bot messages and the panels point at the same site the customer
+// will open instead of guessing from the request host.
+function siteUrlFrom(settings, origin = "") {
+  return String(settings?.public_origin || origin || "").replace(/\/+$/, "");
+}
+
 function saleMenuKeyboard(settings) {
   const rows = [
     [{ text: "🛒 خرید اشتراک", callback_data: "sale:plans" }],
@@ -3017,6 +3026,8 @@ function saleMenuKeyboard(settings) {
   ];
   const support = supportLink(settings.billing_support);
   if (support) rows.push([{ text: "💬 پشتیبانی", url: support }]);
+  const site = siteUrlFrom(settings);
+  if (site) rows.push([{ text: "🌐 سایت منشی", url: site }]);
   return { inline_keyboard: rows };
 }
 
@@ -4150,17 +4161,20 @@ async function handleTelegramUpdate(env, update, ctx = {}) {
     if (settings.feature_bio_clock === "1") featureLines.push("• نمایش ساعت در بیو");
     const features =
       (featureLines.length ? "\n\n✨ من این کارها را انجام می‌دهم:\n" + featureLines.join("\n") + "\n\n" : "\n\n") +
-      "دستورها: /help راهنما · /id شناسهٔ گفتگو";
+      "دستورها: /help راهنما · /id شناسهٔ گفتگو" +
+      (siteUrlFrom(settings) ? `\n🌐 سایت: ${siteUrlFrom(settings)}` : "");
     await sendAndStore(env, chatId, `${intro}${features}`, "out", null, { botId, token, replyToMessageId: message?.message_id });
     return;
   }
   if (command === "/help") {
+    const site = siteUrlFrom(settings);
     if (await isSalesBot(env, botId)) {
       await sendAndStore(
         env,
         chatId,
         featuresText() +
-          "\n\nدستورها:\n/start منو و خرید اشتراک\n/help همین راهنما\n/id شناسهٔ تلگرام تو",
+          "\n\nدستورها:\n/start منو و خرید اشتراک\n/help همین راهنما\n/id شناسهٔ تلگرام تو" +
+          (site ? `\n🌐 سایت: ${site}` : ""),
         "out",
         null,
         { botId, token }
@@ -4178,7 +4192,8 @@ async function handleTelegramUpdate(env, update, ctx = {}) {
         "• اعلان پیام جدید به مدیر\n" +
         "• گزارش آمار با /stats\n\n" +
         "دستورها: /start شروع، /help همین راهنما، /id شناسهٔ گفتگو.\n" +
-        "برای تنظیم متن‌ها، قواعد و ساعات کاری از پنل استفاده کنید.",
+        "برای تنظیم متن‌ها، قواعد و ساعات کاری از پنل استفاده کنید." +
+        (site ? `\n🌐 سایت: ${site}` : ""),
       "out",
       null,
       { botId, token }
@@ -5035,6 +5050,7 @@ async function adminOverview(env, origin = "") {
       tokenInvalid: primaryDeployment ? tokenInvalid : false,
       isPrimaryDeployment: primaryDeployment,
       primaryOrigin: primary,
+      siteUrl: siteUrlFrom(settings, origin),
       webhookRemote: !primaryDeployment,
       portalPath: (env.PANEL_SECRET || "").trim() ? `/u/${encodeURIComponent(env.PANEL_SECRET.trim())}` : "",
       botIssues: botHealth
@@ -6494,7 +6510,14 @@ async function adminSaveCustomer(request, env) {
       )
       .run();
     await logAudit(env, "customer.update", `${customer.username} · ${customer.plan}`, clientIp(request));
-    return { ok: true, created: false, id: existing.id };
+    // The panel shows the password once so the admin can hand it to the
+    // customer; only the hash is stored, so this is the only time it exists.
+    return {
+      ok: true,
+      created: false,
+      id: existing.id,
+      credentials: password ? { username: customer.username, password } : null,
+    };
   }
   const result = await env.DB.prepare(
     `INSERT INTO customers(username, name, email, phone, company, pass_hash, plan, status,
@@ -6518,7 +6541,12 @@ async function adminSaveCustomer(request, env) {
     )
     .run();
   await logAudit(env, "customer.create", `${customer.username} · ${customer.plan}`, clientIp(request));
-  return { ok: true, created: true, id: result.meta?.last_row_id };
+  return {
+    ok: true,
+    created: true,
+    id: result.meta?.last_row_id,
+    credentials: { username: customer.username, password },
+  };
 }
 
 async function adminDeleteCustomer(request, env, id) {
@@ -8649,8 +8677,14 @@ async function portalSaveAccount(request, env, session) {
       : body.notify_telegram
         ? 1
         : 0;
+  const email = String(body.email ?? session.customer.email ?? "")
+    .trim()
+    .slice(0, 120);
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+    throw new ApiError(400, "ایمیل معتبر نیست.");
+  }
   await env.DB.prepare(
-    `UPDATE customers SET telegram_chat_id = ?, notify_telegram = ?, name = ?, company = ?, phone = ?
+    `UPDATE customers SET telegram_chat_id = ?, notify_telegram = ?, name = ?, company = ?, phone = ?, email = ?
      WHERE id = ?`
   )
     .bind(
@@ -8665,6 +8699,7 @@ async function portalSaveAccount(request, env, session) {
       String(body.phone ?? session.customer.phone ?? "")
         .trim()
         .slice(0, 40),
+      email,
       session.customerId
     )
     .run();
@@ -8676,6 +8711,52 @@ async function portalSaveAccount(request, env, session) {
     .bind(session.customerId)
     .first();
   return { ok: true, customer: customerSummary(stored || session.customer) };
+}
+
+// The customer owns the login name, but it has to stay unique across both the
+// customer and operator tables so a login can never land on another account.
+async function portalChangeUsername(request, env, session) {
+  requirePortalOwner(session);
+  const body = (await readJson(request)) || {};
+  const username = String(body.username || "")
+    .trim()
+    .toLowerCase()
+    .slice(0, 40);
+  if (!/^[a-z0-9_.-]{2,40}$/.test(username)) {
+    throw new ApiError(400, "نام کاربری باید انگلیسی/عدد و حداقل ۲ نویسه باشد.");
+  }
+  const current = String(session.customer.username || "");
+  if (username !== current) {
+    const clashCustomer = await env.DB.prepare(
+      "SELECT 1 AS x FROM customers WHERE username = ? AND id != ?"
+    )
+      .bind(username, session.customerId)
+      .first();
+    const clashOperator = await env.DB.prepare(
+      "SELECT 1 AS x FROM customer_users WHERE username = ?"
+    )
+      .bind(username)
+      .first();
+    if (clashCustomer || clashOperator) {
+      throw new ApiError(409, "این نام کاربری قبلاً استفاده شده است.");
+    }
+    await env.DB.prepare("UPDATE customers SET username = ? WHERE id = ?")
+      .bind(username, session.customerId)
+      .run();
+    await logAudit(env, "portal.username", `${current} → ${username}`, clientIp(request));
+  }
+  const stored = await env.DB.prepare("SELECT * FROM customers WHERE id = ?")
+    .bind(session.customerId)
+    .first();
+  const secure = new URL(request.url).protocol === "https:" ? "; Secure" : "";
+  const cookie = `${PORTAL_COOKIE}=${await createPortalSession(
+    env,
+    stored || session.customer,
+    session.operator?.id ? { id: session.operator.id, username: session.operator.username } : null
+  )}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${PORTAL_MAX_AGE}${secure}`;
+  return json({ ok: true, customer: customerSummary(stored || session.customer) }, 200, {
+    "set-cookie": cookie,
+  });
 }
 
 async function portalChangePassword(request, env, session) {
@@ -10824,6 +10905,9 @@ async function handlePortalApi(request, env, url, session) {
   }
   if (path === "/api/portal/account" && method === "PUT") {
     return json(await portalSaveAccount(request, env, session));
+  }
+  if (path === "/api/portal/account/username" && method === "PUT") {
+    return portalChangeUsername(request, env, session);
   }
   if (path === "/api/portal/account/password" && method === "PUT") {
     // The handler answers with its own Response because a password change also

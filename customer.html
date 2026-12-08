@@ -81,6 +81,7 @@
         <div class="sidebar-foot">
           <div class="secure-note"><span class="mini-lock">🛡</span><div><strong id="sideCustomer">حساب من</strong><span id="sidePlan">پلن</span></div></div>
           <button class="btn btn-ghost btn-block" id="logoutBtn" type="button">خروج از پنل</button>
+          <p class="side-credit">سایت: <a id="sideSiteLink" href="/" target="_blank" rel="noopener" dir="ltr">—</a></p>
           <p class="side-credit">پشتیبانی: <strong dir="ltr">@fxi_support</strong></p>
         </div>
       </aside>
@@ -241,14 +242,34 @@
 
             <div class="grid-2">
               <article class="card glass">
-                <div class="card-head"><div><h2>حساب من</h2><p>اعلان تلگرام و رمز عبور</p></div></div>
+                <div class="card-head"><div><h2>حساب من</h2><p>مشخصات ورود، پروفایل و رمز عبور</p></div></div>
+                <div class="status-list" id="accountLogin"></div>
                 <form id="accountForm" class="stack-sm" autocomplete="off">
+                  <div class="grid-2">
+                    <label class="field"><span>نام / کسب‌وکار</span><input id="accountName" type="text" maxlength="60" placeholder="فروشگاه نمونه" /></label>
+                    <label class="field"><span>شرکت</span><input id="accountCompany" type="text" maxlength="80" placeholder="اختیاری" /></label>
+                  </div>
+                  <div class="grid-2">
+                    <label class="field"><span>موبایل</span><input id="accountPhone" type="text" dir="ltr" maxlength="40" placeholder="09…" /></label>
+                    <label class="field"><span>ایمیل</span><input id="accountEmail" type="email" dir="ltr" maxlength="120" placeholder="you@example.com" /></label>
+                  </div>
                   <div class="grid-2">
                     <label class="field"><span>شناسهٔ عددی تلگرام</span><input id="accountChatId" type="text" dir="ltr" maxlength="24" placeholder="123456789" /></label>
                     <label class="field"><span>اعلان‌ها در تلگرام</span><select id="accountNotify"><option value="1">روشن</option><option value="0">خاموش</option></select></label>
                   </div>
                   <p class="hint-box">شناسه را با دستور <code dir="ltr">/id</code> در ربات بگیرید. یادآوری تمدید و هشدار قطع اتصال به همین آیدی می‌رود.</p>
                   <button class="btn btn-primary" type="submit">ذخیرهٔ حساب</button>
+                </form>
+                <form id="usernameForm" class="stack-sm" autocomplete="off">
+                  <div class="grid-2">
+                    <label class="field"><span>نام کاربری ورود</span><input id="accountUsername" type="text" dir="ltr" maxlength="40" placeholder="shop1" /></label>
+                    <div class="field"><span>نشانی سایت</span><a id="accountSiteLink" class="btn btn-ghost" href="/" target="_blank" rel="noopener" dir="ltr">—</a></div>
+                  </div>
+                  <div class="inline-actions">
+                    <button class="btn btn-soft" type="submit">ذخیرهٔ نام کاربری</button>
+                    <button class="btn btn-ghost" id="copyPanelLink" type="button">کپی لینک پنل</button>
+                  </div>
+                  <p class="hint-box">بعد از تغییر نام کاربری، از همان نام جدید وارد شوید.</p>
                 </form>
                 <form id="passwordForm" class="stack-sm" autocomplete="off">
                   <div class="grid-2">
@@ -265,6 +286,32 @@
                   <button class="btn btn-soft" id="copyReferralBtn" type="button">کپی لینک دعوت</button>
                   <a class="btn btn-ghost" id="exportBtn" href="/api/portal/export?format=json" rel="noopener">خروجی داده‌ها</a>
                 </div>
+              </article>
+            </div>
+            <div class="grid-2">
+              <article class="card glass" id="operatorsCard">
+                <div class="card-head"><div><h2>کاربران پنل من</h2><p>هر کاربر نام کاربری و نقش خودش را دارد.</p></div><span class="badge" id="operatorsBadge">—</span></div>
+                <div class="status-list" id="operatorsList"></div>
+                <form id="operatorForm" class="stack-sm" autocomplete="off">
+                  <input id="operatorId" type="hidden" />
+                  <div class="grid-2">
+                    <label class="field"><span>نام کاربری</span><input id="operatorUsername" type="text" dir="ltr" maxlength="40" placeholder="agent1" required /></label>
+                    <label class="field"><span>نام نمایشی</span><input id="operatorName" type="text" maxlength="60" placeholder="اختیاری" /></label>
+                  </div>
+                  <div class="grid-2">
+                    <label class="field"><span>نقش</span><select id="operatorRole"><option value="agent">اپراتور</option><option value="viewer">فقط مشاهده</option></select></label>
+                    <label class="field"><span>رمز عبور</span><input id="operatorPassword" type="password" minlength="6" autocomplete="new-password" placeholder="برای ویرایش خالی بگذارید" /></label>
+                  </div>
+                  <div class="save-bar"><span id="operatorHint">سقف پلن شما</span><div class="inline-actions"><button class="btn btn-ghost" id="operatorCancel" type="button">پاک کردن</button><button class="btn btn-primary" type="submit">افزودن کاربر</button></div></div>
+                </form>
+              </article>
+              <article class="card glass" id="deleteAccountCard">
+                <div class="card-head"><div><h2>حذف حساب</h2><p>حساب، ربات‌ها و داده‌هایتان برای همیشه پاک می‌شود.</p></div><span class="badge warn">خطر</span></div>
+                <p class="hint-box">این کار برگشت‌پذیر نیست. برای تأیید، رمز عبور فعلی را وارد کنید.</p>
+                <form id="deleteAccountForm" class="stack-sm" autocomplete="off">
+                  <label class="field"><span>رمز عبور</span><input id="deleteAccountPassword" type="password" autocomplete="current-password" required /></label>
+                  <button class="btn btn-danger" type="submit">حذف کامل حساب</button>
+                </form>
               </article>
             </div>
           </section>

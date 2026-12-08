@@ -5,6 +5,14 @@ const $$ = (selector) => [...document.querySelectorAll(selector)];
 
 document.documentElement.classList.add("js");
 
+/* ---------- site address ---------- */
+// Shown in the footer so the link people copy is always the live address.
+const siteAddressLink = $("#siteAddressLink");
+if (siteAddressLink) {
+  siteAddressLink.href = `${location.origin}/`;
+  siteAddressLink.textContent = location.origin;
+}
+
 /* ---------- header ---------- */
 const header = $("#siteHeader");
 const onScroll = () => header.classList.toggle("is-scrolled", window.scrollY > 10);

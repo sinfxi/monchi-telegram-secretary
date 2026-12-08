@@ -988,6 +988,7 @@ function renderDashboard() {
 
 async function loadOverview() {
   state.overview = await api("/api/admin/overview", { cacheTtl: 30000 });
+  updateSiteLink();
   renderDashboard();
 }
 
@@ -3668,6 +3669,44 @@ function customerDateInput(value) {
   return new Date(Number(value)).toISOString().slice(0, 10);
 }
 
+// The admin sets the password here, but only a hash is stored. Showing the
+// typed value once is the only way to hand it to the customer afterwards.
+function renderCustomerCredentials(credentials) {
+  const box = $("#customerCredentials");
+  if (!box || !credentials) return;
+  const site = String(state.overview?.status?.siteUrl || location.origin).replace(/\/+$/, "");
+  const panelPath = String(state.overview?.status?.portalPath || "");
+  const panel = panelPath ? `${site}${panelPath}` : "";
+  state.customerCredentials = {
+    username: credentials.username,
+    password: credentials.password,
+    site,
+    panel,
+  };
+  box.classList.remove("hidden");
+  box.innerHTML = `
+    <strong>مشخصات ورود مشتری — همین حالا برای مشتری بفرستید</strong>
+    <div class="status-list">
+      <div class="status-row"><span>نام کاربری</span><strong dir="ltr">${esc(credentials.username)}</strong></div>
+      <div class="status-row"><span>رمز عبور</span><strong dir="ltr">${esc(credentials.password)}</strong></div>
+      ${panel ? `<div class="status-row"><span>پنل مشتری</span><strong dir="ltr">${esc(panel)}</strong></div>` : ""}
+      <div class="status-row"><span>سایت</span><strong dir="ltr">${esc(site)}</strong></div>
+    </div>
+    <p class="hint-box">رمز فقط همین یک‌بار نمایش داده می‌شود؛ در دیتابیس هش آن ذخیره است.</p>
+    <div class="notice-actions">
+      <button class="notice-btn" type="button" data-action="copy-customer-credentials">کپی مشخصات</button>
+      <button class="notice-btn" type="button" data-action="dismiss-customer-credentials">بستن</button>
+    </div>`;
+}
+
+function updateSiteLink() {
+  const link = $("#sideSiteLink");
+  if (!link) return;
+  const site = String(state.overview?.status?.siteUrl || location.origin).replace(/\/+$/, "");
+  link.href = site;
+  link.textContent = site;
+}
+
 function resetCustomerForm() {
   $("#customerId").value = "";
   ["#customerUsername", "#customerName", "#customerEmail", "#customerPhone", "#customerCompany", "#customerPassword", "#customerNote"].forEach((selector) => {
@@ -3682,6 +3721,8 @@ function resetCustomerForm() {
   $("#customerExpires").value = "";
   $("#customerFormMode").textContent = "جدید";
   $("#customerSaveHint").textContent = "رمزنگاری‌شده در D1";
+  $("#customerCredentials")?.classList.add("hidden");
+  state.customerCredentials = null;
 }
 
 function editCustomer(id) {
@@ -3930,6 +3971,7 @@ $("#customerForm")?.addEventListener("submit", async (event) => {
     });
     resetCustomerForm();
     await loadCustomers();
+    if (data.credentials) renderCustomerCredentials(data.credentials);
     toast(data.created ? "مشتری ساخته شد." : "مشتری به‌روزرسانی شد.");
   } catch (error) {
     toast(error.message, "error");
@@ -4127,6 +4169,26 @@ document.addEventListener("click", async (event) => {
         target.disabled = false;
         throw error;
       }
+    } else if (action === "copy-customer-credentials") {
+      const creds = state.customerCredentials;
+      if (!creds) return;
+      const text = [
+        `نام کاربری: ${creds.username}`,
+        `رمز عبور: ${creds.password}`,
+        creds.panel ? `پنل: ${creds.panel}` : "",
+        creds.site ? `سایت: ${creds.site}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n");
+      try {
+        await navigator.clipboard.writeText(text);
+        toast("مشخصات ورود کپی شد.");
+      } catch {
+        toast(text);
+      }
+    } else if (action === "dismiss-customer-credentials") {
+      state.customerCredentials = null;
+      $("#customerCredentials")?.classList.add("hidden");
     } else if (action === "dashboard-webhook") {
       target.disabled = true;
       target.textContent = "در حال ثبت…";
