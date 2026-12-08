@@ -609,6 +609,20 @@ const SCHEMA = [
   `CREATE INDEX IF NOT EXISTS idx_messages_created ON messages(created_at)`,
   `CREATE INDEX IF NOT EXISTS idx_contacts_seen ON contacts(last_seen)`,
   `CREATE INDEX IF NOT EXISTS idx_audit_created ON audit(created_at)`,
+  `CREATE TABLE IF NOT EXISTS outbound_retry (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    bot_id TEXT NOT NULL DEFAULT 'main',
+    method TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    chat_id INTEGER NOT NULL DEFAULT 0,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at INTEGER NOT NULL,
+    last_error TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL DEFAULT 'pending',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_outbound_due ON outbound_retry(state, next_attempt_at)`,
   `CREATE UNIQUE INDEX IF NOT EXISTS idx_bots_hook ON bots(hook_secret)`,
 ];
 
@@ -1385,7 +1399,173 @@ async function tg(env, method, payload, tokenOverride = null, timeoutMs = 10000)
     }
   }
   const { retryAfter, ...result } = failure || { ok: false, description: "خطای تلگرام" };
-  return { ...result, ok: false };
+  return { ...result, ok: false, retry_after: Number(retryAfter || 0) };
+}
+
+/* Outbound replay: Telegram answers 429 when it throttles a bot, 5xx when it
+   hiccups, and nothing at all when the network drops. tg() already retries once
+   inside the request; when that also fails the message used to be lost for
+   good. A transient failure is now stored and replayed on a growing backoff,
+   and only after the last attempt does it become a dead letter in the audit
+   log, so the admin can still see that it happened. */
+const OUTBOUND_MAX_ATTEMPTS = 5;
+// 30s, 2m, 10m, 30m between the five attempts.
+const OUTBOUND_BACKOFF_MS = [30_000, 2 * 60_000, 10 * 60_000, 30 * 60_000];
+// A 429 can ask for an hour; waiting longer than that is the same as losing it.
+const OUTBOUND_MAX_BACKOFF_MS = 60 * 60_000;
+// A row claimed by a Worker that died mid-send is reclaimed after this long.
+const OUTBOUND_STALE_MS = 10 * 60_000;
+const OUTBOUND_RETENTION_MS = 7 * 24 * 60 * 60_000;
+const OUTBOUND_BATCH_SIZE = 20;
+// Only a message that was never delivered is worth replaying; an edit or a
+// keyboard update would land on a state the reader has already moved past.
+const OUTBOUND_REPLAY_METHODS = new Set(["sendMessage", "copyMessage"]);
+
+function outboundBackoffMs(attempts) {
+  const index = Math.min(Math.max(Number(attempts || 1) - 1, 0), OUTBOUND_BACKOFF_MS.length - 1);
+  return OUTBOUND_BACKOFF_MS[index];
+}
+
+// A rejected token (401), a blocked bot (403) or a missing chat (400) fails the
+// same way forever, so replaying it would only fill the queue with dead rows.
+function outboundRetryable(response) {
+  if (!response || response.ok || response.simulated) return false;
+  const status = Number(response.status || 0);
+  return status === 0 || status === 429 || status >= 500;
+}
+
+async function queueOutboundRetry(
+  env,
+  method,
+  payload,
+  { botId = "main", description = "", retryAfter = 0 } = {}
+) {
+  if (!OUTBOUND_REPLAY_METHODS.has(method) || !env?.DB) return false;
+  try {
+    const now = Date.now();
+    const delay = Math.min(Number(retryAfter || 0) || OUTBOUND_BACKOFF_MS[0], OUTBOUND_MAX_BACKOFF_MS);
+    await env.DB.prepare(
+      `INSERT INTO outbound_retry(
+         bot_id, method, payload, chat_id, attempts, next_attempt_at, last_error, state, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, 0, ?, ?, 'pending', ?, ?)`
+    )
+      .bind(
+        String(botId || "main"),
+        method,
+        JSON.stringify(payload || {}).slice(0, 8000),
+        Number(payload?.chat_id || 0),
+        now + delay,
+        String(description || "").slice(0, 200),
+        now,
+        now
+      )
+      .run();
+    return true;
+  } catch {
+    // The queue must never turn a delivery failure into an exception.
+    return false;
+  }
+}
+
+// The outbound door: a transient failure is queued for the cron to replay,
+// while a permanent one is reported to the caller exactly as before.
+async function tgWithRetry(env, method, payload, tokenOverride = null, { botId = "main" } = {}) {
+  const response = await tg(env, method, payload, tokenOverride);
+  if (outboundRetryable(response)) {
+    await queueOutboundRetry(env, method, payload, {
+      botId,
+      description: response.description,
+      retryAfter: Number(response.retry_after || 0),
+    });
+  }
+  return response;
+}
+
+async function processOutboundRetries(env, limit = OUTBOUND_BATCH_SIZE) {
+  const now = Date.now();
+  const staleCutoff = now - OUTBOUND_STALE_MS;
+  // A Worker can die between claiming a row and finishing the send. Left alone
+  // that row would wait forever, because nothing selects 'sending' again.
+  await env.DB.prepare(
+    "UPDATE outbound_retry SET state = 'pending', next_attempt_at = ?, updated_at = ? WHERE state = 'sending' AND attempts < ? AND updated_at <= ?"
+  )
+    .bind(now, now, OUTBOUND_MAX_ATTEMPTS, staleCutoff)
+    .run();
+  await env.DB.prepare(
+    "UPDATE outbound_retry SET state = 'dead', last_error = ?, updated_at = ? WHERE state = 'sending' AND attempts >= ? AND updated_at <= ?"
+  )
+    .bind("replay interrupted after the last attempt", now, OUTBOUND_MAX_ATTEMPTS, staleCutoff)
+    .run();
+
+  const { results } = await env.DB.prepare(
+    "SELECT id, bot_id, method, payload, attempts FROM outbound_retry WHERE state = 'pending' AND next_attempt_at <= ? ORDER BY next_attempt_at ASC LIMIT ?"
+  )
+    .bind(now, limit)
+    .all();
+
+  let sent = 0;
+  let rescheduled = 0;
+  let dead = 0;
+  for (const row of results || []) {
+    // Claim first, so a second cron tick can never replay the same message.
+    const claim = await env.DB.prepare(
+      "UPDATE outbound_retry SET state = 'sending', attempts = attempts + 1, updated_at = ? WHERE id = ? AND state = 'pending'"
+    )
+      .bind(Date.now(), row.id)
+      .run();
+    if (!claim.meta?.changes) continue;
+
+    const attempts = Number(row.attempts || 0) + 1;
+    let payload = null;
+    try {
+      payload = JSON.parse(row.payload || "{}");
+    } catch {
+      payload = null;
+    }
+    const extraBot = row.bot_id && row.bot_id !== "main";
+    const token = extraBot ? await botToken(env, row.bot_id) : null;
+    // Without its own token an extra bot would replay through the main bot and
+    // reach the wrong chat, so that is a permanent failure, not a retry.
+    const response = !payload
+      ? { ok: false, status: 400, description: "محتوای ذخیره‌شدهٔ پیام معتبر نیست." }
+      : extraBot && !token
+        ? { ok: false, status: 400, description: "توکن ربات پیدا نشد." }
+        : await tg(env, row.method, payload, token);
+    const stamp = Date.now();
+
+    if (response.ok) {
+      await env.DB.prepare("UPDATE outbound_retry SET state = 'sent', last_error = '', updated_at = ? WHERE id = ?")
+        .bind(stamp, row.id)
+        .run();
+      sent += 1;
+    } else if (outboundRetryable(response) && attempts < OUTBOUND_MAX_ATTEMPTS) {
+      const reason = String(response.description || "خطای تلگرام").slice(0, 200);
+      await env.DB.prepare(
+        "UPDATE outbound_retry SET state = 'pending', next_attempt_at = ?, last_error = ?, updated_at = ? WHERE id = ?"
+      )
+        .bind(stamp + outboundBackoffMs(attempts), reason, stamp, row.id)
+        .run();
+      rescheduled += 1;
+    } else {
+      const reason = String(response.description || "خطای تلگرام").slice(0, 200);
+      await env.DB.prepare("UPDATE outbound_retry SET state = 'dead', last_error = ?, updated_at = ? WHERE id = ?")
+        .bind(reason, stamp, row.id)
+        .run();
+      dead += 1;
+      await logAudit(
+        env,
+        "outbound.dead",
+        `id=${row.id} method=${row.method} attempts=${attempts} ${reason}`,
+        "cron"
+      );
+    }
+  }
+
+  // Delivered and dead rows are only history; nobody reads them after a week.
+  await env.DB.prepare("DELETE FROM outbound_retry WHERE state IN ('sent', 'dead') AND updated_at < ?")
+    .bind(now - OUTBOUND_RETENTION_MS)
+    .run();
+  return { sent, rescheduled, dead };
 }
 
 // A registered webhook is not proof of a working one: Telegram keeps serving an
@@ -1629,7 +1809,7 @@ async function sendAndStore(
   if (businessConnectionId) payload.business_connection_id = businessConnectionId;
   // Reply to the user's message so the answer appears as a reply in the chat.
   if (replyToMessageId) payload.reply_to_message_id = replyToMessageId;
-  const response = await tg(env, "sendMessage", payload, token);
+  const response = await tgWithRetry(env, "sendMessage", payload, token, { botId });
   let status;
   let ok;
   if (response.ok) {
@@ -1695,7 +1875,7 @@ async function notifyAdmin(env, settings, from, chatId, text, { business = null,
       return;
     }
   }
-  await tg(
+  await tgWithRetry(
     env,
     "sendMessage",
     {
@@ -1703,7 +1883,8 @@ async function notifyAdmin(env, settings, from, chatId, text, { business = null,
       text: body.slice(0, 4000),
       link_preview_options: { is_disabled: true },
     },
-    sendToken
+    sendToken,
+    { botId }
   );
 }
 
@@ -11130,6 +11311,8 @@ export default {
     try {
       await ensureSchema(env);
       await processPendingBroadcasts(env);
+      // Replay outbound messages Telegram rejected transiently on an earlier tick.
+      await processOutboundRetries(env);
       await runBillingJobs(env);
       await runFeatureJobs(env);
       await refreshBusinessConnections(env, { notify: true });
