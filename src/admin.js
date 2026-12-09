@@ -110,6 +110,7 @@ const state = {
   leadCounts: null,
   leadQuery: "",
   leadStatus: "",
+  selectedContacts: new Set(),
 };
 
 function esc(value) {
@@ -2370,7 +2371,7 @@ function renderContacts() {
   $("#contactsBody").innerHTML = items
     .map(
       (contact) => `<tr>
-        <td style="width:32px"><input type="checkbox" class="contact-select" data-chat="${contact.chatId}" ${state.selectedContacts && state.selectedContacts.has(String(contact.chatId)) ? "checked" : ""} />
+        <td style="width:32px"><input type="checkbox" class="contact-select" data-chat="${contact.chatId}" ${state.selectedContacts.has(String(contact.chatId)) ? "checked" : ""} /></td>
         <td>
           <div class="cell-title"><span class="avatar">${initials(contact.name)}</span>${esc(contact.name)}${contact.blocked ? ' <span class="contact-pill danger">مسدود</span>' : ""}${!contact.blocked && state.settings?.reply_scope === "approved" && !contact.approved ? ' <span class="contact-pill">تأییدنشده</span>' : ""}${contact.namePending ? ' <span class="contact-pill pending" title="نام و نام کاربری هنوز از تلگرام دریافت نشده">در حال دریافت…</span>' : ""}</div>
           ${contact.note ? `<div class="cell-sub">${esc(contact.note)}</div>` : ""}
@@ -2409,6 +2410,9 @@ async function loadContacts() {
   const tag = filter?.value || "";
   const data = await api(`/api/admin/contacts${tag ? `?tag=${encodeURIComponent(tag)}` : ""}`);
   state.contacts = data.contacts;
+  state.selectedContacts.clear();
+  const selectAll = $("#contactSelectAll");
+  if (selectAll) selectAll.checked = false;
   const scope = $("#replyScope");
   if (scope) scope.value = state.settings?.reply_scope === "approved" ? "approved" : "all";
   if (filter) {
