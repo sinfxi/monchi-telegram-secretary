@@ -582,6 +582,9 @@ async function ensureSchema(env) {
   if (!schemaReady) {
     schemaReady = (async () => {
       await env.DB.batch(SCHEMA.map((sql) => env.DB.prepare(sql)));
+      // A gift_codes table made by an older build has no id and no used_by, so
+      // the panel list and /start gift links fail on it. Repair it once here.
+      await ensureGiftCodeShape(env);
       await ensureColumn(env, "contacts", "business_connection_id", "TEXT");
       await ensureColumn(env, "messages", "business_connection_id", "TEXT");
       await ensureColumn(env, "messages", "media_type", "TEXT NOT NULL DEFAULT 'text'");
@@ -677,6 +680,47 @@ async function ensureColumn(env, table, column, type) {
   const { results } = await env.DB.prepare(`PRAGMA table_info(${table})`).all();
   if ((results || []).some((row) => row.name === column)) return;
   await env.DB.prepare(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`).run();
+}
+
+async function ensureGiftCodeShape(env) {
+  const { results } = await env.DB.prepare("PRAGMA table_info(gift_codes)").all();
+  const columns = new Set((results || []).map((row) => row.name));
+  if (columns.has("id") && columns.has("used_by")) return;
+  // Keep the old table under a dated name instead of dropping it.
+  const legacy = `gift_codes_legacy_${new Date().toISOString().slice(0, 10).replace(/-/g, "")}`;
+  const pick = (name, fallback) => (columns.has(name) ? name : fallback);
+  const usedExpr = columns.has("used_by")
+    ? "used_by"
+    : columns.has("uses")
+      ? "CASE WHEN COALESCE(uses, 0) > 0 THEN 'legacy' ELSE NULL END"
+      : "NULL";
+  try {
+    await env.DB.prepare(`ALTER TABLE gift_codes RENAME TO ${legacy}`).run();
+  } catch {
+    /* already renamed by an earlier run */
+  }
+  await env.DB.prepare(
+    `CREATE TABLE IF NOT EXISTS gift_codes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      code TEXT UNIQUE NOT NULL,
+      amount INTEGER NOT NULL DEFAULT 0,
+      days INTEGER NOT NULL DEFAULT 0,
+      plan TEXT NOT NULL DEFAULT 'pro',
+      used_by TEXT,
+      used_at INTEGER,
+      created_at INTEGER NOT NULL
+    )`
+  ).run();
+  try {
+    await env.DB.prepare(
+      `INSERT INTO gift_codes(code, amount, days, plan, used_by, used_at, created_at)
+       SELECT code, COALESCE(amount, 0), COALESCE(${pick("days", "0")}, 0), COALESCE(${pick("plan", "'pro'")}, 'pro'),
+              ${usedExpr}, ${pick("used_at", "NULL")}, COALESCE(created_at, 0)
+       FROM ${legacy}`
+    ).run();
+  } catch {
+    /* the old table had no rows worth moving */
+  }
 }
 
 class ApiError extends Error {
