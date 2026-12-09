@@ -13,74 +13,22 @@
 
 import { ensureSelfBotSchema, handleSelfBotRequest } from "./selfbot.js";
 import { conciseText, isProtectedReply } from "./src/server/concise.js";
+import {
+  CUSTOMER_PLANS,
+  PLAN_MONTH_DAYS,
+  RENEW_MONTHS,
+  SALE_PLANS,
+  monthKey,
+  monthStart,
+  planOf,
+  saleAmount,
+} from "./src/server/plans.js";
 
 const SESSION_MAX_AGE = 12 * 60 * 60; // seconds
 const SESSION_COOKIE = "monchi_session";
 const PORTAL_MAX_AGE = 7 * 24 * 60 * 60; // seconds
 const PORTAL_COOKIE = "monchi_portal";
 const CUSTOMER_STATUSES = ["active", "suspended", "expired"];
-const CUSTOMER_PLANS = {
-  trial: {
-    title: "آزمایشی",
-    price: 0,
-    botLimit: 1,
-    messageLimit: 300,
-    operators: 1,
-    seats: 0,
-    features: ["۱ ماه رایگان (۳۰ روز)", "۱ ربات", "۳۰۰ پاسخ خودکار", "همهٔ قواعد و تنظیمات"],
-  },
-  starter: {
-    title: "شروع",
-    price: 0,
-    botLimit: 1,
-    messageLimit: 1000,
-    operators: 1,
-    seats: 0,
-    features: ["۱ ربات", "۱٬۰۰۰ پاسخ خودکار در ماه", "قواعد و ساعات کاری", "پنل مشتری"],
-  },
-  pro: {
-    title: "حرفه‌ای",
-    price: 490000,
-    botLimit: 1,
-    messageLimit: 5000,
-    operators: 2,
-    seats: 0,
-    features: ["۱ ربات", "۵٬۰۰۰ پاسخ خودکار در ماه", "۲ اپراتور", "گزارش ارزش هفتگی"],
-  },
-  business: {
-    title: "کسب‌وکار",
-    price: 990000,
-    botLimit: 3,
-    messageLimit: 20000,
-    operators: 5,
-    seats: 0,
-    features: ["۳ ربات", "۲۰٬۰۰۰ پاسخ خودکار در ماه", "۵ اپراتور", "پشتیبانی اولویت‌دار"],
-  },
-  agency: {
-    title: "آژانس",
-    price: 1990000,
-    botLimit: 10,
-    messageLimit: 60000,
-    operators: 10,
-    seats: 10,
-    features: ["۱۰ ربات", "۶۰٬۰۰۰ پاسخ خودکار در ماه", "۱۰ اپراتور", "ساخت حساب برای مشتریان (نمایندگی)"],
-  },
-};
-const PLAN_MONTH_DAYS = 30;
-const RENEW_MONTHS = [1, 3, 6, 12];
-
-function planOf(plan) {
-  return CUSTOMER_PLANS[plan] || CUSTOMER_PLANS.starter;
-}
-
-function monthStart(ms = Date.now()) {
-  const date = new Date(ms);
-  return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1);
-}
-
-function monthKey(ms = Date.now()) {
-  return new Date(ms).toISOString().slice(0, 7);
-}
 function primaryOrigin(env) {
   return String(env.PRIMARY_ORIGIN || "").trim().replace(/\/+$/, "");
 }
@@ -2994,12 +2942,6 @@ async function handleAdminMessage(env, settings, message, text, ctx = {}) {
 /* ------------------------------------------------------------------ */
 /* in-bot subscription store (plan → receipt → owner approval)          */
 /* ------------------------------------------------------------------ */
-
-const SALE_PLANS = ["starter", "pro", "business", "agency"];
-
-function saleAmount(planId, months) {
-  return Math.max(0, planOf(planId).price || 0) * Math.max(1, Number(months) || 1);
-}
 
 function supportLink(value) {
   const raw = String(value || "").trim();
