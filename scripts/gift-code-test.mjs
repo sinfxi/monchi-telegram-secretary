@@ -176,6 +176,42 @@ await post(message(105, 8104, "/redeem WRONG-CODE"));
 const wrongReply = sentTo(8104).map((item) => item.text).join("\n");
 check("کد اشتباه در ربات پیام روشن می‌دهد", /نامعتبر/.test(wrongReply), wrongReply.slice(0, 60));
 
+/* 8. a failing coin insert must not burn the code */
+result = await json("/api/admin/gift-codes", {
+  method: "POST",
+  body: { code: "SAFE9", amount: 7, days: 0 },
+});
+check("ساخت کد سکه‌ای دوم موفق است", result.response.status === 200, `status=${result.response.status}`);
+
+await env.DB.prepare("ALTER TABLE coin_balances RENAME TO coin_balances_broken").run();
+try {
+  await post(message(106, 8105, "/redeem SAFE9"));
+} finally {
+  await env.DB.prepare("ALTER TABLE coin_balances_broken RENAME TO coin_balances").run();
+}
+const failedReply = sentTo(8105)
+  .map((item) => item.text)
+  .join("\n");
+check(
+  "خطای درج سکه به کاربر گفته می‌شود، نه پیام موفقیت",
+  Boolean(failedReply) && !/فعال شد/.test(failedReply),
+  failedReply.slice(0, 60)
+);
+const afterFail = await env.DB.prepare("SELECT used_by FROM gift_codes WHERE code = 'SAFE9'").first();
+check("کد بعد از خطای درج سکه نسوخته است", !afterFail?.used_by, String(afterFail?.used_by));
+const noCoins = await env.DB.prepare("SELECT COALESCE(SUM(amount),0) AS b FROM coin_balances WHERE chat_id = ?")
+  .bind(8105)
+  .first();
+check("برای تلاش ناموفق سکه‌ای ثبت نمی‌شود", Number(noCoins?.b || 0) === 0, String(noCoins?.b));
+
+await post(message(107, 8106, "/redeem SAFE9"));
+const safeCoins = await env.DB.prepare("SELECT COALESCE(SUM(amount),0) AS b FROM coin_balances WHERE chat_id = ?")
+  .bind(8106)
+  .first();
+check("تلاش دوم با همان کد سکه می‌دهد", Number(safeCoins?.b || 0) === 7, String(safeCoins?.b));
+const afterOk = await env.DB.prepare("SELECT used_by FROM gift_codes WHERE code = 'SAFE9'").first();
+check("کد بعد از موفقیت مصرف می‌شود", String(afterOk?.used_by || "") === "8106", String(afterOk?.used_by));
+
 console.log(failures === 0 ? "\nهمهٔ تست‌های کد هدیه موفق بودند." : `\n${failures} تست ناموفق.`);
 globalThis.fetch = originalFetch;
 process.exit(failures === 0 ? 0 : 1);
