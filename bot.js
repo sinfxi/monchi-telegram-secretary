@@ -585,6 +585,8 @@ async function ensureSchema(env) {
       // A gift_codes table made by an older build has no id and no used_by, so
       // the panel list and /start gift links fail on it. Repair it once here.
       await ensureGiftCodeShape(env);
+      await ensureCoinBalanceShape(env);
+      await ensureWelcomeMessageShape(env);
       await ensureColumn(env, "contacts", "business_connection_id", "TEXT");
       await ensureColumn(env, "messages", "business_connection_id", "TEXT");
       await ensureColumn(env, "messages", "media_type", "TEXT NOT NULL DEFAULT 'text'");
@@ -721,6 +723,68 @@ async function ensureGiftCodeShape(env) {
   } catch {
     /* the old table had no rows worth moving */
   }
+}
+
+// An older build made these two tables with another shape, so /fcoin, /subscribe,
+// the coin gift codes, the portal billing tab and /welcome all failed on them.
+// Keep the old table under a dated name instead of dropping it, then make the
+// shape that the code uses.
+async function ensureCoinBalanceShape(env) {
+  const { results } = await env.DB.prepare("PRAGMA table_info(coin_balances)").all();
+  const columns = new Set((results || []).map((row) => row.name));
+  if (columns.has("chat_id") && columns.has("amount")) return;
+  const legacy = `coin_balances_legacy_${new Date().toISOString().slice(0, 10).replace(/-/g, "")}`;
+  const ownerExpr = columns.has("chat_id") ? "chat_id" : columns.has("owner") ? "owner" : "NULL";
+  const balanceExpr = columns.has("amount") ? "amount" : columns.has("balance") ? "balance" : "0";
+  const createdExpr = columns.has("created_at")
+    ? "created_at"
+    : columns.has("updated_at")
+      ? "updated_at"
+      : "0";
+  try {
+    await env.DB.prepare(`ALTER TABLE coin_balances RENAME TO ${legacy}`).run();
+  } catch {
+    /* already renamed by an earlier run */
+  }
+  await env.DB.prepare(
+    `CREATE TABLE IF NOT EXISTS coin_balances (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      chat_id INTEGER NOT NULL,
+      amount INTEGER NOT NULL,
+      reason TEXT,
+      created_at INTEGER NOT NULL
+    )`
+  ).run();
+  try {
+    await env.DB.prepare(
+      `INSERT INTO coin_balances(chat_id, amount, reason, created_at)
+       SELECT CAST(${ownerExpr} AS INTEGER), CAST(${balanceExpr} AS INTEGER), 'legacy',
+              COALESCE(${createdExpr}, 0)
+       FROM ${legacy}
+       WHERE CAST(${ownerExpr} AS INTEGER) > 0 AND CAST(${balanceExpr} AS INTEGER) > 0`
+    ).run();
+  } catch {
+    /* the old table had no rows worth moving */
+  }
+}
+
+async function ensureWelcomeMessageShape(env) {
+  const { results } = await env.DB.prepare("PRAGMA table_info(welcome_messages)").all();
+  const columns = new Set((results || []).map((row) => row.name));
+  if (columns.has("chat_id")) return;
+  const legacy = `welcome_messages_legacy_${new Date().toISOString().slice(0, 10).replace(/-/g, "")}`;
+  try {
+    await env.DB.prepare(`ALTER TABLE welcome_messages RENAME TO ${legacy}`).run();
+  } catch {
+    /* already renamed by an earlier run */
+  }
+  await env.DB.prepare(
+    `CREATE TABLE IF NOT EXISTS welcome_messages (
+      chat_id INTEGER PRIMARY KEY,
+      text TEXT NOT NULL,
+      updated_at INTEGER NOT NULL
+    )`
+  ).run();
 }
 
 class ApiError extends Error {
@@ -3962,7 +4026,11 @@ async function handleTelegramUpdate(env, update, ctx = {}) {
         const existing = await env.DB.prepare("SELECT 1 AS x FROM referrals WHERE referred_chat_id = ?").bind(chatId).first();
         if (!existing) {
           await env.DB.prepare("INSERT INTO referrals (referrer_chat_id, referred_chat_id, created_at) VALUES (?,?,?)").bind(referrerId, chatId, Date.now()).run();
-          await env.DB.prepare("INSERT INTO coin_balances (chat_id, amount, reason, created_at) VALUES (?,?,?,?)").bind(referrerId, 5, "referral:" + chatId, Date.now()).run();
+          try {
+            await env.DB.prepare("INSERT INTO coin_balances (chat_id, amount, reason, created_at) VALUES (?,?,?,?)").bind(referrerId, 5, "referral:" + chatId, Date.now()).run();
+          } catch {
+            /* the referral bonus must not stop the welcome message */
+          }
         }
       }
     }
