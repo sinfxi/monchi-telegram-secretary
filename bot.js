@@ -7305,30 +7305,66 @@ async function redeemGiftCode(env, { code, chatId, origin = "", from = null }) {
   const row = await env.DB.prepare("SELECT * FROM gift_codes WHERE code = ?").bind(normalized).first();
   if (!row) throw new ApiError(404, "کد هدیه نامعتبر است.");
   if (row.used_by) throw new ApiError(409, "این کد قبلاً استفاده شده است.");
-  await env.DB.prepare("UPDATE gift_codes SET used_by = ?, used_at = ? WHERE id = ? AND used_by IS NULL")
-    .bind(String(chatId), Date.now(), row.id)
-    .run();
-  const check = await env.DB.prepare("SELECT used_by FROM gift_codes WHERE id = ?").bind(row.id).first();
-  if (String(check?.used_by || "") !== String(chatId)) {
-    throw new ApiError(409, "این کد همین لحظه توسط کس دیگری استفاده شد.");
-  }
   const days = Math.max(0, Number(row.days || 0));
   const amount = Math.max(0, Number(row.amount || 0));
-  const subscription = days
-    ? await grantGiftSubscription(env, {
+  const now = Date.now();
+  const codeId = row.id;
+  const giveCoins = async () => {
+    if (amount <= 0) return 0;
+    const inserted = await env.DB.prepare(
+      "INSERT INTO coin_balances (chat_id, amount, reason, created_at) VALUES (?,?,?,?)"
+    )
+      .bind(chatId, amount, "gift:" + normalized, now)
+      .run();
+    return Number(inserted.meta?.last_row_id || 0);
+  };
+  const dropCoins = async (coinId) => {
+    if (!coinId) return;
+    try {
+      await env.DB.prepare("DELETE FROM coin_balances WHERE id = ? AND chat_id = ?")
+        .bind(coinId, chatId)
+        .run();
+    } catch {
+      /* the rollback is best effort */
+    }
+  };
+  // Pay the reward first and spend the code last. A failing insert then cannot
+  // burn the code. The conditional update still stops two users from getting the
+  // same code at the same moment.
+  const coinId = await giveCoins();
+  const claim = await env.DB.prepare(
+    "UPDATE gift_codes SET used_by = ?, used_at = ? WHERE id = ? AND used_by IS NULL"
+  )
+    .bind(String(chatId), now, codeId)
+    .run();
+  if (Number(claim.meta?.changes || 0) === 0) {
+    await dropCoins(coinId);
+    throw new ApiError(409, "این کد همین لحظه توسط کس دیگری استفاده شد.");
+  }
+  let subscription = null;
+  if (days) {
+    try {
+      subscription = await grantGiftSubscription(env, {
         chatId,
         planId: row.plan || "pro",
         days,
         origin,
         name: from?.first_name || "",
-      })
-    : null;
-  if (amount > 0) {
-    await env.DB.prepare(
-      "INSERT INTO coin_balances (chat_id, amount, reason, created_at) VALUES (?,?,?,?)"
-    )
-      .bind(chatId, amount, "gift:" + normalized, Date.now())
-      .run();
+      });
+    } catch (error) {
+      // Give the code back, so the user can try again after the error.
+      await dropCoins(coinId);
+      try {
+        await env.DB.prepare(
+          "UPDATE gift_codes SET used_by = NULL, used_at = NULL WHERE id = ? AND used_by = ?"
+        )
+          .bind(codeId, String(chatId))
+          .run();
+      } catch {
+        /* the release is best effort */
+      }
+      throw error;
+    }
   }
   await logAudit(env, "giftcode.redeem", `${normalized} chat=${chatId} days=${days} coins=${amount}`, "telegram");
   return { code: normalized, days, amount, subscription };
