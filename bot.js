@@ -9683,6 +9683,9 @@ async function removeBotRow(env, row) {
   const token = await openToken(env, row.token_enc);
   if (token) await tg(env, "deleteWebhook", {}, token);
   await env.DB.batch([
+    env.DB.prepare("DELETE FROM contacts WHERE bot_id = ?").bind(row.id),
+    env.DB.prepare("DELETE FROM messages WHERE bot_id = ?").bind(row.id),
+    env.DB.prepare("DELETE FROM business_connections WHERE bot_id = ?").bind(row.id),
     env.DB.prepare("DELETE FROM rules WHERE bot_id = ?").bind(row.id),
     env.DB.prepare("DELETE FROM bot_settings WHERE bot_id = ?").bind(row.id),
   ]);
