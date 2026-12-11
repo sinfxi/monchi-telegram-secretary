@@ -15,6 +15,18 @@
       "database_id": "5be11f9b-3d05-44d7-839b-b4754ef743bb"
     }
   ],
+  // Daily D1 export. The cron writes one SQL file per day to this bucket and
+  // keeps the last two weeks, so a bad deploy or a bulk delete can be undone
+  // with `wrangler d1 execute --file`.
+  // R2 is not enabled on this account yet. Until it is, the cron sends the same
+  // file to the owner's Telegram chat. After enabling R2 and creating the
+  // bucket, uncomment this block and deploy again.
+  // "r2_buckets": [
+  //   {
+  //     "binding": "BACKUPS",
+  //     "bucket_name": "monchi-backups"
+  //   }
+  // ],
   // Re-checks every Business connection so a revoked permission cannot stay
   // invisible in the panel. Sites has no cron trigger; there the dashboard
   // refreshes a stale connection lazily instead.

@@ -11296,6 +11296,137 @@ function healthSnapshot(settings, { d1Ok = true, tokenConfigured = false } = {})
   };
 }
 
+/* ------------------------------------------------------------------ */
+/* daily D1 backup                                                     */
+/* ------------------------------------------------------------------ */
+/* D1 has Time Travel, but it only covers 30 days and it lives on the
+   same platform. Once a day the cron writes a plain SQL file to the R2
+   bucket in the BACKUPS binding, so a bad deploy, a bulk delete or a
+   broken migration can be undone with one `wrangler d1 execute --file`.
+   The file is self-contained: it creates no schema (ensureSchema does
+   that on boot), it just inserts every row. */
+const BACKUP_PREFIX = "d1/sina_fxi/";
+const BACKUP_PAGE = 400;
+const BACKUP_DEFAULT_KEEP_DAYS = 14;
+// D1 keeps its own bookkeeping tables; a restore must not touch them.
+const BACKUP_TABLE_SKIP = /^(sqlite_|d1_|_cf_)/;
+
+function backupSqlValue(value) {
+  if (value === null || value === undefined) return "NULL";
+  if (typeof value === "number") return Number.isFinite(value) ? String(value) : "NULL";
+  if (typeof value === "bigint") return String(value);
+  // A message can hold a line break. A literal one would split the INSERT
+  // across lines, so control characters become char(n) parts and every row
+  // stays on one line, which keeps the file safe for `wrangler d1 execute`.
+  const text = String(value)
+    .replace(/'/g, "''")
+    .replace(/[\u0000-\u001f]/g, (ch) => `' || char(${ch.charCodeAt(0)}) || '`);
+  return `'${text}'`;
+}
+
+async function buildBackupSql(env, day) {
+  const { results: tableRows } = await env.DB.prepare(
+    "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name"
+  ).all();
+  const tables = (tableRows || [])
+    .map((row) => String(row.name || ""))
+    .filter((name) => name && !BACKUP_TABLE_SKIP.test(name));
+  const lines = [`-- monchi-bot backup ${day}`, "PRAGMA foreign_keys = OFF;"];
+  let rows = 0;
+  for (const table of tables) {
+    let offset = 0;
+    for (;;) {
+      const page = await env.DB.prepare(`SELECT * FROM "${table}" LIMIT ? OFFSET ?`)
+        .bind(BACKUP_PAGE, offset)
+        .all();
+      const batch = page.results || [];
+      for (const row of batch) {
+        const columns = Object.keys(row);
+        lines.push(
+          `INSERT OR REPLACE INTO "${table}" (${columns.map((name) => `"${name}"`).join(", ")}) ` +
+            `VALUES (${columns.map((name) => backupSqlValue(row[name])).join(", ")});`
+        );
+        rows += 1;
+      }
+      if (batch.length < BACKUP_PAGE) break;
+      offset += BACKUP_PAGE;
+    }
+  }
+  return { sql: `${lines.join("\n")}\n`, tables: tables.length, rows };
+}
+
+// Until an R2 bucket is bound, the same file goes to the owner's chat as a
+// document. That keeps a copy off the server on day one, and it needs no
+// dashboard change because the admin chat id already exists.
+async function sendBackupToTelegram(env, sql, day, adminId) {
+  const token = await resolveMainBotToken(env);
+  if (!token || !adminId) return false;
+  const form = new FormData();
+  form.append("chat_id", String(adminId));
+  form.append("caption", `🗄 پشتیبان روزانه ${day}`);
+  form.append("document", new Blob([sql], { type: "application/sql" }), `sina_fxi-${day}.sql`);
+  const response = await fetch(`https://api.telegram.org/bot${token}/sendDocument`, {
+    method: "POST",
+    body: form,
+  });
+  const data = await response.json().catch(() => null);
+  return Boolean(data?.ok);
+}
+
+async function runDailyBackup(env) {
+  const day = new Date().toISOString().slice(0, 10);
+  const settings = await getSettings(env);
+  if (String(settings.backup_last_day || "") === day) return { skipped: "done-today" };
+  const hasBucket = Boolean(env.BACKUPS);
+  try {
+    const { sql, tables, rows } = await buildBackupSql(env, day);
+    const key = `${BACKUP_PREFIX}${day}.sql`;
+    let where = key;
+    let removed = 0;
+    if (hasBucket) {
+      await env.BACKUPS.put(key, sql, { httpMetadata: { contentType: "application/sql; charset=utf-8" } });
+      const keepDays = Math.max(
+        3,
+        Number(settings.backup_keep_days || BACKUP_DEFAULT_KEEP_DAYS) || BACKUP_DEFAULT_KEEP_DAYS
+      );
+      const cutoff = new Date(Date.now() - keepDays * 86400000).toISOString().slice(0, 10);
+      const listed = await env.BACKUPS.list({ prefix: BACKUP_PREFIX });
+      for (const object of listed?.objects || []) {
+        const stamp = String(object.key || "").slice(BACKUP_PREFIX.length, BACKUP_PREFIX.length + 10);
+        if (stamp && stamp < cutoff) {
+          await env.BACKUPS.delete(object.key);
+          removed += 1;
+        }
+      }
+    } else {
+      const adminId = Number(settings.admin_chat_id || 0);
+      const sent = await sendBackupToTelegram(env, sql, day, adminId).catch(() => false);
+      if (!sent) {
+        await logAudit(env, "backup.failed", "نه باکت R2 وصل است و نه ارسال فایل به مدیر انجام شد.", "cron");
+        return { error: "no destination" };
+      }
+      where = `telegram:${adminId}`;
+    }
+    await saveSettings(env, {
+      backup_last_day: day,
+      backup_last_at: String(Date.now()),
+      backup_last_rows: String(rows),
+      backup_last_key: where,
+      backup_last_bytes: String(sql.length),
+    });
+    await logAudit(
+      env,
+      "backup.done",
+      `${where} · ${tables} جدول · ${rows} ردیف · ${sql.length} بایت · ${removed} فایل قدیمی پاک شد`,
+      "cron"
+    );
+    return { key: where, tables, rows, bytes: sql.length, removed };
+  } catch (error) {
+    await logAudit(env, "backup.failed", String(error?.message || error), "cron");
+    return { error: String(error?.message || error) };
+  }
+}
+
 async function healthzPayload(env) {
   const settings = await getSettingsCached(env);
   const token = await resolveMainBotToken(env);
@@ -11315,6 +11446,7 @@ export default {
       await processPendingBroadcasts(env);
       // Replay outbound messages Telegram rejected transiently on an earlier tick.
       await processOutboundRetries(env);
+      await runDailyBackup(env);
       await runBillingJobs(env);
       await runFeatureJobs(env);
       await refreshBusinessConnections(env, { notify: true });
