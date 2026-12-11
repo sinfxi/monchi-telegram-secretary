@@ -102,6 +102,10 @@ const DEFAULTS = {
   deleted_notice_text: "🗑 پیام حذف‌شده",
   // One ready answer per line; the panel shows them as chips in the composer.
   quick_replies: "",
+  // One button per line: "label | https://link". Empty turns buttons off.
+  reply_buttons: "",
+  // Headline of the notice the owner gets when a message is edited.
+  edited_notice_text: "✏️ پیام ویرایش‌شده",
   timezone: "Asia/Tehran",
   notify_admin: "1",
   admin_chat_id: "",
@@ -1688,7 +1692,7 @@ async function sendAndStore(
   text,
   direction,
   ruleId = null,
-  { businessConnectionId = null, botId = "main", token = null, replyToMessageId = null } = {}
+  { businessConnectionId = null, botId = "main", token = null, replyToMessageId = null, replyMarkup = null } = {}
 ) {
   const body = String(text || "").slice(0, 4000);
   if (!body) return { ok: false, status: "empty" };
@@ -1700,6 +1704,7 @@ async function sendAndStore(
   if (businessConnectionId) payload.business_connection_id = businessConnectionId;
   // Reply to the user's message so the answer appears as a reply in the chat.
   if (replyToMessageId) payload.reply_to_message_id = replyToMessageId;
+  if (replyMarkup) payload.reply_markup = replyMarkup;
   const response = await tgWithRetry(env, "sendMessage", payload, token, { botId });
   let status;
   let ok;
@@ -2158,6 +2163,43 @@ const MEDIA_TEXT_KEYS = {
 // no second answer to the same contact within six hours.
 const MEDIA_REPLY_GAP_MS = 6 * 3600_000;
 
+// Inline buttons under an automatic answer. Each line is "label | https://link".
+// A line with no label or with a link Telegram would reject is dropped, so the
+// owner can type freely without breaking every reply.
+const REPLY_BUTTONS_MAX = 6;
+
+function replyButtonsFrom(settings) {
+  const raw = String(settings?.reply_buttons || "");
+  const rows = [];
+  for (const line of raw.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const cut = trimmed.lastIndexOf("|");
+    if (cut < 1) continue;
+    const label = trimmed.slice(0, cut).trim().slice(0, 40);
+    const url = trimmed.slice(cut + 1).trim();
+    if (!label || url.length > 300 || !/^(https?:\/\/|tg:\/\/)/i.test(url)) continue;
+    rows.push([{ text: label, url }]);
+    if (rows.length >= REPLY_BUTTONS_MAX) break;
+  }
+  return rows.length ? { inline_keyboard: rows } : null;
+}
+
+// The owner asked what happens when a message changes after it was sent.
+function editedNoticePlan(settings, edited) {
+  if (!edited) return null;
+  if (String(settings?.feature_deleted_notify ?? "1") !== "1") return null;
+  const adminId = Number(settings?.admin_chat_id || 0);
+  if (!adminId) return null;
+  const chat = edited.chat || {};
+  const label =
+    [chat.first_name, chat.last_name].filter(Boolean).join(" ") || chat.title || String(chat.id || "");
+  const body = String(edited.text || edited.caption || "").trim().slice(0, 900);
+  const head = String(settings?.edited_notice_text || "").trim() || "✏️ پیام ویرایش‌شده";
+  const text = `${head}${label ? "\n👤 " + label : ""}${body ? "\n\n" + body : ""}`.slice(0, 1024);
+  return { adminId, text };
+}
+
 function mediaReplyPlan(settings, message, contact, now = Date.now()) {
   const text = mediaReplyFor(settings, message);
   if (!text) return "";
@@ -2273,6 +2315,8 @@ async function autoRespond(
       botId,
       token,
       replyToMessageId: message?.message_id || null,
+      // Buttons ride on automatic answers only; a manual reply stays plain.
+      replyMarkup: direction === "auto" ? replyButtonsFrom(settings) : null,
     });
     if (typing) await typing;
     return sent;
@@ -3888,6 +3932,17 @@ async function handleTelegramUpdate(env, update, ctx = {}) {
 
   if (update.edited_business_message) {
     await logAudit(env, "business.update", Object.keys(update).join(","), "telegram");
+    const settings = await getSettingsForBot(env, botId);
+    const plan = editedNoticePlan(settings, update.edited_business_message);
+    if (plan) {
+      const noticeToken = token || (botId === "main" ? null : await botToken(env, botId));
+      await tg(
+        env,
+        "sendMessage",
+        { chat_id: plan.adminId, text: plan.text, link_preview_options: { is_disabled: true } },
+        noticeToken
+      );
+    }
     return;
   }
 
@@ -4353,6 +4408,8 @@ const TEXT_LIMITS = {
   media_other_message: 600,
   deleted_notice_text: 200,
   quick_replies: 2000,
+  reply_buttons: 1200,
+  edited_notice_text: 200,
   first_chat_ad_text: 1200,
   bot_name: 64,
   bot_about: 120,
@@ -11638,4 +11695,4 @@ export default {
   },
 };
 
-export { maybeUpdateBioClock, conciseText, isProtectedReply, clearRuntimeCaches, runtimeCacheStats, mediaReplyFor, mediaReplyPlan };
+export { maybeUpdateBioClock, conciseText, isProtectedReply, clearRuntimeCaches, runtimeCacheStats, mediaReplyFor, mediaReplyPlan, replyButtonsFrom, editedNoticePlan };

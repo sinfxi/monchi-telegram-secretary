@@ -1308,6 +1308,8 @@ function renderSettings() {
   $("#mediaLocationMessage").value = settings.media_location_message || "";
   $("#mediaOtherMessage").value = settings.media_other_message || "";
   $("#deletedNoticeText").value = settings.deleted_notice_text || "";
+  $("#editedNoticeText").value = settings.edited_notice_text || "";
+  $("#replyButtons").value = settings.reply_buttons || "";
   $("#quickReplies").value = settings.quick_replies || "";
   setSwitch($("#mediaHoursToggle"), settings.media_reply_work_hours_only === "1");
   setSwitch($("#cooldownToggle"), settings.feature_cooldown === "1");
@@ -1792,6 +1794,8 @@ $("#settingsForm").addEventListener("submit", (event) => {
     media_other_message: $("#mediaOtherMessage").value,
     media_reply_work_hours_only: $("#mediaHoursToggle").getAttribute("aria-pressed") === "true" ? "1" : "0",
     deleted_notice_text: $("#deletedNoticeText").value,
+    edited_notice_text: $("#editedNoticeText").value,
+    reply_buttons: $("#replyButtons").value,
     quick_replies: $("#quickReplies").value,
     work_hours: workHours,
     away_until: state.settings?.away_until || "0",
