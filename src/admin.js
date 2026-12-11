@@ -1318,6 +1318,7 @@ function renderSettings() {
   setSwitch($("#urgentToggle"), settings.feature_urgent === "1");
   setSwitch($("#keywordDeleteToggle"), settings.feature_keyword_delete === "1");
   setSwitch($("#deletedNotifyToggle"), settings.feature_deleted_notify === "1");
+  setSwitch($("#editedNotifyToggle"), settings.feature_edited_notify === "1");
   setSwitch($("#followupToggle"), settings.feature_followup === "1");
   setSwitch($("#holidayToggle"), settings.feature_holidays === "1");
   setSwitch($("#quietToggle"), settings.notify_quiet_hours === "1");
@@ -1808,6 +1809,7 @@ $("#settingsForm").addEventListener("submit", (event) => {
     urgent_keywords: $("#urgentKeywords").value,
     feature_keyword_delete: $("#keywordDeleteToggle").getAttribute("aria-pressed") === "true" ? "1" : "0",
     feature_deleted_notify: $("#deletedNotifyToggle").getAttribute("aria-pressed") === "true" ? "1" : "0",
+    feature_edited_notify: $("#editedNotifyToggle").getAttribute("aria-pressed") === "true" ? "1" : "0",
     delete_keywords: $("#deleteKeywords").value,
     feature_followup: $("#followupToggle").getAttribute("aria-pressed") === "true" ? "1" : "0",
     followup_hours: $("#followupHours").value,

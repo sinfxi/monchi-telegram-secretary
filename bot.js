@@ -105,9 +105,12 @@ const DEFAULTS = {
   // One button per line: "label | https://link". Empty turns buttons off.
   reply_buttons: "",
   // Headline of the notice the owner gets when a message is edited.
+  // Off by default: only a deleted message goes to the owner.
   edited_notice_text: "✏️ پیام ویرایش‌شده",
+  feature_edited_notify: "0",
   timezone: "Asia/Tehran",
-  notify_admin: "1",
+  // 0 keeps the owner's phone quiet; a deleted message still arrives below.
+  notify_admin: "0",
   admin_chat_id: "",
   // Who the secretary answers: "all" (everyone except blocked contacts) or
   // "approved" (only contacts the owner approved in the panel or with /approve).
@@ -2188,7 +2191,7 @@ function replyButtonsFrom(settings) {
 // The owner asked what happens when a message changes after it was sent.
 function editedNoticePlan(settings, edited) {
   if (!edited) return null;
-  if (String(settings?.feature_deleted_notify ?? "1") !== "1") return null;
+  if (String(settings?.feature_edited_notify ?? "0") !== "1") return null;
   const adminId = Number(settings?.admin_chat_id || 0);
   if (!adminId) return null;
   const chat = edited.chat || {};
@@ -8229,6 +8232,7 @@ function applyFeatureSettings(input, out) {
     "notify_quiet_hours",
     "feature_digest",
     "media_reply_work_hours_only",
+    "feature_edited_notify",
   ]) {
     if (input[key] === undefined) continue;
     out[key] = input[key] === "1" || input[key] === 1 || input[key] === true ? "1" : "0";

@@ -91,14 +91,16 @@ check(
 
 /* ---- the edited-message notice ---- */
 const edited = { chat: { id: 5, first_name: "Ali" }, text: "قیمت جدید ۲۰۰" };
-const plan = editedNoticePlan({ admin_chat_id: "777", edited_notice_text: "پیام عوض شد", feature_deleted_notify: "1" }, edited);
+const plan = editedNoticePlan({ admin_chat_id: "777", edited_notice_text: "پیام عوض شد", feature_edited_notify: "1" }, edited);
 check("اطلاع ویرایش متن دلخواه و نام مخاطب را دارد", plan?.text.includes("پیام عوض شد") && plan?.text.includes("Ali") && plan?.text.includes("قیمت جدید ۲۰۰"), plan?.text);
 check("اطلاع ویرایش به مدیر می‌رود", plan?.adminId === 777);
-check("با کلید خاموش چیزی فرستاده نمی‌شود", editedNoticePlan({ admin_chat_id: "777", feature_deleted_notify: "0" }, edited) === null);
-check("بدون شناسهٔ مدیر چیزی فرستاده نمی‌شود", editedNoticePlan({ admin_chat_id: "0", feature_deleted_notify: "1" }, edited) === null);
+check("پیش‌فرض خاموش است", editedNoticePlan({ admin_chat_id: "777" }, edited) === null);
+check("با کلید خاموش چیزی فرستاده نمی‌شود", editedNoticePlan({ admin_chat_id: "777", feature_edited_notify: "0" }, edited) === null);
+check("کلید حذف پیام جای کلید ویرایش را نمی‌گیرد", editedNoticePlan({ admin_chat_id: "777", feature_deleted_notify: "1" }, edited) === null);
+check("بدون شناسهٔ مدیر چیزی فرستاده نمی‌شود", editedNoticePlan({ admin_chat_id: "0", feature_edited_notify: "1" }, edited) === null);
 check(
   "عنوان خالی به عنوان پیش‌فرض برمی‌گردد",
-  String(editedNoticePlan({ admin_chat_id: "777", edited_notice_text: "  " }, edited)?.text || "").startsWith("✏️")
+  String(editedNoticePlan({ admin_chat_id: "777", edited_notice_text: "  ", feature_edited_notify: "1" }, edited)?.text || "").startsWith("✏️")
 );
 
 /* ---- the panel saves the fields ---- */
@@ -120,6 +122,7 @@ const saved = await json("/api/admin/settings", {
     admin_chat_id: "777",
     reply_buttons: buttons,
     edited_notice_text: "پیام شما ویرایش شد",
+    feature_edited_notify: "1",
   },
 });
 check("ذخیرهٔ تنظیم‌ها کار می‌کند", saved.response.status === 200, String(saved.response.status));
@@ -127,6 +130,7 @@ check("ذخیرهٔ تنظیم‌ها کار می‌کند", saved.response.stat
 const after = await json("/api/admin/settings");
 check("دکمه‌ها در تنظیمات برگشتند", after.data?.settings?.reply_buttons === buttons);
 check("عنوان ویرایش برگشت", after.data?.settings?.edited_notice_text === "پیام شما ویرایش شد");
+check("کلید اعلان ویرایش برگشت", after.data?.settings?.feature_edited_notify === "1");
 
 const rule = await json("/api/admin/rules", {
   method: "POST",
