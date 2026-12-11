@@ -44,6 +44,34 @@ check(
   "یک <button> خالی در منو ساخته می‌شود"
 );
 
+/* The customer panel copies the same sidebar markup rules. */
+const customerHtml = readFileSync(new URL("../customer.html", import.meta.url), "utf8");
+const customerViews = [...customerHtml.matchAll(/class="nav-item[^"]*" data-view="([^"]+)"/g)].map((match) => match[1]);
+const customerPages = new Set([...customerHtml.matchAll(/data-page="([^"]+)"/g)].map((match) => match[1]));
+check(
+  "منوی پنل مشتری بخش تکراری ندارد",
+  customerViews.length === new Set(customerViews).size,
+  customerViews.join(", ")
+);
+check(
+  "هر بخش پنل مشتری صفحهٔ خودش را دارد",
+  customerViews.every((view) => customerPages.has(view)),
+  customerViews.filter((view) => !customerPages.has(view)).join(", ")
+);
+check(
+  "هیچ دکمهٔ منو در پنل مشتری داخل دکمهٔ دیگر نیست",
+  !/<button[^>]*>\s*<button/i.test(customerHtml),
+  "یک <button> خالی در منو ساخته می‌شود"
+);
+check(
+  "آیکون‌های منوی پنل مشتری دوتنه‌اند",
+  customerViews.every((view) => {
+    const block = customerHtml.match(new RegExp(`class="nav-item[^"]*" data-view="${view}"[\\s\\S]*?</button>`));
+    return block ? /opacity="\./.test(block[0]) : false;
+  }),
+  customerViews.join(", ")
+);
+
 const defined = new Set([...js.matchAll(/async function (load[A-Za-z]+)\(/g)].map((match) => match[1]));
 const used = new Set([...js.matchAll(/await (load[A-Za-z]+)\(/g)].map((match) => match[1]));
 const missing = [...used].filter((name) => !defined.has(name));
