@@ -1160,11 +1160,28 @@ async function resolveMainBotToken(env) {
   return token;
 }
 
+// A single panel request reads the settings a dozen times (overview, billing
+// jobs, feature jobs, health). Each read was a full table scan. A very short
+// memo collapses them, and saveSettings clears it, so a saved value is never
+// older than the request that wrote it. The caller gets a copy: some helpers
+// set a field on the object they receive.
+const SETTINGS_MEMO_MS = 100;
+let settingsMemo = { db: null, at: 0, value: null };
+
+function clearSettingsMemo() {
+  settingsMemo = { db: null, at: 0, value: null };
+}
+
 async function getSettings(env) {
+  const now = Date.now();
+  if (settingsMemo.db === env.DB && settingsMemo.value && now - settingsMemo.at < SETTINGS_MEMO_MS) {
+    return { ...settingsMemo.value };
+  }
   const { results } = await env.DB.prepare("SELECT key, value FROM settings").all();
   const settings = { ...DEFAULTS };
   for (const row of results || []) settings[row.key] = row.value;
-  return settings;
+  settingsMemo = { db: env.DB, at: now, value: settings };
+  return { ...settings };
 }
 
 // Anonymous traffic reads the same handful of switches far more often than
@@ -1190,6 +1207,7 @@ async function saveSettings(env, patch) {
     ).bind(key, String(value), now)
   );
   if (statements.length) await env.DB.batch(statements);
+  clearSettingsMemo();
   settingsCache = null;
   botSettingsCache.clear();
   botTokenCache = null;
@@ -4706,6 +4724,31 @@ async function adminOverview(env, origin = "") {
        FROM messages WHERE direction = 'in' AND created_at >= ?
        GROUP BY d`
     ).bind(start.getTime()),
+    // Everything below used to be its own round-trip. One batch means one trip
+    // to D1 for the whole dashboard instead of a dozen.
+    env.DB.prepare(
+      `SELECT id, bot_id, user_name, username, is_enabled, can_reply, check_error, last_checked_at, updated_at
+       FROM business_connections ORDER BY last_checked_at DESC`
+    ),
+    env.DB.prepare(
+      `SELECT COUNT(*) AS total,
+         SUM(CASE WHEN status = 'active' AND (expires_at = 0 OR expires_at > ?) THEN 1 ELSE 0 END) AS active,
+         SUM(CASE WHEN status = 'active' AND expires_at > ? AND expires_at <= ? THEN 1 ELSE 0 END) AS expiring,
+         SUM(CASE WHEN status = 'active' AND (expires_at = 0 OR expires_at > ?) THEN price ELSE 0 END) AS mrr,
+         SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END) AS new30
+       FROM customers`
+    ).bind(now, now, now + 7 * 86400_000, now, now - 30 * 86400_000),
+    env.DB.prepare(
+      `SELECT
+         COALESCE(SUM(CASE WHEN state = 'pending' THEN 1 ELSE 0 END), 0) AS pending,
+         COALESCE(SUM(CASE WHEN state = 'sending' THEN 1 ELSE 0 END), 0) AS sending,
+         COALESCE(SUM(CASE WHEN state = 'dead' THEN 1 ELSE 0 END), 0) AS dead,
+         MIN(CASE WHEN state = 'pending' THEN next_attempt_at END) AS next_due
+       FROM outbound_retry`
+    ),
+    env.DB.prepare(
+      "SELECT detail, created_at FROM audit WHERE action = 'outbound.dead' ORDER BY id DESC LIMIT 1"
+    ),
   ]);
 
   // Sites has no cron trigger, so a stale Business connection is re-checked while
@@ -4731,19 +4774,14 @@ async function adminOverview(env, origin = "") {
   const seriesMap = new Map(
     (results[9]?.results || []).map((row) => [row.d, Number(row.c)])
   );
-  const business = await env.DB.prepare(
-    "SELECT * FROM business_connections WHERE is_enabled = 1 ORDER BY updated_at DESC LIMIT 1"
-  ).first();
-  // The newest sweep can belong to a connection that is already disabled, so it is
-  // read separately instead of from the enabled row above.
-  const businessCheck = await env.DB.prepare(
-    "SELECT last_checked_at, check_error FROM business_connections ORDER BY last_checked_at DESC LIMIT 1"
-  ).first();
-  // Every bot can own Business connections, so the panel needs the newest sweep
-  // per bot instead of one global row.
-  const { results: businessRows } = await env.DB.prepare(
-    "SELECT bot_id, user_name, username, check_error, last_checked_at FROM business_connections ORDER BY last_checked_at DESC"
-  ).all();
+  const businessRows = results[10]?.results || [];
+  // The newest sweep can belong to a connection that is already disabled, so the
+  // checked row and the enabled row are picked separately. Every bot can own
+  // Business connections, so the panel needs the newest sweep per bot.
+  const business = businessRows
+    .filter((row) => Number(row.is_enabled) === 1)
+    .sort((a, b) => Number(b.updated_at || 0) - Number(a.updated_at || 0))[0];
+  const businessCheck = businessRows[0] || null;
   const latestByBot = new Map();
   for (const row of businessRows || []) {
     const key = String(row.bot_id || "main");
@@ -4757,7 +4795,7 @@ async function adminOverview(env, origin = "") {
       error: row.check_error,
       checkedAt: Number(row.last_checked_at || 0),
     }));
-  const botHealth = await collectBotHealth(env);
+  const botHealth = await collectBotHealth(env, settings);
   const extraBotNames = new Map(
     botHealth.map((bot) => [bot.id, bot.username ? `@${bot.username}` : bot.label || bot.id])
   );
@@ -4803,31 +4841,13 @@ async function adminOverview(env, origin = "") {
   const tokenInvalid = hook.tokenInvalid;
   const primary = primaryOrigin(env);
   const primaryDeployment = isPrimaryDeployment(env, origin);
-  const customerStats = await env.DB.prepare(
-    `SELECT COUNT(*) AS total,
-       SUM(CASE WHEN status = 'active' AND (expires_at = 0 OR expires_at > ?) THEN 1 ELSE 0 END) AS active,
-       SUM(CASE WHEN status = 'active' AND expires_at > ? AND expires_at <= ? THEN 1 ELSE 0 END) AS expiring,
-       SUM(CASE WHEN status = 'active' AND (expires_at = 0 OR expires_at > ?) THEN price ELSE 0 END) AS mrr,
-       SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END) AS new30
-     FROM customers`
-  )
-    .bind(now, now, now + 7 * 86400_000, now, now - 30 * 86400_000)
-    .first();
+  const customerStats = results[11]?.results?.[0] || {};
 
   // Outbound replay queue: a transient Telegram failure parks a message here
   // until cron replays it, and one that never makes it becomes a dead letter in
   // the audit log. The panel reads both so a silent delivery problem is visible.
-  const outboundStats = await env.DB.prepare(
-    `SELECT
-       COALESCE(SUM(CASE WHEN state = 'pending' THEN 1 ELSE 0 END), 0) AS pending,
-       COALESCE(SUM(CASE WHEN state = 'sending' THEN 1 ELSE 0 END), 0) AS sending,
-       COALESCE(SUM(CASE WHEN state = 'dead' THEN 1 ELSE 0 END), 0) AS dead,
-       MIN(CASE WHEN state = 'pending' THEN next_attempt_at END) AS next_due
-     FROM outbound_retry`
-  ).first();
-  const lastDeadLetter = await env.DB.prepare(
-    "SELECT detail, created_at FROM audit WHERE action = 'outbound.dead' ORDER BY id DESC LIMIT 1"
-  ).first();
+  const outboundStats = results[12]?.results?.[0] || {};
+  const lastDeadLetter = results[13]?.results?.[0] || null;
 
   return {
     stats: {
@@ -9789,9 +9809,11 @@ async function provisionBot(env, { token, label, origin, customerId = 0 }) {
   return { ...connected, username };
 }
 
-async function collectBotHealth(env) {
+async function collectBotHealth(env, settings = null) {
   const { results } = await env.DB.prepare("SELECT * FROM bots ORDER BY created_at DESC").all();
-  const mainUsername = String((await getSettings(env)).bot_username || "").toLowerCase();
+  // The dashboard already read the settings; a second read is a wasted trip.
+  const source = settings || (await getSettings(env));
+  const mainUsername = String(source.bot_username || "").toLowerCase();
   // Older data can contain a second row for the same Telegram bot as the main
   // token. It has no webhook of its own and must not look broken or be editable,
   // so it is hidden instead of reported as a separate unhealthy bot.

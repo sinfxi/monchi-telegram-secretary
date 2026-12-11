@@ -95,6 +95,9 @@ await env.DB.prepare("INSERT OR REPLACE INTO settings(key, value, updated_at) VA
   .run();
 env.TELEGRAM_BOT_TOKEN = "123456:backup-token";
 await clearDay(env);
+// These rows are written behind the worker's back, so wait out its short
+// settings memo (100ms) before the next cron run reads them.
+await new Promise((resolve) => setTimeout(resolve, 150));
 await runCron(env);
 check("بدون باکت، پشتیبان به تلگرام مدیر می‌رود", telegramFiles.length === 1, String(telegramFiles.length));
 const sentFile = telegramFiles[0] || {};
@@ -114,6 +117,7 @@ const key = `d1/sina_fxi/${today}.sql`;
 
 const sentBefore = telegramFiles.length;
 await clearDay(env);
+await new Promise((resolve) => setTimeout(resolve, 150));
 await runCron(env);
 check("با باکت، فایل در R2 ذخیره می‌شود", bucket.objects.has(key), [...bucket.objects.keys()].join(", "));
 check("فایل قدیمی‌تر از دورهٔ نگه‌داری پاک می‌شود", !bucket.objects.has(OLD_KEY));
