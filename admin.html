@@ -630,6 +630,17 @@
                     <span>متن تبلیغاتی اولین چت</span>
                     <textarea id="firstChatAdText" rows="3" maxlength="1200"></textarea>
                   </label>
+                  <details class="hint-box" id="mediaReplyBox">
+                    <summary>پاسخ به پیام‌های غیرمتنی (عکس، ویدیو، صدا، فایل، استیکر، موقعیت)</summary>
+                    <p>وقتی مخاطب به‌جای متن عکس یا فایل می‌فرستد، ربات همین متن را می‌فرستد. اگر خانه‌ای خالی بماند، ربات برای آن نوع پیام چیزی نمی‌فرستد. هر مخاطب حداکثر هر ۶ ساعت یک پاسخ غیرمتنی می‌گیرد.</p>
+                    <label class="field"><span>پاسخ به عکس</span><textarea id="mediaPhotoMessage" rows="2" maxlength="600"></textarea></label>
+                    <label class="field"><span>پاسخ به ویدیو و گیف</span><textarea id="mediaVideoMessage" rows="2" maxlength="600"></textarea></label>
+                    <label class="field"><span>پاسخ به پیام صوتی</span><textarea id="mediaVoiceMessage" rows="2" maxlength="600"></textarea></label>
+                    <label class="field"><span>پاسخ به فایل و سند</span><textarea id="mediaDocumentMessage" rows="2" maxlength="600"></textarea></label>
+                    <label class="field"><span>پاسخ به استیکر</span><textarea id="mediaStickerMessage" rows="2" maxlength="600"></textarea></label>
+                    <label class="field"><span>پاسخ به موقعیت مکانی</span><textarea id="mediaLocationMessage" rows="2" maxlength="600"></textarea></label>
+                    <label class="field"><span>پاسخ به بقیهٔ انواع</span><textarea id="mediaOtherMessage" rows="2" maxlength="600"></textarea></label>
+                  </details>
                 </div>
               </article>
 
@@ -745,6 +756,7 @@
               <div class="card-head">
                 <div><h2>مخاطبین</h2><p>برچسب و یادداشت بگذارید تا ارسال گروهی هدفمند شود.</p></div>
                 <div class="head-tools">
+                  <button class="btn btn-soft btn-sm" type="button" id="demoMembersBtn">دادهٔ نمایشی (۲۰۰۰ عضو)</button>
                   <select id="replyScope" class="search-input" aria-label="پاسخ منشی به چه کسانی">
                     <option value="all">پاسخ به همه</option>
                     <option value="approved">فقط تأییدشده‌ها</option>
@@ -760,6 +772,13 @@
                   </select>
                   <input class="search-input" id="contactSearch" type="search" placeholder="جستجو…" aria-label="جستجوی مخاطب" />
                 </div>
+              </div>
+              <div class="demo-note hidden" id="demoMembersNote" role="status">
+                <div>
+                  <strong>دادهٔ نمایشی — این اعضا واقعی نیستند</strong>
+                  <p>۲۰۰۰ عضو نمونه فقط برای نمایش ساخته شده‌اند. هیچ‌کدام در دیتابیس ذخیره نشده‌اند، پیامی نمی‌فرستند و عددهای واقعی پنل تغییری نمی‌کند.</p>
+                </div>
+                <button class="btn btn-ghost btn-sm" type="button" id="demoMembersClose">بازگشت به مخاطبین واقعی</button>
               </div>
               <form id="addContactForm" class="stack-sm" autocomplete="off">
                 <div class="form-grid">
@@ -784,6 +803,17 @@
                 <div class="empty hidden" id="contactsEmpty">
                   <strong>هنوز مخاطبی ندارید</strong>
                   <span>به‌محض دریافت اولین پیام، مخاطب اینجا ساخته می‌شود.</span>
+                </div>
+              </div>
+              <div class="table-wrap hidden" id="demoMembersWrap">
+                <table class="table">
+                  <thead><tr><th>نوع</th><th>مخاطب</th><th>شناسه</th><th>برچسب‌ها</th><th>پیام‌ها</th><th>آخرین فعالیت</th><th>وضعیت</th><th></th></tr></thead>
+                  <tbody id="demoMembersBody"></tbody>
+                </table>
+                <div class="demo-pager">
+                  <button class="btn btn-soft btn-sm" type="button" id="demoPrev">صفحهٔ قبل</button>
+                  <span id="demoPageInfo"></span>
+                  <button class="btn btn-soft btn-sm" type="button" id="demoNext">صفحهٔ بعد</button>
                 </div>
               </div>
             </article>

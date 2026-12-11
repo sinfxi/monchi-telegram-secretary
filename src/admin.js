@@ -1300,6 +1300,13 @@ function renderSettings() {
   $("#awayMessage").value = settings.away_message || "";
   $("#ackMessage").value = settings.ack_message || "";
   $("#greetingMessage").value = settings.greeting_message || "";
+  $("#mediaPhotoMessage").value = settings.media_photo_message || "";
+  $("#mediaVideoMessage").value = settings.media_video_message || "";
+  $("#mediaVoiceMessage").value = settings.media_voice_message || "";
+  $("#mediaDocumentMessage").value = settings.media_document_message || "";
+  $("#mediaStickerMessage").value = settings.media_sticker_message || "";
+  $("#mediaLocationMessage").value = settings.media_location_message || "";
+  $("#mediaOtherMessage").value = settings.media_other_message || "";
   setSwitch($("#cooldownToggle"), settings.feature_cooldown === "1");
   setSwitch($("#autoTagToggle"), settings.feature_auto_tag === "1");
   setSwitch($("#leadToggle"), settings.feature_lead_capture === "1");
@@ -1773,6 +1780,13 @@ $("#settingsForm").addEventListener("submit", (event) => {
     away_message: $("#awayMessage").value,
     ack_message: $("#ackMessage").value,
     greeting_message: $("#greetingMessage").value,
+    media_photo_message: $("#mediaPhotoMessage").value,
+    media_video_message: $("#mediaVideoMessage").value,
+    media_voice_message: $("#mediaVoiceMessage").value,
+    media_document_message: $("#mediaDocumentMessage").value,
+    media_sticker_message: $("#mediaStickerMessage").value,
+    media_location_message: $("#mediaLocationMessage").value,
+    media_other_message: $("#mediaOtherMessage").value,
     work_hours: workHours,
     away_until: state.settings?.away_until || "0",
     feature_cooldown: $("#cooldownToggle").getAttribute("aria-pressed") === "true" ? "1" : "0",
@@ -2425,6 +2439,93 @@ async function loadContacts() {
   renderContacts();
   if (state.view === "bot") refreshTagTargets(data.tags || []);
 }
+
+/* ---- demo members ----------------------------------------------------
+   These rows exist only in the browser. Nothing here calls the API or the
+   database, so real counts, real contacts and real messages stay untouched.
+   They live behind a clear "نمایشی" banner and a visible badge in every row. */
+const DEMO_MEMBER_COUNT = 2000;
+const DEMO_PAGE_SIZE = 25;
+const demoMembers = { page: 0, rows: null };
+
+function demoMemberRows() {
+  if (demoMembers.rows) return demoMembers.rows;
+  const firstNames = ["علی", "رضا", "محمد", "حسین", "سارا", "مریم", "زهرا", "نگار", "امیر", "پویا", "کیانا", "مهدی", "فاطمه", "الهام", "آرمان", "نیما", "شیوا", "بهنام", "لیلا", "سعید"];
+  const lastNames = ["احمدی", "رضایی", "محمدی", "کریمی", "حسینی", "موسوی", "صادقی", "نوری", "امینی", "جعفری", "قاسمی", "شریفی", "کاظمی", "یوسفی", "طاهری"];
+  const tags = ["پرسش قیمت", "پیگیری", "مشتری", "ویژه"];
+  let seed = 20261211;
+  const next = () => {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    return seed;
+  };
+  const now = Date.now();
+  const rows = [];
+  for (let i = 0; i < DEMO_MEMBER_COUNT; i += 1) {
+    rows.push({
+      name: `${firstNames[next() % firstNames.length]} ${lastNames[next() % lastNames.length]}`,
+      username: `demo_${String(i + 1).padStart(4, "0")}`,
+      chatId: 700000000 + i,
+      tag: tags[next() % tags.length],
+      msgCount: next() % 60,
+      lastSeen: now - (next() % (14 * 86400000)),
+    });
+  }
+  demoMembers.rows = rows;
+  return rows;
+}
+
+function renderDemoMembers() {
+  const body = $("#demoMembersBody");
+  if (!body) return;
+  const rows = demoMemberRows();
+  const pages = Math.ceil(rows.length / DEMO_PAGE_SIZE);
+  demoMembers.page = Math.min(Math.max(demoMembers.page, 0), pages - 1);
+  const start = demoMembers.page * DEMO_PAGE_SIZE;
+  body.innerHTML = rows
+    .slice(start, start + DEMO_PAGE_SIZE)
+    .map(
+      (member, index) => `<tr>
+        <td><span class="tag">نمایشی</span></td>
+        <td>${esc(member.name)}</td>
+        <td dir="ltr">${formatNumber(member.chatId)} <span class="tag" dir="ltr">@${esc(member.username)}</span></td>
+        <td><span class="tag">${esc(member.tag)}</span></td>
+        <td>${formatNumber(member.msgCount)}</td>
+        <td>${relativeTime(member.lastSeen)}</td>
+        <td>پاسخ نمی‌گیرد</td>
+        <td dir="ltr">#${formatNumber(start + index + 1)}</td>
+      </tr>`
+    )
+    .join("");
+  const info = $("#demoPageInfo");
+  if (info) info.textContent = `صفحهٔ ${formatNumber(demoMembers.page + 1)} از ${formatNumber(pages)} · ${formatNumber(rows.length)} عضو نمایشی`;
+  const prev = $("#demoPrev");
+  const next = $("#demoNext");
+  if (prev) prev.disabled = demoMembers.page === 0;
+  if (next) next.disabled = demoMembers.page >= pages - 1;
+}
+
+function setDemoMembers(open) {
+  const note = $("#demoMembersNote");
+  const wrap = $("#demoMembersWrap");
+  const real = document.querySelector('[data-page="contacts"] > .card > .table-wrap:not(#demoMembersWrap)');
+  const form = $("#addContactForm");
+  note?.classList.toggle("hidden", !open);
+  wrap?.classList.toggle("hidden", !open);
+  real?.classList.toggle("hidden", open);
+  form?.classList.toggle("hidden", open);
+  if (open) renderDemoMembers();
+}
+
+$("#demoMembersBtn")?.addEventListener("click", () => setDemoMembers(true));
+$("#demoMembersClose")?.addEventListener("click", () => setDemoMembers(false));
+$("#demoPrev")?.addEventListener("click", () => {
+  demoMembers.page -= 1;
+  renderDemoMembers();
+});
+$("#demoNext")?.addEventListener("click", () => {
+  demoMembers.page += 1;
+  renderDemoMembers();
+});
 
 $("#addContactForm")?.addEventListener("submit", async (event) => {
   event.preventDefault();

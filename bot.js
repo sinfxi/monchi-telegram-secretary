@@ -87,6 +87,15 @@ const DEFAULTS = {
   ack_message: "پیامتون دریافت شد ✅\nبه‌زودی پاسخ می‌دم.",
   greeting_message:
     "سلام {name} 👋\nمن دستیار پاسخگویی هستم. هر سوالی داری همین‌جا بنویس؛ پیامت ثبت می‌شه و در اسرع وقت جواب می‌گیری.",
+  // Wording for messages the bot cannot read (photo, voice, file, sticker...).
+  // Empty means "stay silent", so nothing changes until the owner writes one.
+  media_photo_message: "",
+  media_video_message: "",
+  media_voice_message: "",
+  media_document_message: "",
+  media_sticker_message: "",
+  media_location_message: "",
+  media_other_message: "",
   timezone: "Asia/Tehran",
   notify_admin: "1",
   admin_chat_id: "",
@@ -602,6 +611,7 @@ async function ensureSchema(env) {
       await ensureColumn(env, "contacts", "business_connection_id", "TEXT");
       await ensureColumn(env, "messages", "business_connection_id", "TEXT");
       await ensureColumn(env, "messages", "media_type", "TEXT NOT NULL DEFAULT 'text'");
+      await ensureColumn(env, "contacts", "last_media_at", "INTEGER");
       await ensureColumn(env, "messages", "media_file_id", "TEXT");
       await ensureColumn(env, "messages", "media_mime", "TEXT");
       await ensureColumn(env, "messages", "media_name", "TEXT");
@@ -2123,6 +2133,32 @@ async function aiAnswer(env, settings, { text, contact, chatId, botId, business 
   return "";
 }
 
+// Which editable text belongs to a non-text message. Anything unusual falls
+// back to the generic wording, so a new Telegram type is never silent.
+const MEDIA_TEXT_KEYS = {
+  photo: "media_photo_message",
+  video: "media_video_message",
+  video_note: "media_video_message",
+  animation: "media_video_message",
+  voice: "media_voice_message",
+  audio: "media_voice_message",
+  document: "media_document_message",
+  sticker: "media_sticker_message",
+  location: "media_location_message",
+};
+
+function mediaReplyFor(settings, message) {
+  const media = extractMedia(message || {});
+  const hasLocation = Boolean(message?.location || message?.venue);
+  const hasOther = Boolean(message?.contact || message?.poll || message?.dice);
+  // A message with no file, no place and no card is plain text: nothing here.
+  if (!media?.fileId && !hasLocation && !hasOther) return "";
+  const key = hasLocation
+    ? "media_location_message"
+    : MEDIA_TEXT_KEYS[media?.type] || "media_other_message";
+  return String(settings?.[key] || "").trim();
+}
+
 async function autoRespond(
   env,
   settings,
@@ -2238,6 +2274,17 @@ async function autoRespond(
         .run();
     }
   };
+
+  // A photo, voice note or file cannot be matched by a keyword. If the owner
+  // saved wording for that type, it is the answer; otherwise the normal flow
+  // carries on. One reply per contact per six hours keeps it calm.
+  const mediaReply = String(text || "").trim() ? "" : mediaReplyFor(settings, message);
+  if (mediaReply && settings.feature_auto_reply === "1" && now - Number(contact.last_media_at || 0) > 6 * 3600_000) {
+    await send(mediaReply, "auto");
+    await env.DB.prepare("UPDATE contacts SET last_media_at = ? WHERE chat_id = ?").bind(now, chatId).run();
+    await notifyAdmin(env, settings, from, chatId, text, { business, message, botId, token });
+    return;
+  }
 
   if (hit) {
     const sent = await send(hit.reply, "auto", hit.id);
@@ -4269,6 +4316,13 @@ const TEXT_LIMITS = {
   away_message: 1000,
   ack_message: 1000,
   greeting_message: 1200,
+  media_photo_message: 600,
+  media_video_message: 600,
+  media_voice_message: 600,
+  media_document_message: 600,
+  media_sticker_message: 600,
+  media_location_message: 600,
+  media_other_message: 600,
   first_chat_ad_text: 1200,
   bot_name: 64,
   bot_about: 120,
@@ -11553,4 +11607,4 @@ export default {
   },
 };
 
-export { maybeUpdateBioClock, conciseText, isProtectedReply, clearRuntimeCaches, runtimeCacheStats };
+export { maybeUpdateBioClock, conciseText, isProtectedReply, clearRuntimeCaches, runtimeCacheStats, mediaReplyFor };
