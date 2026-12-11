@@ -1709,7 +1709,7 @@ async function notifyAdmin(env, settings, from, chatId, text, { business = null,
   // customer's name on it, so it is clear who paid and what the receipt is.
   const captionable = ["photo", "document", "video", "animation", "audio"].includes(media.type);
   if (media.fileId && message && (captionable || media.type === "sticker" || media.type === "voice" || media.type === "video_note")) {
-    const copied = await tg(
+    const copied = await tgWithRetry(
       env,
       "copyMessage",
       {
@@ -1718,15 +1718,17 @@ async function notifyAdmin(env, settings, from, chatId, text, { business = null,
         message_id: message.message_id,
         ...(captionable ? { caption: body.slice(0, 1024) } : {}),
       },
-      sendToken
+      sendToken,
+      { botId }
     );
     if (copied.ok) {
       if (!captionable) {
-        await tg(
+        await tgWithRetry(
           env,
           "sendMessage",
           { chat_id: adminId, text: body.slice(0, 4000), link_preview_options: { is_disabled: true } },
-          sendToken
+          sendToken,
+          { botId }
         );
       }
       return;
@@ -3263,7 +3265,7 @@ async function createReceipt(
   };
   let forwarded = false;
   if (adminId) {
-    const copied = await tg(
+    const copied = await tgWithRetry(
       env,
       "copyMessage",
       {
@@ -3273,7 +3275,8 @@ async function createReceipt(
         caption: details.slice(0, 1024),
         reply_markup: buttons,
       },
-      sendToken
+      sendToken,
+      { botId }
     );
     forwarded = !!copied.ok;
     if (!forwarded) {
@@ -3292,11 +3295,12 @@ async function createReceipt(
       );
       forwarded = !!sent.ok;
       if (!forwarded) {
-        const textSent = await tg(
+        const textSent = await tgWithRetry(
           env,
           "sendMessage",
           { chat_id: adminId, text: details, reply_markup: buttons, link_preview_options: { is_disabled: true } },
-          sendToken
+          sendToken,
+          { botId }
         );
         forwarded = !!textSent.ok;
       }
@@ -3317,7 +3321,7 @@ async function createReceipt(
     link_preview_options: { is_disabled: true },
   };
   if (connectionId) confirmPayload.business_connection_id = connectionId;
-  await tg(env, "sendMessage", confirmPayload, sendToken);
+  await tgWithRetry(env, "sendMessage", confirmPayload, sendToken, { botId });
   await logAudit(env, "receipt.created", `#${id} chat=${chatId} source=${source}`, "telegram");
   return { id, forwarded, media };
 }
@@ -3365,7 +3369,7 @@ async function handleReceiptCallback(env, query, ctx) {
     link_preview_options: { is_disabled: true },
   };
   if (receipt.business_connection_id) payload.business_connection_id = receipt.business_connection_id;
-  await tg(env, "sendMessage", payload, token);
+  await tgWithRetry(env, "sendMessage", payload, token, { botId });
   const summary = approved ? "✅ تأیید شد" : "❌ رد شد";
   if (chatId && query.message?.message_id) {
     const caption = String(query.message.caption || `رسید #${id}`);
@@ -3443,7 +3447,7 @@ async function adminReceiptAction(request, env, id, action) {
     link_preview_options: { is_disabled: true },
   };
   if (receipt.business_connection_id) payload.business_connection_id = receipt.business_connection_id;
-  await tg(env, "sendMessage", payload, token);
+  await tgWithRetry(env, "sendMessage", payload, token, { botId: receipt.bot_id });
   await logAudit(env, approved ? "receipt.approved" : "receipt.rejected", `#${id} panel`, clientIp(request));
   return { ok: true, ...(await adminReceipts(env)) };
 }
