@@ -630,6 +630,14 @@
                     <span>متن تبلیغاتی اولین چت</span>
                     <textarea id="firstChatAdText" rows="3" maxlength="1200"></textarea>
                   </label>
+                  <label class="field">
+                    <span>عنوان اطلاع حذف پیام برای مدیر</span>
+                    <input id="deletedNoticeText" type="text" maxlength="200" placeholder="🗑 پیام حذف‌شده" />
+                  </label>
+                  <label class="field">
+                    <span>پاسخ‌های آماده (هر خط یک پاسخ)</span>
+                    <textarea id="quickReplies" rows="4" maxlength="2000" placeholder="قیمت‌ها را در سایت می‌بینید.\nپشتیبانی تا ساعت ۱۸ پاسخ می‌دهد."></textarea>
+                  </label>
                   <details class="hint-box" id="mediaReplyBox">
                     <summary>پاسخ به پیام‌های غیرمتنی (عکس، ویدیو، صدا، فایل، استیکر، موقعیت)</summary>
                     <p>وقتی مخاطب به‌جای متن عکس یا فایل می‌فرستد، ربات همین متن را می‌فرستد. اگر خانه‌ای خالی بماند، ربات برای آن نوع پیام چیزی نمی‌فرستد. هر مخاطب حداکثر هر ۶ ساعت یک پاسخ غیرمتنی می‌گیرد.</p>
@@ -640,6 +648,10 @@
                     <label class="field"><span>پاسخ به استیکر</span><textarea id="mediaStickerMessage" rows="2" maxlength="600"></textarea></label>
                     <label class="field"><span>پاسخ به موقعیت مکانی</span><textarea id="mediaLocationMessage" rows="2" maxlength="600"></textarea></label>
                     <label class="field"><span>پاسخ به بقیهٔ انواع</span><textarea id="mediaOtherMessage" rows="2" maxlength="600"></textarea></label>
+                    <div class="setting-row">
+                      <div><strong>فقط در ساعات کاری</strong><span>پاسخ‌های غیرمتنی خارج از ساعات کاری فرستاده نشوند.</span></div>
+                      <button class="switch" id="mediaHoursToggle" type="button" role="switch" aria-pressed="false" aria-label="پاسخ غیرمتنی فقط در ساعات کاری"></button>
+                    </div>
                   </details>
                 </div>
               </article>

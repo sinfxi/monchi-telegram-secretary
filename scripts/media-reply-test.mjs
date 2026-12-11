@@ -5,7 +5,7 @@
  * - video/animation share one text, voice/audio share one text,
  * - the panel can save and read the texts back.
  */
-import worker, { mediaReplyFor } from "../bot.js";
+import worker, { mediaReplyFor, mediaReplyPlan } from "../bot.js";
 import { createEnv } from "./local-runtime.mjs";
 
 const vars = { ADMIN_PASSWORD: "media-admin-password", PANEL_SECRET: "mediapanel", SESSION_SECRET: "media-session", TELEGRAM_BOT_TOKEN: "" };
@@ -51,6 +51,42 @@ check("فایل و استیکر متن جدا دارند", mediaReplyFor(setting
 check("موقعیت مکانی متن خودش را دارد", mediaReplyFor(settings, location) === settings.media_location_message);
 check("نوع ناشناس به متن عمومی می‌رسد", mediaReplyFor(settings, contact) === settings.media_other_message, mediaReplyFor(settings, contact));
 check("پیام متنی پاسخ خودکار غیرمتنی نمی‌گیرد", mediaReplyFor(settings, { text: "سلام" }) === "");
+check(
+  "عکس با کپشن هم همان پاسخ را می‌گیرد",
+  mediaReplyFor(settings, { photo: [{ file_id: "p1" }], caption: "پرداخت کردم" }) === settings.media_photo_message
+);
+check(
+  "فایل با کپشن هم پاسخ خودش را می‌گیرد",
+  mediaReplyFor(settings, { document: { file_id: "d1" }, caption: "فاکتور" }) === settings.media_document_message
+);
+
+/* The gates around the wording: auto reply, work hours and the 6h gap. */
+const gated = { ...settings, feature_auto_reply: "1", timezone: "Asia/Tehran", work_hours: "[]" };
+const outOfHours = Date.parse("2026-06-01T00:00:00Z"); // 03:30 in Tehran
+const inHours = Date.parse("2026-06-01T07:00:00Z"); // 10:30 in Tehran
+const photoWithCaption = { photo: [{ file_id: "p1" }], caption: "پرداخت کردم" };
+
+check(
+  "عکس با کپشن وقتی پاسخ خودکار روشن است فرستاده می‌شود",
+  mediaReplyPlan(gated, photoWithCaption, { last_media_at: 0 }, inHours) === settings.media_photo_message
+);
+check("با پاسخ خودکار خاموش، چیزی فرستاده نمی‌شود", mediaReplyPlan({ ...gated, feature_auto_reply: "0" }, photoWithCaption, {}, inHours) === "");
+check(
+  "با گزینهٔ ساعات کاری، خارج از ساعت کاری فرستاده نمی‌شود",
+  mediaReplyPlan({ ...gated, media_reply_work_hours_only: "1" }, photoWithCaption, {}, outOfHours) === ""
+);
+check(
+  "با گزینهٔ ساعات کاری، داخل ساعت کاری فرستاده می‌شود",
+  mediaReplyPlan({ ...gated, media_reply_work_hours_only: "1" }, photoWithCaption, {}, inHours) === settings.media_photo_message
+);
+check(
+  "به یک مخاطب در ۶ ساعت دوباره فرستاده نمی‌شود",
+  mediaReplyPlan(gated, photoWithCaption, { last_media_at: inHours - 1000 }, inHours) === ""
+);
+check(
+  "بعد از ۶ ساعت دوباره فرستاده می‌شود",
+  mediaReplyPlan(gated, photoWithCaption, { last_media_at: inHours - 7 * 3600_000 }, inHours) === settings.media_photo_message
+);
 check("متن خالی برای یک نوع، همان نوع را خاموش می‌کند", mediaReplyFor({ ...settings, media_photo_message: "   " }, photo) === "");
 
 /* The panel must be able to save and read the same texts. */
@@ -73,6 +109,9 @@ const saved = await worker.fetch(
     body: JSON.stringify({
       media_photo_message: "عکس شما رسید، ممنون 📷",
       media_other_message: "پیام شما رسید",
+      media_reply_work_hours_only: "1",
+      deleted_notice_text: "پیام پاک شد",
+      quick_replies: ["قیمت‌ها در سایت است", "پشتیبانی تا ۱۸"].join(String.fromCharCode(10)),
     }),
   }),
   env
@@ -87,6 +126,21 @@ check(
   String(payload?.settings?.media_photo_message || "")
 );
 check("متن خالی ذخیره‌نشده خالی می‌ماند", (payload?.settings?.media_video_message ?? "") === "");
+check(
+  "گزینهٔ ساعات کاری ذخیره می‌شود",
+  payload?.settings?.media_reply_work_hours_only === "1",
+  String(payload?.settings?.media_reply_work_hours_only)
+);
+check(
+  "عنوان حذف پیام ذخیره می‌شود",
+  payload?.settings?.deleted_notice_text === "پیام پاک شد",
+  String(payload?.settings?.deleted_notice_text || "")
+);
+check(
+  "پاسخ‌های آماده ذخیره می‌شوند",
+  String(payload?.settings?.quick_replies || "").includes("پشتیبانی"),
+  String(payload?.settings?.quick_replies || "")
+);
 
 db.close();
 console.log(failures ? `\n${failures} تست ناموفق` : "\nPASS — editable media replies");

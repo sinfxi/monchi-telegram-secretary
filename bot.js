@@ -96,6 +96,12 @@ const DEFAULTS = {
   media_sticker_message: "",
   media_location_message: "",
   media_other_message: "",
+  // "1" keeps media replies inside work hours only.
+  media_reply_work_hours_only: "0",
+  // Headline of the notice the owner gets when a message disappears.
+  deleted_notice_text: "🗑 پیام حذف‌شده",
+  // One ready answer per line; the panel shows them as chips in the composer.
+  quick_replies: "",
   timezone: "Asia/Tehran",
   notify_admin: "1",
   admin_chat_id: "",
@@ -2147,6 +2153,25 @@ const MEDIA_TEXT_KEYS = {
   location: "media_location_message",
 };
 
+// The whole decision in one place, so a test can check every gate without a
+// Telegram round-trip: wording saved, auto reply on, work hours allowed, and
+// no second answer to the same contact within six hours.
+const MEDIA_REPLY_GAP_MS = 6 * 3600_000;
+
+function mediaReplyPlan(settings, message, contact, now = Date.now()) {
+  const text = mediaReplyFor(settings, message);
+  if (!text) return "";
+  if (settings?.feature_auto_reply !== "1") return "";
+  if (
+    settings?.media_reply_work_hours_only === "1" &&
+    !isWithinWorkHours(settings.work_hours, settings.timezone, now)
+  ) {
+    return "";
+  }
+  if (now - Number(contact?.last_media_at || 0) <= MEDIA_REPLY_GAP_MS) return "";
+  return text;
+}
+
 function mediaReplyFor(settings, message) {
   const media = extractMedia(message || {});
   const hasLocation = Boolean(message?.location || message?.venue);
@@ -2278,8 +2303,10 @@ async function autoRespond(
   // A photo, voice note or file cannot be matched by a keyword. If the owner
   // saved wording for that type, it is the answer; otherwise the normal flow
   // carries on. One reply per contact per six hours keeps it calm.
-  const mediaReply = String(text || "").trim() ? "" : mediaReplyFor(settings, message);
-  if (mediaReply && settings.feature_auto_reply === "1" && now - Number(contact.last_media_at || 0) > 6 * 3600_000) {
+  // A caption does not cancel this: a photo of a receipt with "پرداخت کردم"
+  // is still a photo the owner wanted a wording for.
+  const mediaReply = mediaReplyPlan(settings, message, contact, now);
+  if (mediaReply) {
     await send(mediaReply, "auto");
     await env.DB.prepare("UPDATE contacts SET last_media_at = ? WHERE chat_id = ?").bind(now, chatId).run();
     await notifyAdmin(env, settings, from, chatId, text, { business, message, botId, token });
@@ -2433,7 +2460,7 @@ async function handleDeletedBusinessMessages(env, deleted, settings, { botId = "
         "sendMessage",
         {
           chat_id: adminId,
-          text: `🗑 پیام حذف‌شده (شناسه ${msgId})\nگفتگو: ${chatLabel}`,
+          text: `${String(settings.deleted_notice_text || "").trim() || "🗑 پیام حذف‌شده"} (شناسه ${msgId})\nگفتگو: ${chatLabel}`,
           link_preview_options: { is_disabled: true },
         },
         sendToken
@@ -2444,7 +2471,8 @@ async function handleDeletedBusinessMessages(env, deleted, settings, { botId = "
     const text = String(row.text || "").slice(0, 900);
     const mediaType = String(row.media_type || "text");
     const fileId = row.media_file_id;
-    const caption = `🗑 پیام حذف‌شده\n${chatLabel ? "👤 " + chatLabel + "\n" : ""}${text ? "\n" + text : ""}`.slice(0, 1024);
+    const noticeHead = String(settings.deleted_notice_text || "").trim() || "🗑 پیام حذف‌شده";
+    const caption = `${noticeHead}\n${chatLabel ? "👤 " + chatLabel + "\n" : ""}${text ? "\n" + text : ""}`.slice(0, 1024);
 
     const sendMedia = async (method, field) => {
       if (!fileId) return false;
@@ -4323,6 +4351,8 @@ const TEXT_LIMITS = {
   media_sticker_message: 600,
   media_location_message: 600,
   media_other_message: 600,
+  deleted_notice_text: 200,
+  quick_replies: 2000,
   first_chat_ad_text: 1200,
   bot_name: 64,
   bot_about: 120,
@@ -8141,6 +8171,7 @@ function applyFeatureSettings(input, out) {
     "feature_holidays",
     "notify_quiet_hours",
     "feature_digest",
+    "media_reply_work_hours_only",
   ]) {
     if (input[key] === undefined) continue;
     out[key] = input[key] === "1" || input[key] === 1 || input[key] === true ? "1" : "0";
@@ -11607,4 +11638,4 @@ export default {
   },
 };
 
-export { maybeUpdateBioClock, conciseText, isProtectedReply, clearRuntimeCaches, runtimeCacheStats, mediaReplyFor };
+export { maybeUpdateBioClock, conciseText, isProtectedReply, clearRuntimeCaches, runtimeCacheStats, mediaReplyFor, mediaReplyPlan };

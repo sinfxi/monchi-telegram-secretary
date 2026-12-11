@@ -1307,6 +1307,9 @@ function renderSettings() {
   $("#mediaStickerMessage").value = settings.media_sticker_message || "";
   $("#mediaLocationMessage").value = settings.media_location_message || "";
   $("#mediaOtherMessage").value = settings.media_other_message || "";
+  $("#deletedNoticeText").value = settings.deleted_notice_text || "";
+  $("#quickReplies").value = settings.quick_replies || "";
+  setSwitch($("#mediaHoursToggle"), settings.media_reply_work_hours_only === "1");
   setSwitch($("#cooldownToggle"), settings.feature_cooldown === "1");
   setSwitch($("#autoTagToggle"), settings.feature_auto_tag === "1");
   setSwitch($("#leadToggle"), settings.feature_lead_capture === "1");
@@ -1787,6 +1790,9 @@ $("#settingsForm").addEventListener("submit", (event) => {
     media_sticker_message: $("#mediaStickerMessage").value,
     media_location_message: $("#mediaLocationMessage").value,
     media_other_message: $("#mediaOtherMessage").value,
+    media_reply_work_hours_only: $("#mediaHoursToggle").getAttribute("aria-pressed") === "true" ? "1" : "0",
+    deleted_notice_text: $("#deletedNoticeText").value,
+    quick_replies: $("#quickReplies").value,
     work_hours: workHours,
     away_until: state.settings?.away_until || "0",
     feature_cooldown: $("#cooldownToggle").getAttribute("aria-pressed") === "true" ? "1" : "0",
@@ -3630,11 +3636,24 @@ function renderTemplates() {
   }
   const chips = $("#templateChips");
   if (chips) {
-    chips.innerHTML = state.templates
-      .map(
-        (template) => `<button class="quick-chip" type="button" data-action="use-template" data-id="${template.id}">${esc(template.title)}</button>`
-      )
-      .join("");
+    // Ready answers come first: they are short and cover the common questions.
+    const quick = String(state.settings?.quick_replies || "")
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .slice(0, 12);
+    chips.innerHTML =
+      quick
+        .map(
+          (text, index) =>
+            `<button class="quick-chip" type="button" data-action="use-quick-reply" data-index="${index}" title="${esc(text)}">${esc(text.slice(0, 26))}</button>`
+        )
+        .join("") +
+      state.templates
+        .map(
+          (template) => `<button class="quick-chip" type="button" data-action="use-template" data-id="${template.id}">${esc(template.title)}</button>`
+        )
+        .join("");
   }
 }
 
@@ -4241,6 +4260,18 @@ document.addEventListener("click", async (event) => {
       }
     }
     else if (action === "use-template") insertTemplate(target.dataset.id);
+    else if (action === "use-quick-reply") {
+      const list = String(state.settings?.quick_replies || "")
+        .split("\n")
+        .map((line) => line.trim())
+        .filter(Boolean);
+      const value = list[Number(target.dataset.index)] || "";
+      const input = $("#replyInput");
+      if (input && value) {
+        input.value = input.value ? `${input.value}\n${value}` : value;
+        input.focus();
+      }
+    }
     else if (action === "delete-template") {
       const id = Number(target.dataset.id);
       const template = state.templates.find((item) => Number(item.id) === id);
