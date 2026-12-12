@@ -3880,3 +3880,172 @@ html.dark .sidebar {
 html.dark .topbar {
   background: rgba(15, 26, 20, 0.55) !important;
 }
+
+/* ---------- color combinations (multi-hue accents) ---------- */
+:root {
+  --c-rose: #e85d75;
+  --c-teal: #14b8a6;
+  --c-indigo: #6366f1;
+  --c-orange: #f97316;
+  --c-cyan: #06b6d4;
+  --c-fuchsia: #d946ef;
+  --c-lime: #84cc16;
+  --c-sky: #0ea5e9;
+  --c-amber: #f59e0b;
+  --c-violet: #8b5cf6;
+}
+
+/* Multi-hue top stripe on every card */
+.card,
+.stat-card,
+.modal-card {
+  position: relative;
+}
+.card::before,
+.stat-card::before,
+.modal-card::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: linear-gradient(90deg, var(--c-teal), var(--c-sky), var(--c-indigo), var(--c-fuchsia), var(--c-orange));
+  opacity: 0.75;
+  border-radius: 3px 3px 0 0;
+  pointer-events: none;
+}
+
+/* Primary buttons: vibrant multi-color gradient */
+.btn-primary {
+  background: linear-gradient(135deg, #3f6b52 0%, #14b8a6 35%, #6366f1 70%, #d946ef 100%);
+  border-color: rgba(255, 255, 255, 0.22);
+}
+.btn-primary:hover {
+  background: linear-gradient(135deg, #2f563f 0%, #0d9488 35%, #4f46e5 70%, #c026d3 100%);
+}
+
+/* Brand mark: multi-color gradient */
+.brand-mark {
+  background: linear-gradient(145deg, #3f6b52, #14b8a6, #6366f1, #d946ef);
+}
+
+/* Avatars: richer multi-color gradient */
+.avatar {
+  background: linear-gradient(140deg, #3f6b52, #14b8a6, #0ea5e9, #6366f1, #d946ef);
+  color: #ffffff;
+}
+
+/* Stat icons: distinct hues per position */
+.stat-grid .stat-card:nth-child(1) .stat-icon {
+  background: linear-gradient(145deg, rgba(20,184,166,0.18), rgba(14,165,233,0.12));
+  color: #0f766e;
+  border-color: rgba(20,184,166,0.35);
+}
+.stat-grid .stat-card:nth-child(2) .stat-icon {
+  background: linear-gradient(145deg, rgba(99,102,241,0.18), rgba(139,92,246,0.12));
+  color: #4338ca;
+  border-color: rgba(99,102,241,0.35);
+}
+.stat-grid .stat-card:nth-child(3) .stat-icon {
+  background: linear-gradient(145deg, rgba(249,115,22,0.18), rgba(245,158,11,0.12));
+  color: #c2410c;
+  border-color: rgba(249,115,22,0.35);
+}
+.stat-grid .stat-card:nth-child(4) .stat-icon {
+  background: linear-gradient(145deg, rgba(217,70,239,0.18), rgba(232,93,117,0.12));
+  color: #a21caf;
+  border-color: rgba(217,70,239,0.35);
+}
+
+/* Nav item icons: colorful hover/active */
+.nav-item.is-active svg {
+  background: linear-gradient(150deg, rgba(20,184,166,0.22), rgba(99,102,241,0.18));
+}
+.nav-item:hover svg {
+  background: linear-gradient(150deg, rgba(249,115,22,0.16), rgba(245,158,11,0.14));
+}
+
+/* Chart bars: gradient fill */
+.chart-bar {
+  background: linear-gradient(180deg, #6366f1, #14b8a6, #f97316);
+}
+.chart-bar.zero {
+  background: linear-gradient(180deg, rgba(99,102,241,0.18), rgba(20,184,166,0.12));
+}
+
+/* Topbar: subtle multi-hue backdrop */
+.topbar {
+  background: linear-gradient(90deg, rgba(238,243,236,0.62), rgba(224,242,254,0.5), rgba(252,231,243,0.45)) !important;
+}
+html.dark .topbar {
+  background: linear-gradient(90deg, rgba(15,26,20,0.62), rgba(15,23,42,0.5), rgba(30,15,40,0.45)) !important;
+}
+
+/* Sidebar: soft multi-hue wash */
+.sidebar {
+  background: linear-gradient(180deg, rgba(242,247,241,0.62), rgba(224,242,254,0.4), rgba(252,231,243,0.35)) !important;
+}
+html.dark .sidebar {
+  background: linear-gradient(180deg, rgba(15,26,20,0.62), rgba(15,23,42,0.4), rgba(30,15,40,0.35)) !important;
+}
+
+/* Chips: colorful variants */
+.chip.ok {
+  background: linear-gradient(135deg, rgba(20,184,166,0.18), rgba(14,165,233,0.12));
+  border-color: rgba(20,184,166,0.35);
+  color: #0f766e;
+}
+.chip.warn {
+  background: linear-gradient(135deg, rgba(249,115,22,0.18), rgba(245,158,11,0.12));
+  border-color: rgba(249,115,22,0.35);
+  color: #c2410c;
+}
+.chip.off {
+  background: linear-gradient(135deg, rgba(232,93,117,0.18), rgba(217,70,239,0.12));
+  border-color: rgba(232,93,117,0.35);
+  color: #be123c;
+}
+
+/* Badges: colorful gradients */
+.badge.ok {
+  background: linear-gradient(135deg, rgba(20,184,166,0.2), rgba(14,165,233,0.14));
+  border-color: rgba(20,184,166,0.35);
+  color: #0f766e;
+}
+.badge.warn {
+  background: linear-gradient(135deg, rgba(249,115,22,0.2), rgba(245,158,11,0.14));
+  border-color: rgba(249,115,22,0.35);
+  color: #c2410c;
+}
+
+/* Buttons soft/ghost hover: colorful */
+.btn-soft:hover {
+  background: linear-gradient(135deg, rgba(20,184,166,0.12), rgba(99,102,241,0.08));
+  border-color: rgba(20,184,166,0.35);
+}
+.btn-ghost:hover {
+  background: linear-gradient(135deg, rgba(249,115,22,0.1), rgba(245,158,11,0.06));
+  color: var(--text);
+}
+
+/* Form focus: colorful ring */
+.field input:focus,
+.field textarea:focus,
+.field select:focus {
+  border-color: #14b8a6;
+  box-shadow: 0 0 0 3px rgba(20,184,166,0.18), 0 0 0 6px rgba(99,102,241,0.08);
+}
+
+/* Dark mode adjustments for colorful surfaces */
+html.dark .card::before,
+html.dark .stat-card::before,
+html.dark .modal-card::before {
+  opacity: 0.55;
+}
+html.dark .topbar {
+  background: linear-gradient(90deg, rgba(15,26,20,0.62), rgba(15,23,42,0.5), rgba(30,15,40,0.45)) !important;
+}
+html.dark .sidebar {
+  background: linear-gradient(180deg, rgba(15,26,20,0.62), rgba(15,23,42,0.4), rgba(30,15,40,0.35)) !important;
+}
