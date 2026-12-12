@@ -1733,7 +1733,7 @@ async function sendAndStore(
   text,
   direction,
   ruleId = null,
-  { businessConnectionId = null, botId = "main", token = null, replyToMessageId = null, replyMarkup = null } = {}
+  { businessConnectionId = null, botId = "main", token = null, replyToMessageId = null, replyMarkup = null, parseMode = null } = {}
 ) {
   const body = String(text || "").slice(0, 4000);
   if (!body) return { ok: false, status: "empty" };
@@ -1742,6 +1742,7 @@ async function sendAndStore(
     text: body,
     link_preview_options: { is_disabled: true },
   };
+  if (parseMode) payload.parse_mode = parseMode;
   if (businessConnectionId) payload.business_connection_id = businessConnectionId;
   // Reply to the user's message so the answer appears as a reply in the chat.
   if (replyToMessageId) payload.reply_to_message_id = replyToMessageId;
@@ -3814,7 +3815,7 @@ async function approveSale(env, sale, origin = "") {
       )
         .toISOString()
         .slice(0, 10)}`
-    : `حسابت ساخته شد ✅\n\n👤 نام کاربری: ${customer.username}\n🔑 رمز موقت: ${password}\n\nبعد از اولین ورود، رمز را از بخش «اشتراک» عوض کن.`;
+    : `حسابت ساخته شد ✅\n\n👤 نام کاربری: <code>${escapeHtml(customer.username)}</code>\n🔑 رمز موقت: <code>${escapeHtml(password)}</code>\n\nبعد از اولین ورود، رمز را از بخش «اشتراک» عوض کن.`;
   const botLink = settings.bot_username ? `https://t.me/${settings.bot_username}` : "";
   const message =
     `${loginLines}\n\n` +
@@ -3824,11 +3825,12 @@ async function approveSale(env, sale, origin = "") {
     "برای اضافه کردن ربات: توکنش را از @BotFather بگیر و در «ربات‌های من» بگذار.\n" +
     "برای اتصال به تلگرام خودت: در تلگرام Settings → Chat Automation ربات را اضافه کن و اجازهٔ پاسخ بده.\n\n" +
     featuresText();
-  const delivered = await notifyCustomer(env, { ...customer, notify_telegram: 1 }, message);
+  const delivered = await notifyCustomer(env, { ...customer, notify_telegram: 1 }, message, { parseMode: "HTML" });
   if (!delivered) {
     await tg(env, "sendMessage", {
       chat_id: sale.chat_id,
       text: message,
+      parse_mode: "HTML",
       link_preview_options: { is_disabled: true },
     }).catch(() => {});
   }
@@ -4203,7 +4205,7 @@ async function handleTelegramUpdate(env, update, ctx = {}) {
           origin: settings.public_origin || "",
           from,
         });
-        await sendAndStore(env, chatId, giftRedeemMessage(result), "out", null, {
+        await sendAndStore(env, chatId, giftRedeemMessage(result), "out", null, { parseMode: "HTML",
           botId,
           token,
           replyToMessageId: message?.message_id,
@@ -4471,6 +4473,7 @@ async function handleTelegramUpdate(env, update, ctx = {}) {
         from,
       });
       await sendAndStore(env, chatId, giftRedeemMessage(result), "out", null, {
+        parseMode: "HTML",
         botId,
         token,
         replyToMessageId: message?.message_id,
@@ -6798,7 +6801,7 @@ async function onceNotice(env, customerId, kind, periodKey) {
   return Number(result?.meta?.changes || 0) > 0;
 }
 
-async function notifyCustomer(env, customer, text) {
+async function notifyCustomer(env, customer, text, { parseMode = null } = {}) {
   if (!customer || !Number(customer.notify_telegram || 0)) return false;
   const chat = String(customer.telegram_chat_id || "").trim();
   if (!/^-?\d{3,20}$/.test(chat)) return false;
@@ -6818,7 +6821,7 @@ async function notifyCustomer(env, customer, text) {
     const result = await tg(
       env,
       "sendMessage",
-      { chat_id: chat, text: String(text).slice(0, 3900), disable_web_page_preview: true },
+      { chat_id: chat, text: String(text).slice(0, 3900), disable_web_page_preview: true, ...(parseMode ? { parse_mode: parseMode } : {}) },
       token
     );
     return Boolean(result?.ok);
@@ -7628,7 +7631,7 @@ function giftRedeemMessage(result) {
     lines.push(isNew ? "حسابت ساخته شد ✅" : "اشتراکت تمدید شد ✅");
     lines.push(`پلن: ${plan.title} · ${result.days} روز`);
     lines.push(`اعتبار تا: ${new Date(customer.expires_at).toISOString().slice(0, 10)}`);
-    if (isNew) lines.push(`\n👤 نام کاربری: ${customer.username}\n🔑 رمز موقت: ${password}`);
+    if (isNew) lines.push(`\n👤 نام کاربری: <code>${escapeHtml(customer.username)}</code>\n🔑 رمز موقت: <code>${escapeHtml(password)}</code>`);
     if (panelPath) lines.push(`\n🔐 پنل مشتری: ${panelPath}`);
     lines.push(
       "\nاز پنل، رباتت را با توکن @BotFather اضافه کن و قواعد پاسخ را بنویس."

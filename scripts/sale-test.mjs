@@ -171,7 +171,7 @@ const approvalMessage = sent.find(
   (item) => item.method === "sendMessage" && String(item.payload.chat_id) === "900" && String(item.payload.text).includes("نام کاربری")
 );
 check("مشخصات ورود و پنل برای مشتری ارسال می‌شود", Boolean(approvalMessage), JSON.stringify(sent.map((s) => s.payload?.text || s.method)));
-const credentials = String(approvalMessage?.payload?.text || "").match(/نام کاربری: (\S+)\n🔑 رمز موقت: (\S+)/);
+const credentials = String(approvalMessage?.payload?.text || "").match(/نام کاربری: <code>([^<]+)<\/code>\n🔑 رمز موقت: <code>([^<]+)<\/code>/);
 check("پیام تأیید شامل نام کاربری و رمز موقت است", Boolean(credentials));
 
 if (credentials) {
