@@ -3810,16 +3810,16 @@ async function approveSale(env, sale, origin = "") {
     .bind(customer.id, Date.now(), sale.id)
     .run();
   const loginLines = existing
-    ? `اشتراکت تمدید شد ✅\nپلن: ${plan.title} · ${sale.months} ماه\nاعتبار تا: ${new Date(
+    ? `اشتراکت تمدید شد ✅\nپلن: ${escapeHtml(plan.title)} · ${sale.months} ماه\nاعتبار تا: ${new Date(
         customer.expires_at
       )
         .toISOString()
         .slice(0, 10)}`
     : `حسابت ساخته شد ✅\n\n👤 نام کاربری: <code>${escapeHtml(customer.username)}</code>\n🔑 رمز موقت: <code>${escapeHtml(password)}</code>\n\nبعد از اولین ورود، رمز را از بخش «اشتراک» عوض کن.`;
-  const botLink = settings.bot_username ? `https://t.me/${settings.bot_username}` : "";
+  const botLink = settings.bot_username ? `https://t.me/${escapeHtml(settings.bot_username)}` : "";
   const message =
     `${loginLines}\n\n` +
-    (panelPath ? `🔐 پنل مدیریتت: ${panelPath}\n` : "") +
+    (panelPath ? `🔐 پنل مدیریتت: ${escapeHtml(panelPath)}\n` : "") +
     (botLink ? `🤖 ربات منشی: ${botLink}\n\n` : "\n") +
     "از پنل می‌تونی رباتت را اضافه کنی، قواعد جواب دادن را بنویسی و ساعت کاری را تنظیم کنی.\n\n" +
     "برای اضافه کردن ربات: توکنش را از @BotFather بگیر و در «ربات‌های من» بگذار.\n" +
@@ -7625,14 +7625,14 @@ async function redeemGiftCode(env, { code, chatId, origin = "", from = null }) {
 }
 
 function giftRedeemMessage(result) {
-  const lines = [`🎁 کد هدیه ${result.code} فعال شد.`];
+  const lines = [`🎁 کد هدیه ${escapeHtml(result.code)} فعال شد.`];
   if (result.subscription) {
     const { customer, password, isNew, panelPath, plan } = result.subscription;
     lines.push(isNew ? "حسابت ساخته شد ✅" : "اشتراکت تمدید شد ✅");
-    lines.push(`پلن: ${plan.title} · ${result.days} روز`);
+    lines.push(`پلن: ${escapeHtml(plan.title)} · ${result.days} روز`);
     lines.push(`اعتبار تا: ${new Date(customer.expires_at).toISOString().slice(0, 10)}`);
     if (isNew) lines.push(`\n👤 نام کاربری: <code>${escapeHtml(customer.username)}</code>\n🔑 رمز موقت: <code>${escapeHtml(password)}</code>`);
-    if (panelPath) lines.push(`\n🔐 پنل مشتری: ${panelPath}`);
+    if (panelPath) lines.push(`\n🔐 پنل مشتری: ${escapeHtml(panelPath)}`);
     lines.push(
       "\nاز پنل، رباتت را با توکن @BotFather اضافه کن و قواعد پاسخ را بنویس."
     );
