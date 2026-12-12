@@ -10131,6 +10131,33 @@ async function adminBotPhoto(request, env) {
   return json({ ok: true, photoUrl, username: me.result?.username || "" });
 }
 
+async function adminBotPhotoFile(request, env) {
+  const me = await tg(env, "getMe", {});
+  if (!me.ok) throw new ApiError(502, "اطلاعات ربات دریافت نشد.");
+  let fileId = me.result?.photo?.small_file_id || me.result?.photo?.big_file_id;
+  if (!fileId) {
+    const photos = await tg(env, "getUserProfilePhotos", { user_id: me.result.id, limit: 1 });
+    if (photos.ok && photos.result?.photos?.length) {
+      fileId = photos.result.photos[0]?.[0]?.file_id;
+    }
+  }
+  if (!fileId) throw new ApiError(404, "تصویر پروفایل یافت نشد.");
+  const file = await tg(env, "getFile", { file_id: fileId });
+  if (!file.ok || !file.result?.file_path) throw new ApiError(404, "فایل تصویر یافت نشد.");
+  const token = await resolveMainBotToken(env);
+  const response = await fetch("https://api.telegram.org/file/bot" + token + "/" + file.result.file_path);
+  if (!response.ok) throw new ApiError(502, "دریافت تصویر ناموفق بود.");
+  const buffer = await response.arrayBuffer();
+  const contentType = response.headers.get("content-type") || "image/jpeg";
+  return new Response(buffer, {
+    status: 200,
+    headers: {
+      "content-type": contentType,
+      "cache-control": "public, max-age=300",
+    },
+  });
+}
+
 /* ------------------------------------------------------------------ */
 /* user bots: token → live webhook                                    */
 /* ------------------------------------------------------------------ */
@@ -11109,6 +11136,7 @@ async function handleAdminApi(request, env, url, session = null, ctx = null) {
   if (path === "/api/admin/bot/connect" && method === "POST") return adminBotConnect(request, env);
   if (path === "/api/admin/bot/profile" && method === "POST") return adminBotProfile(request, env);
   if (path === "/api/admin/bot/photo" && method === "GET") return adminBotPhoto(request, env);
+  if (path === "/api/admin/bot/photo/file" && method === "GET") return adminBotPhotoFile(request, env);
   if (path === "/api/admin/business" && method === "GET") return json(await adminBusiness(env));
   if (path === "/api/admin/business/refresh" && method === "POST") {
     return json(await refreshBusinessConnections(env));

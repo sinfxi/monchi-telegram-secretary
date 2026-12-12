@@ -2863,11 +2863,10 @@ async function loadBotPhoto() {
   try {
     const data = await api("/api/admin/bot/photo");
     const img = $("#botProfilePhoto");
-    if (img && data.photoUrl) {
-      img.src = data.photoUrl;
+    if (img) {
+      img.src = "/api/admin/bot/photo/file?" + Date.now();
       img.style.display = "";
-    } else if (img) {
-      img.style.display = "none";
+      img.onerror = () => { img.style.display = "none"; };
     }
     const label = $("#botProfilePhotoLabel");
     if (label) label.textContent = data.username ? `@${data.username}` : "تصویر پروفایل ربات";
