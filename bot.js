@@ -21,6 +21,8 @@ import {
   monthKey,
   monthStart,
   planOf,
+  planQuote,
+  planQuotes,
   saleAmount,
 } from "./src/server/plans.js";
 import {
@@ -179,6 +181,16 @@ const DEFAULTS = {
   trial_days: "30",
   referral_bonus_days: "30",
   billing_checked_at: "0",
+  // The owner sets every plan price and discount from the panel. An empty
+  // price means "use the catalogue default in src/server/plans.js".
+  plan_price_starter: "",
+  plan_price_pro: "",
+  plan_price_business: "",
+  plan_price_agency: "",
+  plan_discount_starter: "0",
+  plan_discount_pro: "0",
+  plan_discount_business: "0",
+  plan_discount_agency: "0",
   // Hard subscription gate: no active plan means no automated answer at all,
   // even when the account is wired to Telegram Business / Chat Automation.
   subscription_enforcement: "1",
@@ -3029,10 +3041,14 @@ async function sendSaleMenu(env, chatId, token, settings, extra = "") {
 async function salePlansText(env) {
   const settings = await getSettings(env);
   const lines = ["💳 تعرفه‌ها\n"];
-  for (const id of SALE_PLANS) {
-    const plan = planOf(id);
+  for (const plan of planQuotes(SALE_PLANS, settings)) {
+    const price = !plan.price
+      ? "رایگان"
+      : plan.discount
+        ? `${plan.price.toLocaleString("fa-IR")} تومان / ماه — ${plan.discount.toLocaleString("fa-IR")}٪ تخفیف (قیمت اصلی ${plan.basePrice.toLocaleString("fa-IR")})`
+        : `${plan.price.toLocaleString("fa-IR")} تومان / ماه`;
     lines.push(
-      `• ${plan.title} — ${plan.price ? `${plan.price.toLocaleString("fa-IR")} تومان / ماه` : "رایگان"}\n` +
+      `• ${plan.title} — ${price}\n` +
         `   ${plan.botLimit} ربات · ${plan.messageLimit.toLocaleString("fa-IR")} پاسخ خودکار · ${plan.operators} اپراتور`
     );
   }
@@ -3047,25 +3063,22 @@ async function salePlansText(env) {
   return lines.join("\n");
 }
 
-function salePlanKeyboard() {
+function salePlanKeyboard(settings = {}) {
   return {
     inline_keyboard: [
-      ...SALE_PLANS.map((id) => {
-        const plan = planOf(id);
-        return [
-          {
-            text: `${plan.title} · ${plan.price ? `${plan.price.toLocaleString("fa-IR")} ت` : "رایگان"}`,
-            callback_data: `sale:plan:${id}`,
-          },
-        ];
-      }),
+      ...planQuotes(SALE_PLANS, settings).map((plan) => [
+        {
+          text: `${plan.title} · ${plan.price ? `${plan.price.toLocaleString("fa-IR")} ت` : "رایگان"}`,
+          callback_data: `sale:plan:${plan.id}`,
+        },
+      ]),
       [{ text: "‹ برگشت", callback_data: "sale:menu" }],
     ],
   };
 }
 
-function saleMonthKeyboard(planId) {
-  const plan = planOf(planId);
+function saleMonthKeyboard(planId, settings = {}) {
+  const plan = planQuote(planId, settings);
   const buttons = RENEW_MONTHS.map((months) => ({
     text: `${months} ماه · ${(plan.price * months).toLocaleString("fa-IR")} ت`,
     callback_data: `sale:months:${planId}:${months}`,
@@ -3226,7 +3239,7 @@ async function handleSaleCallback(env, query, ctx) {
     await tg(
       env,
       "sendMessage",
-      { chat_id: chatId, text: await salePlansText(env), reply_markup: salePlanKeyboard() },
+      { chat_id: chatId, text: await salePlansText(env), reply_markup: salePlanKeyboard(settings) },
       token
     );
     await answer("");
@@ -3245,7 +3258,7 @@ async function handleSaleCallback(env, query, ctx) {
       {
         chat_id: chatId,
         text: `پلن «${plan.title}» — چند ماه؟`,
-        reply_markup: saleMonthKeyboard(planId),
+        reply_markup: saleMonthKeyboard(planId, settings),
       },
       token
     );
@@ -3264,7 +3277,7 @@ async function handleSaleCallback(env, query, ctx) {
     )
       .bind(Date.now(), chatId)
       .run();
-    const amount = saleAmount(planId, months);
+    const amount = saleAmount(planId, months, settings);
     const result = await env.DB.prepare(
       `INSERT INTO sales(bot_id, chat_id, telegram_user_id, name, username, plan, months, amount, status, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'awaiting_receipt', ?, ?)`
@@ -3321,7 +3334,7 @@ async function handleSaleCallback(env, query, ctx) {
         text: draft
           ? `سفارش #${draft.id} · ${draft.amount.toLocaleString("fa-IR")} تومان\nعکس رسید را همین‌جا بفرست.`
           : "اول یک پلن انتخاب کن؛ بعد رسید را می‌فرستی.",
-        reply_markup: draft ? undefined : salePlanKeyboard(),
+        reply_markup: draft ? undefined : salePlanKeyboard(settings),
       },
       token
     );
@@ -3614,7 +3627,7 @@ async function handleSaleReceipt(env, message, { botId = "main", token = null, s
       {
         chat_id: chatId,
         text: "رسید گرفتم، ولی سفارشی در جریان نیست. اول پلن را انتخاب کن.",
-        reply_markup: salePlanKeyboard(),
+        reply_markup: salePlanKeyboard(settings),
       },
       token
     );
@@ -6865,18 +6878,23 @@ async function billingSettings(env) {
     gatewayReady: Boolean(String(env.ZARINPAL_MERCHANT_ID || "").trim()),
     months: RENEW_MONTHS,
     plans: Object.fromEntries(
-      Object.entries(CUSTOMER_PLANS).map(([id, plan]) => [
-        id,
-        {
-          title: plan.title,
-          price: plan.price,
-          botLimit: plan.botLimit,
-          messageLimit: plan.messageLimit,
-          operators: plan.operators,
-          seats: plan.seats,
-          features: plan.features,
-        },
-      ])
+      Object.keys(CUSTOMER_PLANS).map((id) => {
+        const plan = planQuote(id, settings);
+        return [
+          id,
+          {
+            title: plan.title,
+            price: plan.price,
+            basePrice: plan.basePrice,
+            discount: plan.discount,
+            botLimit: plan.botLimit,
+            messageLimit: plan.messageLimit,
+            operators: plan.operators,
+            seats: plan.seats,
+            features: plan.features,
+          },
+        ];
+      })
     ),
   };
 }
@@ -7029,7 +7047,7 @@ async function handleCoinCommand(env, settings, { customer, chatId, command, arg
 
 async function portalBilling(env, session, origin = "") {
   const customer = session.customer;
-  const plan = planOf(customer.plan);
+  const plan = planQuote(customer.plan, await getSettings(env));
   const settings = await billingSettings(env);
   const used = await usageForCustomer(env, customer.id);
   const limit = Number(customer.message_limit || 0) || plan.messageLimit || 0;
@@ -7358,6 +7376,20 @@ async function adminSaveBilling(request, env) {
   }
   if (body.referralBonusDays !== undefined) {
     patch.referral_bonus_days = String(Math.max(0, Math.min(180, Number(body.referralBonusDays) || 0)));
+  }
+  for (const id of Object.keys(CUSTOMER_PLANS)) {
+    const rawPrice = body.planPrices?.[id];
+    if (rawPrice !== undefined) {
+      const price = Number(rawPrice);
+      if (!Number.isFinite(price)) throw new ApiError(400, `قیمت پلن ${id} نامعتبر است.`);
+      patch[`plan_price_${id}`] = String(Math.max(0, Math.min(1_000_000_000, Math.round(price))));
+    }
+    const rawDiscount = body.planDiscounts?.[id];
+    if (rawDiscount !== undefined) {
+      const discount = Number(rawDiscount);
+      if (!Number.isFinite(discount)) throw new ApiError(400, `تخفیف پلن ${id} نامعتبر است.`);
+      patch[`plan_discount_${id}`] = String(Math.max(0, Math.min(100, Math.round(discount))));
+    }
   }
   if (Object.keys(patch).length) await saveSettings(env, patch);
   await logAudit(env, "billing.settings", Object.keys(patch).join(","), clientIp(request));
@@ -8260,6 +8292,25 @@ function applyFeatureSettings(input, out) {
     if (input[key] === undefined) continue;
     if (typeof input[key] !== "string") throw new ApiError(400, `مقدار ${key} باید متن باشد.`);
     out[key] = input[key].slice(0, 1200);
+  }
+  for (const id of Object.keys(CUSTOMER_PLANS)) {
+    const priceKey = `plan_price_${id}`;
+    if (input[priceKey] !== undefined) {
+      const raw = String(input[priceKey] ?? "").trim();
+      if (!raw) {
+        out[priceKey] = "";
+      } else {
+        const price = Number(raw);
+        if (!Number.isFinite(price)) throw new ApiError(400, `مقدار ${priceKey} نامعتبر است.`);
+        out[priceKey] = String(Math.max(0, Math.min(1_000_000_000, Math.round(price))));
+      }
+    }
+    const discountKey = `plan_discount_${id}`;
+    if (input[discountKey] !== undefined) {
+      const discount = Number(input[discountKey] || 0);
+      if (!Number.isFinite(discount)) throw new ApiError(400, `مقدار ${discountKey} نامعتبر است.`);
+      out[discountKey] = String(Math.max(0, Math.min(100, Math.round(discount))));
+    }
   }
   const numbers = {
     reply_cooldown_sec: [0, 3600],

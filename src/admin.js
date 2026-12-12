@@ -3987,6 +3987,31 @@ function renderSales() {
     .join("");
 }
 
+// Plans whose price and discount the owner can edit from the panel.
+const PLAN_PRICE_IDS = [
+  ["starter", "Starter"],
+  ["pro", "Pro"],
+  ["business", "Business"],
+  ["agency", "Agency"],
+];
+
+function renderPlanPricePreview() {
+  const box = $("#planPricePreview");
+  if (!box) return;
+  const plans = state.billing?.plans || {};
+  const lines = PLAN_PRICE_IDS.map(([id]) => {
+    const title = plans[id]?.title || id;
+    const base = Number($(`#planPrice${id[0].toUpperCase()}${id.slice(1)}`)?.value) || 0;
+    const discount = Math.min(100, Math.max(0, Math.round(Number($(`#planDiscount${id[0].toUpperCase()}${id.slice(1)}`)?.value) || 0)));
+    const final = discount ? Math.round((base * (100 - discount)) / 100) : base;
+    if (!base) return `${title}: رایگان`;
+    return discount
+      ? `${title}: ${formatNumber(base)} ← ${formatNumber(discount)}٪ تخفیف ← ${formatNumber(final)} تومان`
+      : `${title}: ${formatNumber(final)} تومان`;
+  });
+  box.textContent = lines.join(" · ");
+}
+
 function renderBillingSettings() {
   const data = state.billing;
   if (!data) return;
@@ -3995,6 +4020,13 @@ function renderBillingSettings() {
   $("#billingSupport").value = data.support || "";
   $("#billingNote").value = data.note || "";
   $("#billingTrial").value = String(data.trialDays || 30);
+  for (const [id] of PLAN_PRICE_IDS) {
+    const suffix = `${id[0].toUpperCase()}${id.slice(1)}`;
+    const plan = data.plans?.[id] || {};
+    if ($(`#planPrice${suffix}`)) $(`#planPrice${suffix}`).value = String(Number(plan.price) || 0);
+    if ($(`#planDiscount${suffix}`)) $(`#planDiscount${suffix}`).value = String(Number(plan.discount) || 0);
+  }
+  renderPlanPricePreview();
   $("#billingSettingsBadge").textContent = data.gatewayReady ? "درگاه فعال" : "کارت‌به‌کارت";
   $("#billingSettingsBadge").className = `badge ${data.gatewayReady ? "ok" : ""}`;
 }
@@ -4174,6 +4206,12 @@ $("#billingSettingsForm")?.addEventListener("submit", async (event) => {
         support: $("#billingSupport").value.trim(),
         note: $("#billingNote").value.trim(),
         trialDays: Number($("#billingTrial").value) || 30,
+        planPrices: Object.fromEntries(
+          PLAN_PRICE_IDS.map(([id]) => [id, Number($(`#planPrice${id[0].toUpperCase()}${id.slice(1)}`).value) || 0])
+        ),
+        planDiscounts: Object.fromEntries(
+          PLAN_PRICE_IDS.map(([id]) => [id, Number($(`#planDiscount${id[0].toUpperCase()}${id.slice(1)}`).value) || 0])
+        ),
       },
     });
     renderBillingSettings();
@@ -4184,8 +4222,21 @@ $("#billingSettingsForm")?.addEventListener("submit", async (event) => {
     button.disabled = false;
   }
 });
+for (const [id] of PLAN_PRICE_IDS) {
+  const suffix = `${id[0].toUpperCase()}${id.slice(1)}`;
+  $(`#planPrice${suffix}`)?.addEventListener("input", renderPlanPricePreview);
+  $(`#planDiscount${suffix}`)?.addEventListener("input", renderPlanPricePreview);
+}
+
 $("#customerPlan")?.addEventListener("change", () => {
-  const plans = { trial: [0, 1], starter: [0, 1], pro: [490000, 1], business: [990000, 3], agency: [1990000, 10] };
+  // New customers start from the price the owner set in the billing form.
+  const plans = {
+    trial: [0, 1],
+    starter: [0, 1],
+    pro: [Number(state.billing?.plans?.pro?.price) || 490000, 1],
+    business: [Number(state.billing?.plans?.business?.price) || 990000, 3],
+    agency: [Number(state.billing?.plans?.agency?.price) || 1990000, 10],
+  };
   const [price, limit] = plans[$("#customerPlan").value] || plans.starter;
   if (!$("#customerId").value) {
     $("#customerPrice").value = price;
