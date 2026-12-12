@@ -6925,7 +6925,7 @@ async function billingSettings(env) {
     receipt: receiptTemplateOf(settings),
     receiptFail: receiptFailTemplateOf(settings),
     trialDays: FREE_PLAN_DAYS,
-    gatewayReady: Boolean(String(env.ZARINPAL_MERCHANT_ID || "").trim()),
+    gatewayReady: zarinpalSandbox(env) || Boolean(String(env.ZARINPAL_MERCHANT_ID || "").trim()),
     months: RENEW_MONTHS,
     plans: Object.fromEntries(
       Object.keys(CUSTOMER_PLANS).map((id) => {
@@ -7251,10 +7251,22 @@ async function portalInvoiceProof(request, env, session) {
   return { ok: true, invoice: { id, status: "review" } };
 }
 
+function zarinpalSandbox(env) {
+  return String(env.ZARINPAL_SANDBOX || "").trim().toLowerCase() === "true";
+}
+function zarinpalBase(env) {
+  return zarinpalSandbox(env) ? "https://sandbox.zarinpal.com" : "https://payment.zarinpal.com";
+}
+function zarinpalMerchant(env) {
+  const id = String(env.ZARINPAL_MERCHANT_ID || "").trim();
+  if (id) return id;
+  return zarinpalSandbox(env) ? "4ced0a1e-4ad8-4309-9668-3ea3ae8e8897" : "";
+}
+
 async function zarinpalRequest(env, { amount, description, callback, mobile, email }) {
-  const merchantId = String(env.ZARINPAL_MERCHANT_ID || "").trim();
+  const merchantId = zarinpalMerchant(env);
   if (!merchantId) throw new ApiError(409, "درگاه پرداخت تنظیم نشده است.");
-  const response = await fetch("https://payment.zarinpal.com/pg/v4/payment/request.json", {
+  const response = await fetch(`${zarinpalBase(env)}/pg/v4/payment/request.json`, {
     method: "POST",
     headers: { "content-type": "application/json", accept: "application/json" },
     body: JSON.stringify({
@@ -7274,9 +7286,9 @@ async function zarinpalRequest(env, { amount, description, callback, mobile, ema
 }
 
 async function zarinpalVerify(env, amount, authority) {
-  const merchantId = String(env.ZARINPAL_MERCHANT_ID || "").trim();
+  const merchantId = zarinpalMerchant(env);
   if (!merchantId) return { ok: false };
-  const response = await fetch("https://payment.zarinpal.com/pg/v4/payment/verify.json", {
+  const response = await fetch(`${zarinpalBase(env)}/pg/v4/payment/verify.json`, {
     method: "POST",
     headers: { "content-type": "application/json", accept: "application/json" },
     body: JSON.stringify({
@@ -7307,7 +7319,7 @@ async function portalCheckout(request, env, session, url) {
   await env.DB.prepare("UPDATE invoices SET method = 'gateway', reference = ? WHERE id = ?")
     .bind(authority, invoice.id)
     .run();
-  return { ok: true, payUrl: `https://payment.zarinpal.com/pg/StartPay/${authority}` };
+  return { ok: true, payUrl: `${zarinpalBase(env)}/pg/StartPay/${authority}` };
 }
 
 async function billingCallback(request, env, url) {
