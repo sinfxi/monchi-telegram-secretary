@@ -3865,8 +3865,8 @@ function renderCustomerCredentials(credentials) {
   box.innerHTML = `
     <strong>مشخصات ورود مشتری — همین حالا برای مشتری بفرستید</strong>
     <div class="status-list">
-      <div class="status-row"><span>نام کاربری</span><strong dir="ltr">${esc(credentials.username)}</strong></div>
-      <div class="status-row"><span>رمز عبور</span><strong dir="ltr">${esc(credentials.password)}</strong></div>
+      <div class="status-row"><span>نام کاربری</span><strong dir="ltr" class="mono">${esc(credentials.username)}</strong></div>
+      <div class="status-row"><span>رمز عبور</span><strong dir="ltr" class="mono">${esc(credentials.password)}</strong></div>
       ${panel ? `<div class="status-row"><span>پنل مشتری</span><strong dir="ltr">${esc(panel)}</strong></div>` : ""}
       <div class="status-row"><span>سایت</span><strong dir="ltr">${esc(site)}</strong></div>
     </div>

@@ -825,7 +825,7 @@ function renderBilling(data) {
   $("#sideSiteLink").href = siteUrl;
   $("#sideSiteLink").textContent = siteUrl;
   $("#accountLogin").innerHTML = [
-    ["نام کاربری", `<span dir="ltr">${esc(customer.username || "—")}</span>`],
+    ["نام کاربری", `<span dir="ltr" class="mono">${esc(customer.username || "—")}</span>`],
     ["نشانی سایت", `<a href="${esc(siteUrl)}" target="_blank" rel="noopener" dir="ltr">${esc(siteUrl)}</a>`],
     ["لینک پنل", `<span dir="ltr">${esc(panelUrl)}</span>`],
   ]

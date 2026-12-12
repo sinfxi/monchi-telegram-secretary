@@ -138,6 +138,10 @@ code {
   border-color: var(--line);
   color: #4f5a4f;
 }
+.mono {
+  font-family: "SFMono-Regular", Consolas, monospace;
+  letter-spacing: 0.02em;
+}
 .hidden {
   display: none !important;
 }
