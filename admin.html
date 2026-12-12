@@ -325,6 +325,18 @@
               <div class="card-head"><div><h2>آخرین فعالیت‌های سیستم</h2><p>رویدادهای همین بازه، بدون فیلتر</p></div></div>
               <div class="audit-list" id="analyticsRecent"></div>
             </article>
+
+            <article class="card">
+              <div class="card-head">
+                <div><h2>جلسات گفت‌وگو</h2><p>گفت‌وگوهای پیوسته، مدت هر جلسه و تعداد شروع/پایان دوباره</p></div>
+                <div class="head-tools">
+                  <label class="field"><span>فاصلهٔ پایان (دقیقه)</span><input id="chatGapMinutes" type="number" min="1" max="1440" value="30" /></label>
+                  <button class="btn btn-soft btn-sm" id="chatSessionsApply" type="button">اعمال</button>
+                </div>
+              </div>
+              <div class="status-list" id="chatSessionSummary"></div>
+              <div class="table-wrap"><table class="table"><thead><tr><th>مخاطب</th><th>تاریخ</th><th>شروع</th><th>پایان</th><th>مدت (دقیقه)</th><th>پیام</th><th>شروع دوباره</th></tr></thead><tbody id="chatSessionsBody"></tbody></table></div>
+            </article>
           </section>
 
           <!-- secretary -->

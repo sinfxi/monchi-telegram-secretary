@@ -8761,6 +8761,27 @@ async function portalConversations(env, session, url) {
   };
 }
 
+async function portalChatSessions(env, session, url) {
+  const { from, to } = analyticsRange(url);
+  const gapMinutes = Number(url?.searchParams?.get("gap") || url?.searchParams?.get("gapMinutes") || 30);
+  const botId = String(url.searchParams.get("botId") || "").trim();
+  let botIds = [];
+  if (botId) {
+    const row = await env.DB.prepare("SELECT id FROM bots WHERE id = ? AND customer_id = ?").bind(botId, session.customerId).first();
+    if (row) botIds = [row.id];
+  } else {
+    const { results } = await env.DB.prepare("SELECT id FROM bots WHERE customer_id = ?").bind(session.customerId).all();
+    botIds = (results || []).map((r) => r.id);
+  }
+  const data = await computeChatSessions(env, from, to, gapMinutes, { botIds });
+  return {
+    range: { from, to },
+    gapMinutes: data.summary.gapMinutes,
+    sessions: data.sessions.slice(0, 100),
+    summary: data.summary,
+  };
+}
+
 async function portalMessages(env, session, chatId, url) {
   const botId = String(url.searchParams.get("botId") || "").trim();
   const contact = await env.DB.prepare(
@@ -9789,8 +9810,126 @@ function analyticsDayKeys(from, to) {
   return keys;
 }
 
+async function computeChatSessions(env, from, to, gapMinutes = 30, filter = {}) {
+  const gap = Math.max(1, Math.min(1440, Number(gapMinutes) || 30));
+  const gapMs = gap * 60 * 1000;
+  const binds = [from, to];
+  let sql = "SELECT chat_id, bot_id, created_at FROM messages WHERE created_at BETWEEN ? AND ?";
+  if (filter.botId) {
+    sql += " AND bot_id = ?";
+    binds.push(filter.botId);
+  }
+  if (Array.isArray(filter.botIds) && filter.botIds.length) {
+    sql += " AND bot_id IN (" + filter.botIds.map(() => "?").join(",") + ")";
+    binds.push(...filter.botIds);
+  }
+  sql += " ORDER BY chat_id, created_at";
+  const rows = await env.DB.prepare(sql).bind(...binds).all();
+  const contacts = await env.DB.prepare("SELECT chat_id, first_name, username FROM contacts").all();
+  const nameMap = new Map((contacts.results || []).map((c) => [Number(c.chat_id), c.first_name || c.username || ("#" + c.chat_id)]));
+
+  const byChat = new Map();
+  for (const r of rows.results || []) {
+    const key = Number(r.chat_id);
+    if (!byChat.has(key)) byChat.set(key, []);
+    byChat.get(key).push(Number(r.created_at));
+  }
+
+  const sessions = [];
+  for (const [chatId, times] of byChat) {
+    times.sort((a, b) => a - b);
+    let current = null;
+    for (const t of times) {
+      if (!current || t - current.end > gapMs) {
+        if (current) sessions.push(current);
+        current = { chatId, start: t, end: t, count: 1 };
+      } else {
+        current.end = Math.max(current.end, t);
+        current.count += 1;
+      }
+    }
+    if (current) sessions.push(current);
+  }
+
+  const byChatSessions = new Map();
+  for (const s of sessions) {
+    if (!byChatSessions.has(s.chatId)) byChatSessions.set(s.chatId, []);
+    byChatSessions.get(s.chatId).push(s);
+  }
+  for (const arr of byChatSessions.values()) {
+    arr.sort((a, b) => a.start - b.start);
+    arr.forEach((s, i) => {
+      s.restart = i > 0;
+    });
+  }
+
+  for (const s of sessions) {
+    s.name = nameMap.get(s.chatId) || ("#" + s.chatId);
+    s.durationMs = Math.max(0, s.end - s.start);
+    s.date = new Date(s.start).toISOString().slice(0, 10);
+  }
+
+  const byDayMap = new Map();
+  const byChatMap = new Map();
+  for (const s of sessions) {
+    if (!byDayMap.has(s.date)) {
+      byDayMap.set(s.date, { date: s.date, sessions: 0, minutes: 0, restarts: 0 });
+    }
+    const d = byDayMap.get(s.date);
+    d.sessions += 1;
+    d.minutes += s.durationMs / 60000;
+    if (s.restart) d.restarts += 1;
+
+    if (!byChatMap.has(s.chatId)) {
+      byChatMap.set(s.chatId, {
+        chatId: s.chatId,
+        name: s.name,
+        sessions: 0,
+        minutes: 0,
+        restarts: 0,
+        longestMinutes: 0,
+      });
+    }
+    const c = byChatMap.get(s.chatId);
+    c.sessions += 1;
+    c.minutes += s.durationMs / 60000;
+    if (s.restart) c.restarts += 1;
+    c.longestMinutes = Math.max(c.longestMinutes, s.durationMs / 60000);
+  }
+
+  const totalMinutes = sessions.reduce((sum, s) => sum + s.durationMs / 60000, 0);
+  const totalRestarts = sessions.filter((s) => s.restart).length;
+  const longestSessionMinutes = sessions.reduce((max, s) => Math.max(max, s.durationMs / 60000), 0);
+
+  const summary = {
+    gapMinutes: gap,
+    totalSessions: sessions.length,
+    totalMinutes,
+    totalRestarts,
+    longestSessionMinutes,
+    byDay: [...byDayMap.values()].sort((a, b) => a.date.localeCompare(b.date)),
+    byChat: [...byChatMap.values()].sort((a, b) => b.minutes - a.minutes),
+  };
+
+  const outSessions = sessions
+    .sort((a, b) => b.start - a.start)
+    .map((s) => ({
+      chatId: s.chatId,
+      name: s.name,
+      date: s.date,
+      start: s.start,
+      end: s.end,
+      durationMinutes: s.durationMs / 60000,
+      messages: s.count,
+      restart: s.restart,
+    }));
+
+  return { sessions: outSessions, summary };
+}
+
 async function adminAnalytics(env, url) {
   const { from, to } = analyticsRange(url);
+  const gapMinutes = Number(url?.searchParams?.get("gap") || url?.searchParams?.get("gapMinutes") || 30);
   const results = await env.DB.batch([
     env.DB.prepare("SELECT COUNT(*) AS c FROM contacts"),
     env.DB.prepare("SELECT COUNT(*) AS c FROM contacts WHERE blocked = 0"),
@@ -9875,6 +10014,7 @@ async function adminAnalytics(env, url) {
     count: Number(row.c || 0),
   }));
 
+  const chatSessionData = await computeChatSessions(env, from, to, gapMinutes);
   return {
     range: { from, to, days: daily.length },
     stats: {
@@ -9904,6 +10044,8 @@ async function adminAnalytics(env, url) {
     errors,
     errorTotal: errors.reduce((sum, row) => sum + row.count, 0),
     recent: results[15]?.results || [],
+    chatSessions: chatSessionData.sessions.slice(0, 100),
+    chatSessionSummary: chatSessionData.summary,
     status: {
       tokenConfigured,
       botUsername: settings.bot_username || "",
@@ -11309,6 +11451,9 @@ async function handlePortalApi(request, env, url, session) {
   if ((match = path.match(/^\/api\/portal\/rules\/(\d+)$/))) {
     if (method === "PUT") return json(await portalRuleSave(request, env, session, Number(match[1])));
     if (method === "DELETE") return json(await portalRuleDelete(request, env, session, Number(match[1])));
+  }
+  if (path === "/api/portal/chat-sessions" && method === "GET") {
+    return json(await portalChatSessions(env, session, url));
   }
   if (path === "/api/portal/conversations" && method === "GET") {
     return json(await portalConversations(env, session, url));

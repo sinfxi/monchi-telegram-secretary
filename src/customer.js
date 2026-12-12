@@ -516,10 +516,37 @@ function renderOverview() {
     : `<div class="empty"><strong>پیامی ثبت نشده</strong><span>پس از دریافت پیام، اینجا نمایش داده می‌شود.</span></div>`;
 }
 
+async function loadPortalChatSessions() {
+  try {
+    const data = await api("/api/portal/chat-sessions?gap=30", { cacheTtl: 30000 });
+    const summaryNode = $("#portalChatSessionSummary");
+    if (summaryNode && data.summary) {
+      const sum = data.summary;
+      summaryNode.innerHTML = [
+        ["تعداد جلسات", num(sum.totalSessions)],
+        ["کل دقیقهٔ گفت‌وگو", (Math.round(sum.totalMinutes * 10) / 10).toLocaleString("fa-IR")],
+        ["شروع/پایان دوباره", num(sum.totalRestarts)],
+        ["بلندترین جلسه (دقیقه)", (Math.round(sum.longestSessionMinutes * 10) / 10).toLocaleString("fa-IR")],
+      ].map(([label, value]) => '<div class="status-row"><span>' + label + '</span><strong>' + value + '</strong></div>').join("");
+    }
+    const body = $("#portalChatSessionsBody");
+    if (body) {
+      const rows = data.sessions || [];
+      const fmtTime = (ms) => new Date(ms).toLocaleTimeString("fa-IR", { hour: "2-digit", minute: "2-digit" });
+      body.innerHTML = rows.length
+        ? rows.map((row) => '<tr><td>' + esc(row.name) + '</td><td>' + esc(row.date) + '</td><td dir="ltr">' + fmtTime(row.start) + '</td><td dir="ltr">' + fmtTime(row.end) + '</td><td>' + (Math.round(row.durationMinutes * 10) / 10) + '</td><td>' + num(row.messages) + '</td></tr>').join("")
+        : '<tr><td colspan="6"><div class="empty"><strong>جلسه‌ای ثبت نشد</strong><span>در این بازه گفت‌وگویی نبود.</span></div></td></tr>';
+    }
+  } catch (e) {
+    /* ignore */
+  }
+}
+
 async function loadOverview() {
   state.overview = await api("/api/portal/overview", { cacheTtl: 30000 });
   state.customer = state.overview.customer || state.customer;
   renderOverview();
+  loadPortalChatSessions().catch(() => {});
 }
 
 function botLabel(bot) {

@@ -1182,11 +1182,35 @@ function renderAnalytics() {
           .join("")
       : `<div class="empty"><strong>فعالیتی نبود</strong><span>بازهٔ دیگری را امتحان کنید.</span></div>`;
   }
+
+  const summaryNode = $("#chatSessionSummary");
+  if (summaryNode && data.chatSessionSummary) {
+    const sum = data.chatSessionSummary;
+    const fmt = (n) => (Math.round(n * 10) / 10).toLocaleString("fa-IR");
+    summaryNode.innerHTML = [
+      ["تعداد جلسات", formatNumber(sum.totalSessions)],
+      ["کل دقیقهٔ گفت‌وگو", fmt(sum.totalMinutes)],
+      ["شروع/پایان دوباره", formatNumber(sum.totalRestarts)],
+      ["بلندترین جلسه (دقیقه)", fmt(sum.longestSessionMinutes)],
+      ["فاصلهٔ پایان (دقیقه)", formatNumber(sum.gapMinutes)],
+    ].map(([label, value]) => "<div class=\"status-row\"><span>" + label + "</span><strong>" + value + "</strong></div>").join("");
+  }
+
+  const sessionsBody = $("#chatSessionsBody");
+  if (sessionsBody) {
+    const rows = data.chatSessions || [];
+    const fmtTime = (ms) => new Date(ms).toLocaleTimeString("fa-IR", { hour: "2-digit", minute: "2-digit" });
+    sessionsBody.innerHTML = rows.length
+      ? rows.map((row) => "<tr><td>" + esc(row.name) + "</td><td>" + esc(row.date) + "</td><td dir=\"ltr\">" + fmtTime(row.start) + "</td><td dir=\"ltr\">" + fmtTime(row.end) + "</td><td>" + (Math.round(row.durationMinutes * 10) / 10) + "</td><td>" + formatNumber(row.messages) + "</td><td>" + (row.restart ? "بله" : "—") + "</td></tr>").join("")
+      : '<tr><td colspan="7"><div class="empty"><strong>جلسه‌ای ثبت نشد</strong><span>در این بازه گفت‌وگویی نبود.</span></div></td></tr>';
+  }
 }
 
 async function loadAnalytics() {
   if (!state.analyticsFrom || !state.analyticsTo) analyticsRangeDays(ANALYTICS_DEFAULT_DAYS);
   const query = new URLSearchParams({ from: state.analyticsFrom, to: state.analyticsTo });
+  const gap = Number($("#chatGapMinutes")?.value) || 30;
+  query.set("gap", String(gap));
   state.analytics = await api(`/api/admin/analytics?${query.toString()}`, { cacheTtl: 30000 });
   updateAnalyticsLinks();
   renderAnalytics();
@@ -1213,7 +1237,10 @@ $("#analyticsApply")?.addEventListener("click", async () => {
   }
 });
 
-$$("[data-analytics-range]").forEach((button) =>
+$("#chatSessionsApply")?.addEventListener("click", async () => {
+  try { await loadAnalytics(); } catch (error) { toast(error.message, "error"); }
+});
+$("[data-analytics-range]").forEach((button) =>
   button.addEventListener("click", async () => {
     analyticsRangeDays(Number(button.dataset.analyticsRange) || ANALYTICS_DEFAULT_DAYS);
     try {
