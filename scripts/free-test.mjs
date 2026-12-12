@@ -240,6 +240,61 @@ check(
 await post(message(5, 802, "سلام"));
 check("حساب تمدیدشده بعد از تمدید جواب می‌دهد", sentTo(802, "FREE-OK"));
 
+/* --- a multi-month payment stores the monthly price -------------------- */
+// A three-month invoice takes money for three months. The customer row must
+// keep the price of one month, because the panel and the portal show it as
+// «هزینهٔ ماهانه».
+const invoiceOwner = await env.DB.prepare("SELECT id, expires_at FROM customers WHERE username = 'freeone'").first();
+await env.DB.prepare(
+  "INSERT INTO invoices(customer_id, months, amount, status, created_at, paid_at) VALUES (?, 3, 750000, 'pending', ?, 0)"
+)
+  .bind(invoiceOwner.id, now)
+  .run();
+const invoiceRow = await env.DB.prepare(
+  "SELECT id FROM invoices WHERE customer_id = ? ORDER BY id DESC LIMIT 1"
+)
+  .bind(invoiceOwner.id)
+  .first();
+result = await json(`/api/admin/invoices/${invoiceRow.id}/approve`, {
+  method: "POST",
+  body: { reference: "TEST-3M" },
+});
+check("فاکتور سه‌ماهه تأیید شد", result.data?.ok === true, JSON.stringify(result.data || {}).slice(0, 200));
+const paidThree = await env.DB.prepare("SELECT price, expires_at FROM customers WHERE username = 'freeone'").first();
+check(
+  "مبلغ فاکتور سه‌ماهه به قیمت ماهانه تقسیم می‌شود",
+  Number(paidThree?.price || 0) === 250000,
+  String(paidThree?.price)
+);
+check(
+  "فاکتور سه‌ماهه سه ماه اعتبار می‌دهد",
+  Number(paidThree?.expires_at || 0) >= Number(invoiceOwner.expires_at || 0) + 89 * 86400_000,
+  String(paidThree?.expires_at)
+);
+result = await json("/api/portal/login", {
+  method: "POST",
+  body: { username: "freeone", password: "secret123" },
+});
+const portalCookie = String(result.response.headers.get("set-cookie") || "").split(";")[0];
+check("ورود مشتری به پنل برقرار است", Boolean(portalCookie), JSON.stringify(result.data || {}));
+const adminCookie = cookie;
+cookie = portalCookie;
+result = await json("/api/portal/billing");
+cookie = adminCookie;
+check(
+  "پنل مشتری قیمت یک ماه را نشان می‌دهد",
+  Number(result.data?.monthlyPrice) === 250000,
+  JSON.stringify(result.data || {}).slice(0, 300)
+);
+await json("/api/admin/subscriptions");
+const panelRows = (await json("/api/admin/customers")).data?.customers || [];
+const panelThree = panelRows.find((row) => row.username === "freeone");
+check(
+  "پنل مدیر هم قیمت یک ماه را نشان می‌دهد",
+  Number(panelThree?.price || 0) === 250000,
+  String(panelThree?.price)
+);
+
 globalThis.fetch = originalFetch;
 db.close();
 console.log(`\n${failures ? `${failures} تست ناموفق` : "همه تست‌های بخش رایگان موفق"}`);

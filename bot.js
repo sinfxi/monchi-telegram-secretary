@@ -3730,9 +3730,12 @@ async function approveSale(env, sale, origin = "") {
     .bind(String(sale.chat_id))
     .first();
   const settings = await getSettings(env);
-  // What the buyer really paid. With a plan price set in the panel this is more
+  // The row keeps the price of one month, so a multi-month payment is divided
+  // by the months it covers. With a plan price set in the panel this is more
   // than the catalogue price, so the row is stored as a paid account.
-  const paidPrice = Math.max(0, Number(sale.amount || 0) || planPriceOf(planId, settings));
+  const saleMonths = Math.max(1, Number(sale.months || 1) || 1);
+  const paidTotal = Math.max(0, Number(sale.amount || 0) || 0);
+  const paidPrice = paidTotal > 0 ? Math.round(paidTotal / saleMonths) : planPriceOf(planId, settings);
   const base = String(origin || settings.public_origin || "").replace(/\/+$/, "");
   const panelPath = (env.PANEL_SECRET || "").trim()
     ? `${base}/u/${encodeURIComponent(env.PANEL_SECRET.trim())}`
@@ -6813,13 +6816,15 @@ async function notifyOwner(env, text) {
   }
 }
 
-async function renewCustomer(env, customer, months, { paid = 0 } = {}) {
+async function renewCustomer(env, customer, months, { monthly = 0 } = {}) {
   const days = Math.max(1, Math.round(Number(months || 1) * PLAN_MONTH_DAYS));
   const base = Math.max(Date.now(), Number(customer.expires_at || 0));
   const expires = base + days * 86400_000;
-  // Store the amount that was paid. A priced plan then stops counting as the
-  // one-month free trial, so the end date is not cut back to 30 days.
-  const amount = Math.max(0, Math.round(Number(paid) || 0));
+  // `monthly` is the price of one month, never the total of a multi-month
+  // payment: the panel and the customer portal show it as «هزینهٔ ماهانه».
+  // It also marks the account as paid, so a priced plan is not cut back to the
+  // one-month free trial.
+  const amount = Math.max(0, Math.round(Number(monthly) || 0));
   await env.DB.prepare(
     `UPDATE customers SET status = 'active', expires_at = ?,
        price = CASE WHEN ? > 0 THEN ? ELSE price END WHERE id = ?`
@@ -6835,7 +6840,11 @@ async function settleInvoice(env, invoice, { method = "card", reference = "" } =
     .bind(invoice.customer_id)
     .first();
   if (!customer) throw new ApiError(404, "مشتری فاکتور پیدا نشد.");
-  const expires = await renewCustomer(env, customer, invoice.months, { paid: invoice.amount });
+  // The invoice covers 1, 3, 6 or 12 months, so the total is divided by the
+  // months it bought before it is stored as the monthly price.
+  const invoiceMonths = Math.max(1, Number(invoice.months || 1) || 1);
+  const invoiceMonthly = Math.round(Math.max(0, Number(invoice.amount || 0) || 0) / invoiceMonths);
+  const expires = await renewCustomer(env, customer, invoice.months, { monthly: invoiceMonthly });
   await env.DB.prepare(
     "UPDATE invoices SET status = 'paid', method = ?, reference = ?, paid_at = ? WHERE id = ?"
   )
@@ -8309,7 +8318,7 @@ async function adminSubscriptionAction(request, env, id) {
     // cap does not cut the new end date back.
     const settings = await getSettings(env);
     const expires = await renewCustomer(env, customer, months, {
-      paid: planPriceOf(customer.plan, settings),
+      monthly: planPriceOf(customer.plan, settings),
     });
     await notifyCustomer(
       env,
