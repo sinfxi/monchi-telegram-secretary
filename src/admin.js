@@ -1674,7 +1674,7 @@ $("#notifyToggle").addEventListener("click", () => {
   setSwitch(button, button.getAttribute("aria-pressed") !== "true");
 });
 
-for (const id of ["bioClockToggle","welcomeToggle","autoReplyToggle","aiToggle","workHoursToggle","commandsToggle","cooldownToggle","autoTagToggle","leadToggle","urgentToggle","followupToggle","holidayToggle","quietToggle","digestToggle","subscriptionToggle"]) {
+for (const id of ["bioClockToggle","welcomeToggle","autoReplyToggle","aiToggle","workHoursToggle","commandsToggle","firstChatAdToggle","conciseToggle","typingToggle","inboxForwardToggle","mediaHoursToggle","keywordDeleteToggle","deletedNotifyToggle","editedNotifyToggle","cooldownToggle","autoTagToggle","leadToggle","urgentToggle","followupToggle","holidayToggle","quietToggle","digestToggle","subscriptionToggle"]) {
   const btn = $("#" + id);
   if (btn) btn.addEventListener("click", () => {
     setSwitch(btn, btn.getAttribute("aria-pressed") !== "true");

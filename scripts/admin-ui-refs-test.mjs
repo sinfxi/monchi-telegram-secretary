@@ -23,6 +23,24 @@ for (const m of js.matchAll(/querySelector\(\s*["']#([A-Za-z_][\w-]*)["']\s*\)/g
 // querySelectorAll("#id")
 for (const m of js.matchAll(/querySelectorAll\(\s*["']#([A-Za-z_][\w-]*)["']\s*\)/g)) referenced.add(m[1]);
 
+// Every switch in the panel must toggle when the owner clicks it. A switch
+// that is only loaded and saved stays frozen and the setting can never change.
+const switchIds = [...html.matchAll(/id\s*=\s*["']([^"']+)["'][^>]*role=["']switch["']/g)].map((m) => m[1]);
+const loopMatch = js.match(/for \(const id of \[([^\]]+)\]\)/);
+const looped = new Set(
+  (loopMatch?.[1] || "").split(",").map((item) => item.trim().replace(/["']/g, "")).filter(Boolean)
+);
+const deadSwitches = switchIds.filter((id) => {
+  if (looped.has(id)) return false;
+  if (new RegExp(`\\$\\("#${id}"\\)\\??\\.addEventListener`).test(js)) return false;
+  return true;
+});
+if (deadSwitches.length) {
+  console.error("admin-ui-refs: switches without a click handler:");
+  for (const id of deadSwitches) console.error("  - #" + id);
+  process.exit(1);
+}
+
 const missing = [...referenced].filter((id) => !htmlIds.has(id)).sort();
 
 if (missing.length) {
