@@ -1078,11 +1078,13 @@ function getCookie(request, name) {
 }
 
 function clientIp(request) {
-  return (
-    request.headers.get("cf-connecting-ip") ||
-    request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
-    "local"
-  );
+  const cf = request.headers.get("cf-connecting-ip");
+  if (cf) return cf.trim();
+  if (String(globalThis.process?.env?.TRUST_PROXY || "").trim() === "1") {
+    const fwd = request.headers.get("x-forwarded-for");
+    if (fwd) return fwd.split(",")[0].trim() || "local";
+  }
+  return "local";
 }
 
 /* ------------------------------------------------------------------ */
@@ -12049,6 +12051,19 @@ export default {
 
     if (path === "/healthz" && (request.method === "GET" || request.method === "HEAD")) {
       return json(await healthzPayload(env));
+    }
+
+    if (request.method === "OPTIONS" && path.startsWith("/api/")) {
+      return new Response(null, {
+        status: 204,
+        headers: {
+          "access-control-allow-origin": url.origin,
+          "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",
+          "access-control-allow-headers": "content-type, accept",
+          "access-control-allow-credentials": "true",
+          "access-control-max-age": "600",
+        },
+      });
     }
 
     try {
