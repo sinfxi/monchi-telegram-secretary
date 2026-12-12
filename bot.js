@@ -6917,6 +6917,7 @@ async function settleInvoice(env, invoice, { method = "card", reference = "" } =
 
 async function billingSettings(env) {
   const settings = await getSettings(env);
+  const __gw = await gatewayConfig(env);
   return {
     card: settings.billing_card || "",
     holder: settings.billing_holder || "",
@@ -6925,7 +6926,9 @@ async function billingSettings(env) {
     receipt: receiptTemplateOf(settings),
     receiptFail: receiptFailTemplateOf(settings),
     trialDays: FREE_PLAN_DAYS,
-    gatewayReady: zarinpalSandbox(env) || Boolean(String(env.ZARINPAL_MERCHANT_ID || "").trim()),
+    gatewayReady: __gw.sandbox || Boolean(__gw.merchantId),
+    gatewayMerchantId: __gw.merchantId === "4ced0a1e-4ad8-4309-9668-3ea3ae8e8897" ? "" : __gw.merchantId,
+    gatewaySandbox: __gw.sandbox,
     months: RENEW_MONTHS,
     plans: Object.fromEntries(
       Object.keys(CUSTOMER_PLANS).map((id) => {
@@ -7251,16 +7254,27 @@ async function portalInvoiceProof(request, env, session) {
   return { ok: true, invoice: { id, status: "review" } };
 }
 
-function zarinpalSandbox(env) {
-  return String(env.ZARINPAL_SANDBOX || "").trim().toLowerCase() === "true";
+async function gatewayConfig(env) {
+  const settings = await getSettings(env);
+  const merchantId = String(settings.gateway_merchant_id || env.ZARINPAL_MERCHANT_ID || "").trim();
+  const sandbox =
+    String(settings.gateway_sandbox || "").trim() === "1" ||
+    String(env.ZARINPAL_SANDBOX || "").trim().toLowerCase() === "true";
+  const effectiveMerchant = merchantId || (sandbox ? "4ced0a1e-4ad8-4309-9668-3ea3ae8e8897" : "");
+  return {
+    merchantId: effectiveMerchant,
+    sandbox,
+    base: sandbox ? "https://sandbox.zarinpal.com" : "https://payment.zarinpal.com",
+  };
 }
-function zarinpalBase(env) {
-  return zarinpalSandbox(env) ? "https://sandbox.zarinpal.com" : "https://payment.zarinpal.com";
+async function zarinpalSandbox(env) {
+  return (await gatewayConfig(env)).sandbox;
 }
-function zarinpalMerchant(env) {
-  const id = String(env.ZARINPAL_MERCHANT_ID || "").trim();
-  if (id) return id;
-  return zarinpalSandbox(env) ? "4ced0a1e-4ad8-4309-9668-3ea3ae8e8897" : "";
+async function zarinpalBase(env) {
+  return (await gatewayConfig(env)).base;
+}
+async function zarinpalMerchant(env) {
+  return (await gatewayConfig(env)).merchantId;
 }
 
 async function zarinpalRequest(env, { amount, description, callback, mobile, email }) {
@@ -7459,6 +7473,12 @@ async function adminSaveBilling(request, env) {
       if (!Number.isFinite(discount)) throw new ApiError(400, `تخفیف پلن ${id} نامعتبر است.`);
       patch[`plan_discount_${id}`] = String(Math.max(0, Math.min(100, Math.round(discount))));
     }
+  }
+  if (body.gatewayMerchantId !== undefined) {
+    patch.gateway_merchant_id = String(body.gatewayMerchantId ?? "").trim().slice(0, 120);
+  }
+  if (body.gatewaySandbox !== undefined) {
+    patch.gateway_sandbox = body.gatewaySandbox ? "1" : "0";
   }
   if (Object.keys(patch).length) await saveSettings(env, patch);
   await logAudit(env, "billing.settings", Object.keys(patch).join(","), clientIp(request));

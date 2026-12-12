@@ -4021,6 +4021,8 @@ function renderBillingSettings() {
   $("#billingNote").value = data.note || "";
   if ($("#billingReceipt")) $("#billingReceipt").value = data.receipt || "";
   if ($("#billingReceiptFail")) $("#billingReceiptFail").value = data.receiptFail || "";
+  if ($("#gatewayMerchantId")) $("#gatewayMerchantId").value = data.gatewayMerchantId || "";
+  if ($("#gatewaySandbox")) $("#gatewaySandbox").value = data.gatewaySandbox ? "1" : "0";
   $("#billingTrial").value = String(data.trialDays || 30);
   for (const [id] of PLAN_PRICE_IDS) {
     const suffix = `${id[0].toUpperCase()}${id.slice(1)}`;
@@ -4209,6 +4211,8 @@ $("#billingSettingsForm")?.addEventListener("submit", async (event) => {
         note: $("#billingNote").value.trim(),
         receipt: $("#billingReceipt")?.value.trim() ?? "",
         receiptFail: $("#billingReceiptFail")?.value.trim() ?? "",
+        gatewayMerchantId: $("#gatewayMerchantId")?.value.trim() ?? "",
+        gatewaySandbox: $("#gatewaySandbox")?.value === "1",
         trialDays: Number($("#billingTrial").value) || 30,
         planPrices: Object.fromEntries(
           PLAN_PRICE_IDS.map(([id]) => [id, Number($(`#planPrice${id[0].toUpperCase()}${id.slice(1)}`).value) || 0])

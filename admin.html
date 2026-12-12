@@ -953,6 +953,10 @@
                   <label class="field"><span>روزهای رایگان ثبت‌نام</span><input id="billingTrial" type="number" value="30" readonly /><small>اشتراک رایگان همیشه یک ماه (۳۰ روز) است و قابل تغییر نیست؛ بعد از آن ربات تا تمدید متوقف می‌شود.</small></label>
                 </div>
                 <label class="field"><span>توضیح پرداخت</span><textarea id="billingNote" rows="2" maxlength="400"></textarea></label>
+                <div class="grid-2">
+                  <label class="field"><span>شناسهٔ مرچنت درگاه (Zarinpal)</span><input id="gatewayMerchantId" type="text" dir="ltr" maxlength="120" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" /><small>اگر خالی باشد و حالت آزمایشی روشن باشد، از شناسهٔ تست استفاده می‌شود.</small></label>
+                  <label class="field"><span>حالت آزمایشی (sandbox)</span><select id="gatewaySandbox"><option value="0">خاموش (واقعی)</option><option value="1">روشن (آزمایشی)</option></select><small>در حالت آزمایشی پول واقعی جابه‌جا نمی‌شود.</small></label>
+                </div>
                 <label class="field"><span>پیام تأیید رسید در ربات</span><textarea id="billingReceipt" rows="4" maxlength="600"></textarea><small>کل این پیام برای مشتری فرستاده می‌شود. اگر {id} بنویسید، شمارهٔ رسید جای آن می‌نشیند. خالی بگذارید تا متن پیش‌فرض بماند.</small></label>
                 <label class="field"><span>پیام وقتی ارسال رسید به مدیر نشد</span><textarea id="billingReceiptFail" rows="3" maxlength="600"></textarea><small>این پیام وقتی فرستاده می‌شود که رسید به مدیر نرسد. {id} شمارهٔ رسید و {reason} دلیل خطا است. خالی بگذارید تا متن پیش‌فرض بماند.</small></label>
                 <div class="stack-sm">

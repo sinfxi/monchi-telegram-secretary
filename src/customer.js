@@ -153,6 +153,16 @@ async function init() {
     await loadOverview();
     await loadBots();
     startPanel();
+    const payState = new URLSearchParams(location.search).get("pay");
+    if (payState) {
+      const ok = payState === "ok";
+      toast(
+        ok ? "پرداخت با موفقیت انجام شد و اشتراک فعال گردید." : payState === "canceled" ? "پرداخت لغو شد." : "پرداخت ناموفق بود؛ دوباره تلاش کنید.",
+        ok ? "success" : "error"
+      );
+      history.replaceState(null, "", location.pathname);
+      if (ok) await loadOverview();
+    }
   } catch {
     showLogin();
   }
