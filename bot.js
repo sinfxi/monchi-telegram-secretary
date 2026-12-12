@@ -10148,7 +10148,11 @@ async function adminBotPhotoFile(request, env) {
   const response = await fetch("https://api.telegram.org/file/bot" + token + "/" + file.result.file_path);
   if (!response.ok) throw new ApiError(502, "دریافت تصویر ناموفق بود.");
   const buffer = await response.arrayBuffer();
-  const contentType = response.headers.get("content-type") || "image/jpeg";
+  let contentType = response.headers.get("content-type") || "";
+  if (!contentType || contentType === "application/octet-stream") {
+    const ext = String(file.result.file_path || "").toLowerCase().split(".").pop();
+    contentType = ext === "png" ? "image/png" : ext === "webp" ? "image/webp" : "image/jpeg";
+  }
   return new Response(buffer, {
     status: 200,
     headers: {
