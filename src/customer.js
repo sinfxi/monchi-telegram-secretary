@@ -194,6 +194,24 @@ $("#loginForm").addEventListener("submit", async (event) => {
   }
 });
 
+$("#forgotPasswordBtn")?.addEventListener("click", async () => {
+  const username = window.prompt("نام کاربری خود را وارد کنید:");
+  if (!username) return;
+  try {
+    await api("/api/portal/auth/forgot", { method: "POST", body: { username: username.trim() } });
+    const code = window.prompt("کد ارسال‌شده به تلگرام را وارد کنید:");
+    if (!code) return;
+    const password = window.prompt("رمز جدید (حداقل ۶ نویسه):", "");
+    if (!password) return;
+    await api("/api/portal/auth/reset", { method: "POST", body: { username: username.trim(), code: code.trim(), password } });
+    $("#loginUsername").value = username.trim();
+    $("#loginPassword").value = "";
+    $("#loginError").textContent = "رمز با موفقیت تغییر کرد؛ حالا وارد شوید.";
+  } catch (error) {
+    $("#loginError").textContent = error.message;
+  }
+});
+
 $("#logoutBtn").addEventListener("click", async () => {
   try {
     await api("/api/portal/logout", { method: "POST" });

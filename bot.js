@@ -677,6 +677,8 @@ async function ensureSchema(env) {
       await ensureColumn(env, "contacts", "note", "TEXT NOT NULL DEFAULT ''");
       await ensureColumn(env, "bots", "customer_id", "INTEGER NOT NULL DEFAULT 0");
       await ensureColumn(env, "customers", "telegram_chat_id", "TEXT NOT NULL DEFAULT ''");
+      await ensureColumn(env, "customers", "reset_code", "TEXT NOT NULL DEFAULT ''");
+      await ensureColumn(env, "customers", "reset_expires", "INTEGER NOT NULL DEFAULT 0");
       await ensureColumn(env, "customers", "notify_telegram", "INTEGER NOT NULL DEFAULT 0");
       await ensureColumn(env, "customers", "referral_code", "TEXT NOT NULL DEFAULT ''");
       await ensureColumn(env, "customers", "referred_by", "INTEGER NOT NULL DEFAULT 0");
@@ -4872,6 +4874,48 @@ function customerSummary(row) {
     createdAt: Number(row.created_at || 0),
     lastLogin: Number(row.last_login || 0),
   };
+}
+
+async function portalForgotPassword(request, env) {
+  const body = (await readJson(request)) || {};
+  const username = String(body.username || "").trim();
+  if (!username) throw new ApiError(400, "نام کاربری را وارد کنید.");
+  const customer = await env.DB.prepare("SELECT * FROM customers WHERE username = ?").bind(username).first();
+  if (customer && customer.telegram_chat_id) {
+    const code = String(Math.floor(100000 + Math.random() * 900000));
+    const expires = Date.now() + 10 * 60 * 1000;
+    await env.DB.prepare("UPDATE customers SET reset_code = ?, reset_expires = ? WHERE id = ?")
+      .bind(code, expires, customer.id)
+      .run();
+    const token = await resolveMainBotToken(env);
+    if (token) {
+      await tg(env, "sendMessage", {
+        chat_id: customer.telegram_chat_id,
+        text: `کد بازنشانی رمز شما: ${code}\nاین کد ۱۰ دقیقه اعتبار دارد.`,
+      }, token).catch(() => {});
+    }
+  }
+  return { ok: true, message: "اگر حسابی با این نام کاربری وجود داشته باشد، کد بازنشانی به تلگرام آن ارسال شد." };
+}
+
+async function portalResetPassword(request, env) {
+  const body = (await readJson(request)) || {};
+  const username = String(body.username || "").trim();
+  const code = String(body.code || "").trim();
+  const next = String(body.password || "");
+  if (!username || !code || !next) throw new ApiError(400, "نام کاربری، کد و رمز جدید را وارد کنید.");
+  if (next.length < 6) throw new ApiError(400, "رمز جدید باید حداقل ۶ نویسه باشد.");
+  if (next.length > 200) throw new ApiError(400, "رمز جدید بیش از حد بلند است.");
+  const customer = await env.DB.prepare("SELECT * FROM customers WHERE username = ?").bind(username).first();
+  if (!customer || !customer.reset_code || customer.reset_code !== code) throw new ApiError(400, "کد بازنشانی نامعتبر است.");
+  if (Number(customer.reset_expires || 0) < Date.now()) throw new ApiError(400, "کد بازنشانی منقضی شده است.");
+  await env.DB.prepare(
+    "UPDATE customers SET pass_hash = ?, reset_code = '', reset_expires = 0, session_epoch = COALESCE(session_epoch, 0) + 1 WHERE id = ?"
+  )
+    .bind(await hashPassword(next), customer.id)
+    .run();
+  await logAudit(env, "portal.password.reset", username, clientIp(request));
+  return { ok: true };
 }
 
 async function handlePortalLogin(request, env, url) {
@@ -11363,6 +11407,8 @@ async function handleApi(request, env, url, ctx) {
   if (path === "/api/auth/login" && method === "POST") return handleLogin(request, env, url);
   if (path === "/api/auth/session" && method === "GET") return handleSession(request, env);
   if (path === "/api/portal/login" && method === "POST") return handlePortalLogin(request, env, url);
+  if (path === "/api/portal/auth/forgot" && method === "POST") return json(await portalForgotPassword(request, env));
+  if (path === "/api/portal/auth/reset" && method === "POST") return json(await portalResetPassword(request, env));
   if (path === "/api/portal/session" && method === "GET") return handlePortalSession(request, env);
   if (path === "/api/portal/logout" && method === "POST") {
     return json({ ok: true }, 200, {
