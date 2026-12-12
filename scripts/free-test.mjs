@@ -143,6 +143,35 @@ check(
 await post(message(2, 802, "سلام"));
 check("در ماه اول رایگان ربات جواب می‌دهد", sentTo(802, "FREE-OK"));
 
+// A referral bonus must not stretch the free month: 30 days is the cap.
+await env.DB.prepare(
+  "INSERT INTO customers(username, name, pass_hash, plan, status, price, bot_limit, expires_at, session_epoch, note, created_at, last_login, telegram_chat_id, notify_telegram, referral_code) VALUES ('inviter', 'Inviter', 'x', 'pro', 'active', 490000, 1, ?, 0, '', ?, 0, '804', 1, 'INVITE30')"
+)
+  .bind(now + 20 * 86400_000, now - 10 * 86400_000)
+  .run();
+result = await json("/api/site/signup", {
+  method: "POST",
+  body: { name: "Referred", username: "referred", password: "secret123", plan: "starter", ref: "INVITE30" },
+});
+check(
+  "ثبت‌نام با کد معرف هم بیش از یک ماه نمی‌دهد",
+  Number(result.data?.trialDays) === 30,
+  String(result.data?.trialDays)
+);
+
+// A free row with a longer stored expiry is cut back to one month.
+await env.DB.prepare(
+  "INSERT INTO customers(username, name, pass_hash, plan, status, price, bot_limit, expires_at, session_epoch, note, created_at, last_login, telegram_chat_id, notify_telegram) VALUES ('stretched', 'Stretched', 'x', 'starter', 'active', 0, 1, ?, 0, '', ?, 0, '803', 1)"
+)
+  .bind(now + 20 * 86400_000, now - 40 * 86400_000)
+  .run();
+await post(message(3, 803, "سلام"));
+check(
+  "حساب رایگان با تاریخ پایان طولانی‌تر هم قفل می‌شود",
+  !sentTo(803, "FREE-OK"),
+  JSON.stringify(sends().filter((item) => item.body.chat_id === 803).map((item) => item.body.text))
+);
+
 result = await json("/api/admin/subscriptions");
 const rows = result.data?.customers || [];
 const oldRow = rows.find((row) => row.username === "oldfree");
@@ -154,6 +183,13 @@ check(
   Number(oldRow?.expiresAt || 0) > 0,
   String(oldRow?.expiresAt)
 );
+const stretchedRow = rows.find((row) => row.username === "stretched");
+check(
+  "تاریخ پایان حساب رایگان حداکثر یک ماه بعد از ساخت است",
+  Number(stretchedRow?.expiresAt || 0) <= now - 9 * 86400_000,
+  String(stretchedRow?.expiresAt)
+);
+check("پنل حساب رایگان کشیده‌شده را قفل نشان می‌دهد", stretchedRow?.locked === true, JSON.stringify(stretchedRow));
 
 globalThis.fetch = originalFetch;
 db.close();

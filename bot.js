@@ -6874,7 +6874,7 @@ async function billingSettings(env) {
     holder: settings.billing_holder || "",
     note: settings.billing_note || "",
     support: settings.billing_support || "",
-    trialDays: Math.max(1, Math.min(30, Number(settings.trial_days || 30) || 30)),
+    trialDays: FREE_PLAN_DAYS,
     gatewayReady: Boolean(String(env.ZARINPAL_MERCHANT_ID || "").trim()),
     months: RENEW_MONTHS,
     plans: Object.fromEntries(
@@ -7372,7 +7372,8 @@ async function adminSaveBilling(request, env) {
     }
   }
   if (body.trialDays !== undefined) {
-    patch.trial_days = String(Math.max(1, Math.min(30, Number(body.trialDays) || 30)));
+    // The free plan is one month, so the stored value is pinned to 30 days.
+    patch.trial_days = String(FREE_PLAN_DAYS);
   }
   if (body.referralBonusDays !== undefined) {
     patch.referral_bonus_days = String(Math.max(0, Math.min(180, Number(body.referralBonusDays) || 0)));
@@ -7680,9 +7681,21 @@ function freePlanEndsAt(customer) {
   return created > 0 ? created + FREE_PLAN_DAYS * 86400_000 : 0;
 }
 
+function freePlanCap(customer) {
+  const created = Number(customer?.created_at || 0);
+  return created > 0 ? created + FREE_PLAN_DAYS * 86400_000 : 0;
+}
+
+// A free plan is one month from the day the account was made. Nothing extends
+// it: not a referral bonus, not a gift of days, not an older longer expiry.
+// Paid plans keep their own end date.
 function effectiveEndsAt(customer) {
-  const endsAt = Number(customer?.expires_at || 0);
-  return endsAt > 0 ? endsAt : freePlanEndsAt(customer);
+  if (!customer) return 0;
+  const endsAt = Number(customer.expires_at || 0) || freePlanEndsAt(customer);
+  if (Number(planOf(customer.plan).price || 0) > 0) return endsAt;
+  const cap = freePlanCap(customer);
+  if (!cap) return endsAt;
+  return endsAt > 0 ? Math.min(endsAt, cap) : cap;
 }
 
 function subscriptionState(customer) {
@@ -7783,6 +7796,13 @@ async function enforceSubscriptionStatuses(env) {
       WHERE expires_at = 0 AND created_at > 0 AND price = 0 AND created_at + ? <= ?`
   )
     .bind(FREE_PLAN_DAYS * 86400_000, FREE_PLAN_DAYS * 86400_000, now)
+    .run();
+  // A free row that somehow carries a longer end date is cut back to one month.
+  await env.DB.prepare(
+    `UPDATE customers SET expires_at = created_at + ?
+      WHERE price = 0 AND created_at > 0 AND expires_at > created_at + ?`
+  )
+    .bind(FREE_PLAN_DAYS * 86400_000, FREE_PLAN_DAYS * 86400_000)
     .run();
   const { results: ended } = await env.DB.prepare(
     "SELECT * FROM customers WHERE status = 'active' AND expires_at > 0 AND expires_at <= ?"
@@ -9406,7 +9426,7 @@ async function siteSignup(request, env, url) {
     (await env.DB.prepare("SELECT 1 AS x FROM customer_users WHERE username = ?").bind(username).first());
   if (clash) throw new ApiError(409, "این نام کاربری قبلاً استفاده شده است؛ یکی دیگر انتخاب کنید.");
   const settings = await getSettings(env);
-  const trialDays = Math.max(1, Math.min(30, Number(settings.trial_days || 30) || 30));
+  const trialDays = Math.max(1, Math.min(FREE_PLAN_DAYS, Number(settings.trial_days || FREE_PLAN_DAYS) || FREE_PLAN_DAYS));
   const referrer = refCode
     ? await env.DB.prepare("SELECT * FROM customers WHERE referral_code = ?")
         .bind(refCode)
@@ -9426,7 +9446,7 @@ async function siteSignup(request, env, url) {
       planId,
       plan.price,
       plan.botLimit,
-      Date.now() + (trialDays + bonusDays) * 86400_000,
+      Date.now() + Math.min(FREE_PLAN_DAYS, trialDays + bonusDays) * 86400_000,
       "ثبت‌نام از سایت",
       Date.now(),
       referrer ? Number(referrer.id) : 0
@@ -9444,7 +9464,7 @@ async function siteSignup(request, env, url) {
   return {
     ok: true,
     username,
-    trialDays: trialDays + bonusDays,
+    trialDays: Math.min(FREE_PLAN_DAYS, trialDays + bonusDays),
     plan: { id: planId, title: plan.title, price: plan.price },
     portalPath: `${(env.PANEL_SECRET || "").trim() ? `/u/${encodeURIComponent(env.PANEL_SECRET.trim())}` : ""}`,
   };

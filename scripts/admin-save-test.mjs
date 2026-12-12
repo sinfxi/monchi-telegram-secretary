@@ -169,21 +169,25 @@ check(
     result.data.holder === "سارا تست" &&
     result.data.support === "@savetest" &&
     result.data.note === "کارت‌به‌کارت تست" &&
-    result.data.trialDays === 7,
+    result.data.trialDays === 30,
   JSON.stringify(result.data).slice(0, 300)
 );
 check("درگاه بدون کلید مرچنت فعال نشان داده نمی‌شود", result.data.gatewayReady === false);
 
 result = await json("/api/admin/billing");
-check("خواندن تنظیمات پرداخت همان مقادیر را می‌دهد", result.data.card === "6037-1111-2222-3333" && result.data.trialDays === 7);
+check(
+  "خواندن تنظیمات پرداخت همان مقادیر را می‌دهد و بخش رایگان یک ماه می‌ماند",
+  result.data.card === "6037-1111-2222-3333" && result.data.trialDays === 30,
+  String(result.data.trialDays)
+);
 
 result = await json("/api/admin/billing", { method: "PUT", body: { note: "فقط توضیح" } });
 check("ذخیرهٔ یک فیلد پرداخت موفق است", result.response.status === 200 && result.data.note === "فقط توضیح");
 check("ذخیرهٔ یک فیلد پرداخت بقیه را پاک نمی‌کند", result.data.card === "6037-1111-2222-3333" && result.data.holder === "سارا تست");
 
 result = await json("/api/admin/billing", { method: "PUT", body: { trialDays: 90 } });
-check("روزهای رایگان به سقف ۳۰ محدود می‌شود", result.response.status === 200 && result.data.trialDays === 30, String(result.data.trialDays));
-check("روزهای رایگان محدودشده در D1 ذخیره می‌شود", (await settingValue("trial_days")) === "30");
+check("روزهای رایگان همیشه ۳۰ می‌ماند", result.response.status === 200 && result.data.trialDays === 30, String(result.data.trialDays));
+check("روزهای رایگان در D1 هم ۳۰ است", (await settingValue("trial_days")) === "30");
 
 result = await json("/api/admin/billing", { method: "PUT", body: { card: "x".repeat(200) } });
 check("شمارهٔ کارت طولانی بریده و ذخیره می‌شود", result.response.status === 200 && String(result.data.card).length === 60, String(result.data.card).length);
