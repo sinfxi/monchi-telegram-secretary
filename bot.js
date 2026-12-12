@@ -7280,7 +7280,7 @@ async function zarinpalMerchant(env) {
 async function zarinpalRequest(env, { amount, description, callback, mobile, email }) {
   const merchantId = zarinpalMerchant(env);
   if (!merchantId) throw new ApiError(409, "درگاه پرداخت تنظیم نشده است.");
-  const response = await fetch(`${zarinpalBase(env)}/pg/v4/payment/request.json`, {
+  const response = await fetch(`${await zarinpalBase(env)}/pg/v4/payment/request.json`, {
     method: "POST",
     headers: { "content-type": "application/json", accept: "application/json" },
     body: JSON.stringify({
@@ -7302,7 +7302,7 @@ async function zarinpalRequest(env, { amount, description, callback, mobile, ema
 async function zarinpalVerify(env, amount, authority) {
   const merchantId = zarinpalMerchant(env);
   if (!merchantId) return { ok: false };
-  const response = await fetch(`${zarinpalBase(env)}/pg/v4/payment/verify.json`, {
+  const response = await fetch(`${await zarinpalBase(env)}/pg/v4/payment/verify.json`, {
     method: "POST",
     headers: { "content-type": "application/json", accept: "application/json" },
     body: JSON.stringify({
@@ -7312,7 +7312,9 @@ async function zarinpalVerify(env, amount, authority) {
     }),
   });
   const data = await response.json().catch(() => ({}));
-  return { ok: response.ok && Number(data?.data?.code || 0) === 100, ref: data?.data?.ref_id || "" };
+  const code = Number(data?.data?.code || 0);
+  // 100 = success, 101 = already verified (idempotent callback).
+  return { ok: response.ok && (code === 100 || code === 101), ref: data?.data?.ref_id || "" };
 }
 
 async function portalCheckout(request, env, session, url) {
@@ -7322,6 +7324,7 @@ async function portalCheckout(request, env, session, url) {
     .first();
   if (!invoice) throw new ApiError(404, "فاکتور پیدا نشد.");
   if (invoice.status === "paid") throw new ApiError(409, "این فاکتور قبلاً پرداخت شده است.");
+  if (!(Number(invoice.amount) > 0)) throw new ApiError(409, "مبلغ فاکتور نامعتبر است.");
   const callback = `${url.origin}/api/billing/callback?invoice=${invoice.id}`;
   const authority = await zarinpalRequest(env, {
     amount: invoice.amount,
@@ -7333,7 +7336,7 @@ async function portalCheckout(request, env, session, url) {
   await env.DB.prepare("UPDATE invoices SET method = 'gateway', reference = ? WHERE id = ?")
     .bind(authority, invoice.id)
     .run();
-  return { ok: true, payUrl: `${zarinpalBase(env)}/pg/StartPay/${authority}` };
+  return { ok: true, payUrl: `${await zarinpalBase(env)}/pg/StartPay/${authority}` };
 }
 
 async function billingCallback(request, env, url) {
@@ -7347,7 +7350,10 @@ async function billingCallback(request, env, url) {
       headers: { location: `${url.origin}${portalPath}?pay=${state}` },
     });
   const invoice = await env.DB.prepare("SELECT * FROM invoices WHERE id = ?").bind(invoiceId).first();
-  if (!invoice || !authority || authority !== invoice.reference) return back("failed");
+  const storedAuthority = String(invoice?.reference || "").split("|")[0];
+  if (!invoice || !authority || authority !== storedAuthority) return back("failed");
+  // Idempotent: an already-paid invoice must not renew the subscription again.
+  if (invoice.status === "paid") return back("ok");
   if (status !== "OK") {
     await env.DB.prepare("UPDATE invoices SET status = 'canceled' WHERE id = ?").bind(invoice.id).run();
     return back("canceled");
@@ -7355,7 +7361,7 @@ async function billingCallback(request, env, url) {
   const verified = await zarinpalVerify(env, invoice.amount, authority).catch(() => ({ ok: false }));
   if (!verified.ok) return back("failed");
   try {
-    await settleInvoice(env, invoice, { method: "gateway", reference: verified.ref || authority });
+    await settleInvoice(env, invoice, { method: "gateway", reference: `${authority}|${verified.ref || ""}` });
   } catch {
     return back("failed");
   }
