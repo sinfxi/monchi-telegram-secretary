@@ -3846,3 +3846,37 @@ code {
     font-size: 1.25rem;
   }
 }
+
+/* ---------- glassmorphism surfaces ---------- */
+.login-card,
+.card,
+.stat-card,
+.modal-card,
+.sidebar,
+.topbar {
+  background: rgba(253, 254, 252, 0.55) !important;
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border-color: rgba(255, 255, 255, 0.45) !important;
+}
+html.dark .login-card,
+html.dark .card,
+html.dark .stat-card,
+html.dark .modal-card,
+html.dark .sidebar,
+html.dark .topbar {
+  background: rgba(24, 36, 29, 0.55) !important;
+  border-color: rgba(255, 255, 255, 0.08) !important;
+}
+.sidebar {
+  background: rgba(242, 247, 241, 0.55) !important;
+}
+html.dark .sidebar {
+  background: rgba(15, 26, 20, 0.55) !important;
+}
+.topbar {
+  background: rgba(238, 243, 236, 0.55) !important;
+}
+html.dark .topbar {
+  background: rgba(15, 26, 20, 0.55) !important;
+}
