@@ -676,6 +676,7 @@ async function ensureSchema(env) {
       await ensureColumn(env, "contacts", "tags", "TEXT NOT NULL DEFAULT ''");
       await ensureColumn(env, "contacts", "note", "TEXT NOT NULL DEFAULT ''");
       await ensureColumn(env, "bots", "customer_id", "INTEGER NOT NULL DEFAULT 0");
+      await ensureColumn(env, "bots", "health_alerted_at", "INTEGER NOT NULL DEFAULT 0");
       await ensureColumn(env, "customers", "telegram_chat_id", "TEXT NOT NULL DEFAULT ''");
       await ensureColumn(env, "customers", "reset_code", "TEXT NOT NULL DEFAULT ''");
       await ensureColumn(env, "customers", "reset_expires", "INTEGER NOT NULL DEFAULT 0");
@@ -11579,6 +11580,84 @@ function withAssetCache(path, response) {
 }
 
 
+async function checkCustomerBotsHealth(env) {
+  const settings = await getSettings(env);
+  const adminId = Number(settings.admin_chat_id || 0);
+  const alertToken = await resolveMainBotToken(env);
+  const { results } = await env.DB.prepare("SELECT * FROM bots ORDER BY created_at").all();
+  const rows = results || [];
+  const now = Date.now();
+  for (const row of rows) {
+    const botId = String(row.id || "");
+    if (!botId) continue;
+    const token = await openToken(env, row.token_enc).catch(() => null);
+    let health;
+    if (!token) {
+      health = {
+        checked: false,
+        configured: false,
+        tokenInvalid: true,
+        stale: false,
+        issue: "token_unreadable",
+        error: "",
+        lastError: "توکن این ربات قابل خواندن نیست.",
+        pending: 0,
+      };
+    } else {
+      health = await webhookHealth(env, token, row.hook_secret).catch((error) => ({
+        checked: false,
+        configured: false,
+        tokenInvalid: false,
+        stale: true,
+        issue: "check_failed",
+        error: String(error?.message || error).slice(0, 300),
+        lastError: String(error?.message || error).slice(0, 300),
+        pending: 0,
+      }));
+    }
+    const tokenInvalid = Boolean(health.tokenInvalid) || !token;
+    const stale = Boolean(health.stale) || Boolean(health.issue);
+    const pending = Number(health.pending || 0);
+    const problem =
+      tokenInvalid ||
+      stale ||
+      pending > HEALTH_PENDING_BACKLOG_THRESHOLD;
+    const lastError = String(health.lastError || health.error || health.issue || "").slice(0, 300);
+    await env.DB.prepare("UPDATE bots SET last_error = ?, updated_at = ? WHERE id = ?")
+      .bind(lastError, now, botId)
+      .run()
+      .catch(() => {});
+    if (!problem) {
+      await env.DB.prepare("UPDATE bots SET health_alerted_at = 0 WHERE id = ?")
+        .bind(botId)
+        .run()
+        .catch(() => {});
+      continue;
+    }
+    const lastAlerted = Number(row.health_alerted_at || 0);
+    if (now - lastAlerted < HEALTH_ALERT_COOLDOWN_MS) continue;
+    if (adminId && alertToken) {
+      const label = row.username ? "@" + String(row.username) : String(row.label || botId);
+      const text =
+        "⚠️ سلامت ربات مشتری\n" +
+        "ربات: " + label + "\n" +
+        "توکن: " + (tokenInvalid ? "نامعتبر/خوانده‌نشده" : "معتبر") + "\n" +
+        "وبهوک: " + (health.configured ? "ثبت شده" : "ثبت نشده/خطا") + "\n" +
+        "مشکل: " + (lastError || "نامشخص") + "\n" +
+        "pending: " + pending;
+      try {
+        await tg(env, "sendMessage", { chat_id: adminId, text }, alertToken);
+      } catch {}
+    }
+    await env.DB.prepare("UPDATE bots SET health_alerted_at = ? WHERE id = ?")
+      .bind(now, botId)
+      .run()
+      .catch(() => {});
+    await logAudit(env, "bot.customer_health", botId + " " + lastError, "cron").catch(() => {});
+  }
+  return { ok: true, checked: rows.length };
+}
+
 async function checkBotHealth(env) {
   const settings = await getSettings(env);
   const token = await resolveMainBotToken(env);
@@ -11922,6 +12001,9 @@ export default {
       await updateBioClock(env).catch(() => {});
       await checkBotHealth(env).catch((error) =>
         logAudit(env, "bot.health_failed", String(error?.message || error), "cron")
+      );
+      await checkCustomerBotsHealth(env).catch((error) =>
+        logAudit(env, "bot.customer_health_failed", String(error?.message || error), "cron")
       );
       await saveSettings(env, { business_checked_at: String(Date.now()) });
     } catch (error) {
