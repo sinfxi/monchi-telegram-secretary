@@ -4877,6 +4877,9 @@ function customerSummary(row) {
 }
 
 async function portalForgotPassword(request, env) {
+  const ip = clientIp(request);
+  const gate = await bumpThrottle(env, `portal-forgot:${ip}`, 5, 10 * 60_000);
+  if (!gate.allowed) throw new ApiError(429, "تلاش‌های زیاد برای بازنشانی رمز؛ چند دقیقه بعد دوباره تلاش کنید.");
   const body = (await readJson(request)) || {};
   const username = String(body.username || "").trim();
   if (!username) throw new ApiError(400, "نام کاربری را وارد کنید.");
@@ -4899,8 +4902,13 @@ async function portalForgotPassword(request, env) {
 }
 
 async function portalResetPassword(request, env) {
+  const ip = clientIp(request);
   const body = (await readJson(request)) || {};
   const username = String(body.username || "").trim();
+  const gate = await bumpThrottle(env, `portal-reset:${ip}`, 10, 10 * 60_000);
+  if (!gate.allowed) throw new ApiError(429, "تلاش‌های زیاد برای بازنشانی رمز؛ چند دقیقه بعد دوباره تلاش کنید.");
+  const userGate = username ? await bumpThrottle(env, `portal-reset-user:${username}`, 5, 10 * 60_000) : { allowed: true };
+  if (!userGate.allowed) throw new ApiError(429, "تلاش‌های زیاد برای این حساب؛ چند دقیقه بعد دوباره تلاش کنید.");
   const code = String(body.code || "").trim();
   const next = String(body.password || "");
   if (!username || !code || !next) throw new ApiError(400, "نام کاربری، کد و رمز جدید را وارد کنید.");
