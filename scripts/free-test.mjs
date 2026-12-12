@@ -350,6 +350,22 @@ check(
 );
 result = await json("/api/admin/billing", {
   method: "PUT",
+  body: { receiptFail: "TEST-FAIL {id} {reason}" },
+});
+check(
+  "پیام خطای رسید در پنل ذخیره می‌شود",
+  String(result.data?.receiptFail || "").includes("TEST-FAIL"),
+  String(result.data?.receiptFail)
+);
+await json("/api/admin/billing", { method: "PUT", body: { receiptFail: "" } });
+const failDefault = (await json("/api/admin/billing")).data?.receiptFail;
+check(
+  "پیام خطای رسید متن پیش‌فرض دارد",
+  String(failDefault || "").includes("{reason}") && String(failDefault || "").includes("#{id}"),
+  String(failDefault)
+);
+result = await json("/api/admin/billing", {
+  method: "PUT",
   body: { receipt: "بعد از بررسی، نتیجه را همین‌جا اطلاع می‌دهیم." },
 });
 check(

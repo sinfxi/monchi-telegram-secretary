@@ -92,10 +92,18 @@ const RECEIPT_NOTE =
 // The first version of this setting held only the last line. An empty value or
 // that old line means "use the full default message".
 const RECEIPT_NOTE_OLD = "بعد از بررسی، نتیجه را همین‌جا اطلاع می‌دهیم.";
+// The message a buyer gets when the receipt could not reach the owner.
+// {id} is the receipt number, {reason} says why it failed.
+const RECEIPT_FAIL_NOTE =
+  "✅ رسید شما ثبت شد، اما برای مدیر ارسال نشد{reason}.\n" +
+  "کد پیگیری: #{id}";
 function receiptTemplateOf(settings) {
   const raw = String(settings?.billing_receipt ?? "").trim();
   if (!raw || raw === RECEIPT_NOTE_OLD) return RECEIPT_NOTE;
   return raw;
+}
+function receiptFailTemplateOf(settings) {
+  return String(settings?.billing_receipt_fail ?? "").trim() || RECEIPT_FAIL_NOTE;
 }
 
 const DEFAULTS = {
@@ -195,6 +203,7 @@ const DEFAULTS = {
   billing_note: "پس از واریز، کد پیگیری یا ۴ رقم آخر کارت را اینجا ثبت کنید تا فاکتور تأیید شود.",
   billing_support: "@IM_sinafxi",
   billing_receipt: RECEIPT_NOTE,
+  billing_receipt_fail: RECEIPT_FAIL_NOTE,
   trial_days: "30",
   referral_bonus_days: "30",
   billing_checked_at: "0",
@@ -3488,10 +3497,9 @@ async function createReceipt(
     chat_id: chatId,
     text: forwarded
       ? receiptText
-      : `✅ رسید شما ثبت شد، اما برای مدیر ارسال نشد${
-          adminId ? " (ارسال ناموفق بود)" : " (ارسال به مدیر فعال نیست)"
-        }.\n` +
-        `کد پیگیری: #${id}`,
+      : receiptFailTemplateOf(settings)
+          .replace(/\{reason\}/g, adminId ? " (ارسال ناموفق بود)" : " (ارسال به مدیر فعال نیست)")
+          .replace(/\{id\}/g, String(id)),
     link_preview_options: { is_disabled: true },
   };
   if (connectionId) confirmPayload.business_connection_id = connectionId;
@@ -6912,6 +6920,7 @@ async function billingSettings(env) {
     note: settings.billing_note || "",
     support: settings.billing_support || "",
     receipt: receiptTemplateOf(settings),
+    receiptFail: receiptFailTemplateOf(settings),
     trialDays: FREE_PLAN_DAYS,
     gatewayReady: Boolean(String(env.ZARINPAL_MERCHANT_ID || "").trim()),
     months: RENEW_MONTHS,
@@ -7403,9 +7412,14 @@ async function adminSaveBilling(request, env) {
     ["billing_note", 400],
     ["billing_support", 80],
     ["billing_receipt", 600],
+    ["billing_receipt_fail", 600],
   ]) {
-    if (body[key.replace("billing_", "")] !== undefined) {
-      patch[key] = String(body[key.replace("billing_", "")] ?? "")
+    // The panel sends camelCase keys, so billing_receipt_fail is receiptFail.
+    const field = key
+      .replace(/^billing_/, "")
+      .replace(/_([a-z])/g, (_, letter) => letter.toUpperCase());
+    if (body[field] !== undefined) {
+      patch[key] = String(body[field] ?? "")
         .trim()
         .slice(0, max);
     }

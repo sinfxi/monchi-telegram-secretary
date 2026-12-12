@@ -4020,6 +4020,7 @@ function renderBillingSettings() {
   $("#billingSupport").value = data.support || "";
   $("#billingNote").value = data.note || "";
   if ($("#billingReceipt")) $("#billingReceipt").value = data.receipt || "";
+  if ($("#billingReceiptFail")) $("#billingReceiptFail").value = data.receiptFail || "";
   $("#billingTrial").value = String(data.trialDays || 30);
   for (const [id] of PLAN_PRICE_IDS) {
     const suffix = `${id[0].toUpperCase()}${id.slice(1)}`;
@@ -4207,6 +4208,7 @@ $("#billingSettingsForm")?.addEventListener("submit", async (event) => {
         support: $("#billingSupport").value.trim(),
         note: $("#billingNote").value.trim(),
         receipt: $("#billingReceipt")?.value.trim() ?? "",
+        receiptFail: $("#billingReceiptFail")?.value.trim() ?? "",
         trialDays: Number($("#billingTrial").value) || 30,
         planPrices: Object.fromEntries(
           PLAN_PRICE_IDS.map(([id]) => [id, Number($(`#planPrice${id[0].toUpperCase()}${id.slice(1)}`).value) || 0])
