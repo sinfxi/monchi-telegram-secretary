@@ -3614,6 +3614,10 @@ code {
   color: #3f6b52;
 }
 
+.forgot-step.is-done::before {
+  background: #3f6b52;
+}
+
 .forgot-panel {
   display: none;
   animation: forgotSlideIn 0.32s ease both;

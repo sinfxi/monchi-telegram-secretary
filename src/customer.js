@@ -201,10 +201,16 @@ let forgotTimerId = null;
 let forgotResendAt = 0;
 
 function setForgotStep(step) {
+  const isSuccess = step === "success";
   $$(".forgot-step").forEach((node) => {
     const n = Number(node.dataset.step);
-    node.classList.toggle("is-active", n === step);
-    node.classList.toggle("is-done", n < step);
+    if (isSuccess) {
+      node.classList.remove("is-active");
+      node.classList.add("is-done");
+    } else {
+      node.classList.toggle("is-active", n === step);
+      node.classList.toggle("is-done", n < step);
+    }
   });
   $$(".forgot-panel").forEach((node) => {
     node.classList.toggle("is-active", node.dataset.panel === String(step) || (step === "success" && node.dataset.panel === "success"));
