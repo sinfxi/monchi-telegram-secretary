@@ -295,6 +295,59 @@ check(
   String(panelThree?.price)
 );
 
+/* --- the bot sale approval also stores the monthly price --------------- */
+// A buyer picks three months in the bot menu. The sale total is three times
+// the monthly price, but the customer row must keep one month.
+const saleCallback = (chatId, data) => ({
+  update_id: Math.floor(Math.random() * 1e9),
+  callback_query: {
+    id: `cb${Math.random()}`,
+    from: { id: chatId, is_bot: false, first_name: "خریدار" },
+    data,
+    message: { message_id: 7, chat: { id: chatId, type: "private" } },
+  },
+});
+await post(saleCallback(9901, "sale:months:starter:3"));
+const botSale = await env.DB.prepare(
+  "SELECT * FROM sales WHERE chat_id = 9901 ORDER BY id DESC LIMIT 1"
+).first();
+check("سفارش سه‌ماههٔ ربات ساخته شد", Number(botSale?.amount) === 750000, JSON.stringify(botSale || {}).slice(0, 200));
+result = await json(`/api/admin/sales/${Number(botSale?.id || 0)}/approve`, { method: "POST", body: {} });
+check("تأیید سفارش ربات انجام شد", result.data?.ok === true, JSON.stringify(result.data || {}).slice(0, 200));
+const saleCustomer = await env.DB.prepare(
+  "SELECT price, expires_at FROM customers WHERE telegram_chat_id = '9901'"
+).first();
+check(
+  "تأیید خرید سه‌ماهه از ربات قیمت یک ماه را ذخیره می‌کند",
+  Number(saleCustomer?.price || 0) === 250000,
+  String(saleCustomer?.price)
+);
+check(
+  "تأیید خرید سه‌ماهه از ربات سه ماه اعتبار می‌دهد",
+  Number(saleCustomer?.expires_at || 0) >= now + 89 * 86400_000,
+  String(saleCustomer?.expires_at)
+);
+
+/* --- the panel edits the "receipt received" bot message ----------------- */
+result = await json("/api/admin/billing", {
+  method: "PUT",
+  body: { receipt: "TEST-RECEIPT {id}" },
+});
+check(
+  "متن پیام تأیید رسید در پنل ذخیره می‌شود",
+  String(result.data?.receipt || "").includes("TEST-RECEIPT"),
+  String(result.data?.receipt)
+);
+const savedReceipt = (await json("/api/admin/billing")).data?.receipt;
+check("پنل متن ذخیره‌شده را برمی‌گرداند", String(savedReceipt || "").includes("TEST-RECEIPT"), String(savedReceipt));
+await json("/api/admin/billing", { method: "PUT", body: { receipt: "" } });
+const defaultReceipt = (await json("/api/admin/billing")).data?.receipt;
+check(
+  "پیام تأیید رسید متن پیش‌فرض دارد",
+  String(defaultReceipt || "").includes("بعد از بررسی"),
+  String(defaultReceipt)
+);
+
 globalThis.fetch = originalFetch;
 db.close();
 console.log(`\n${failures ? `${failures} تست ناموفق` : "همه تست‌های بخش رایگان موفق"}`);
