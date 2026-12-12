@@ -343,9 +343,19 @@ check("پنل متن ذخیره‌شده را برمی‌گرداند", String(s
 await json("/api/admin/billing", { method: "PUT", body: { receipt: "" } });
 const defaultReceipt = (await json("/api/admin/billing")).data?.receipt;
 check(
-  "پیام تأیید رسید متن پیش‌فرض دارد",
-  String(defaultReceipt || "").includes("بعد از بررسی"),
+  "پیام تأیید رسید متن پیش‌فرض کامل دارد",
+  String(defaultReceipt || "").includes("رسید شما ثبت شد") &&
+    String(defaultReceipt || "").includes("#{id}"),
   String(defaultReceipt)
+);
+result = await json("/api/admin/billing", {
+  method: "PUT",
+  body: { receipt: "بعد از بررسی، نتیجه را همین‌جا اطلاع می‌دهیم." },
+});
+check(
+  "متن کوتاه قدیمی جای پیام کامل را نمی‌گیرد",
+  String(result.data?.receipt || "").includes("رسید شما ثبت شد"),
+  String(result.data?.receipt)
 );
 
 globalThis.fetch = originalFetch;

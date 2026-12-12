@@ -83,9 +83,20 @@ const ALLOWED_UPDATES = [
   "channel_post",
 ];
 
-// The last line of the "receipt received" bot message. The owner can change
-// it from the panel; {id} is replaced with the receipt number.
-const RECEIPT_NOTE = "بعد از بررسی، نتیجه را همین‌جا اطلاع می‌دهیم.";
+// The whole "receipt received" bot message. The owner can change it from the
+// panel; {id} is replaced with the receipt number.
+const RECEIPT_NOTE =
+  "✅ رسید شما ثبت شد و برای مدیر ارسال شد.\n" +
+  "کد پیگیری: #{id}\n" +
+  "بعد از بررسی، نتیجه را همین‌جا اطلاع می‌دهیم.";
+// The first version of this setting held only the last line. An empty value or
+// that old line means "use the full default message".
+const RECEIPT_NOTE_OLD = "بعد از بررسی، نتیجه را همین‌جا اطلاع می‌دهیم.";
+function receiptTemplateOf(settings) {
+  const raw = String(settings?.billing_receipt ?? "").trim();
+  if (!raw || raw === RECEIPT_NOTE_OLD) return RECEIPT_NOTE;
+  return raw;
+}
 
 const DEFAULTS = {
   secretary_enabled: "1",
@@ -3469,17 +3480,14 @@ async function createReceipt(
   } else {
     await logAudit(env, "receipt.no_owner", `#${id} chat=${chatId}`, "telegram");
   }
-  // The owner writes this line in the panel, so the wording can change
-  // without a deploy. An empty value falls back to the default text.
-  const receiptNote = String(settings?.billing_receipt ?? RECEIPT_NOTE)
-    .trim()
-    .replace(/\{id\}/g, String(id)) || RECEIPT_NOTE;
+  // The owner writes the whole message in the panel, so the wording can
+  // change without a deploy. An empty value falls back to the default text.
+  // {id} becomes the receipt number.
+  const receiptText = receiptTemplateOf(settings).replace(/\{id\}/g, String(id));
   const confirmPayload = {
     chat_id: chatId,
     text: forwarded
-      ? `✅ رسید شما ثبت شد و برای مدیر ارسال شد.\n` +
-        `کد پیگیری: #${id}\n` +
-        receiptNote
+      ? receiptText
       : `✅ رسید شما ثبت شد، اما برای مدیر ارسال نشد${
           adminId ? " (ارسال ناموفق بود)" : " (ارسال به مدیر فعال نیست)"
         }.\n` +
@@ -6903,7 +6911,7 @@ async function billingSettings(env) {
     holder: settings.billing_holder || "",
     note: settings.billing_note || "",
     support: settings.billing_support || "",
-    receipt: settings.billing_receipt || RECEIPT_NOTE,
+    receipt: receiptTemplateOf(settings),
     trialDays: FREE_PLAN_DAYS,
     gatewayReady: Boolean(String(env.ZARINPAL_MERCHANT_ID || "").trim()),
     months: RENEW_MONTHS,
@@ -7394,7 +7402,7 @@ async function adminSaveBilling(request, env) {
     ["billing_holder", 80],
     ["billing_note", 400],
     ["billing_support", 80],
-    ["billing_receipt", 400],
+    ["billing_receipt", 600],
   ]) {
     if (body[key.replace("billing_", "")] !== undefined) {
       patch[key] = String(body[key.replace("billing_", "")] ?? "")
