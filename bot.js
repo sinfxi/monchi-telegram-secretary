@@ -2435,12 +2435,14 @@ async function handleBusinessMessage(env, message, settings, { botId = "main", t
   if (!repliesAllowed(settings, contact)) return;
 
   // A keyword match removes the client's message on the owner's behalf, even
-  // while the client is still online in Telegram.
-  await keywordDeleteMessage(env, message, settings, {
+  // while the client is still online in Telegram. Nothing else happens for it:
+  // a deleted message must not get an auto-reply or a receipt card.
+  const businessDeleted = await keywordDeleteMessage(env, message, settings, {
     botId,
     token: sendToken,
     businessConnectionId: connectionId,
   });
+  if (businessDeleted) return;
 
   // A customer photo/PDF in a Business chat is a receipt: store it and send it
   // to the owner with approve/reject buttons, even when manual replies are off.
@@ -3848,18 +3850,66 @@ function normalizeKeywordText(value) {
     .trim();
 }
 
+// Parsed keyword lists are cached by their raw setting text: a busy group can
+// deliver dozens of messages a second and normalising the same list each time
+// is wasted work. Any settings change produces a new raw text, so the cache
+// can never serve a stale list.
+const keywordListCache = new Map();
+
 function keywordDeleteList(settings) {
-  return String(settings.delete_keywords || "")
+  const raw = String(settings.delete_keywords || "");
+  const cached = keywordListCache.get(raw);
+  if (cached) return cached;
+  const list = raw
     .split(/[,\n،]/)
-    .map((word) => normalizeKeywordText(word))
-    .filter(Boolean)
+    .map((line) => {
+      const text = String(line || "").trim();
+      // A leading "=" asks for a whole-word match, so "=لینک" does not delete
+      // a message that only says "لینکدونی".
+      const exact = text.startsWith("=");
+      return { word: normalizeKeywordText(exact ? text.slice(1) : text), exact };
+    })
+    .filter((entry) => entry.word)
     .slice(0, KEYWORD_DELETE_LIMIT);
+  if (keywordListCache.size > 200) keywordListCache.clear();
+  keywordListCache.set(raw, list);
+  return list;
 }
+
+const KEYWORD_WORD_CHAR = /[\p{L}\p{N}]/u;
 
 function matchDeleteKeyword(text, keywords) {
   const normalized = normalizeKeywordText(text);
   if (!normalized) return "";
-  return keywords.find((word) => normalized.includes(word)) || "";
+  for (const { word, exact } of keywords) {
+    if (!exact) {
+      if (normalized.includes(word)) return word;
+      continue;
+    }
+    let index = normalized.indexOf(word);
+    while (index !== -1) {
+      const before = normalized[index - 1] || "";
+      const after = normalized[index + word.length] || "";
+      if (!KEYWORD_WORD_CHAR.test(before) && !KEYWORD_WORD_CHAR.test(after)) return word;
+      index = normalized.indexOf(word, index + 1);
+    }
+  }
+  return "";
+}
+
+// The scan covers everything a reader of the message can see or open: text,
+// caption, link targets behind button-looking text, and the name of a sent
+// file. Spam that hides its link behind a word is caught the same way.
+function keywordDeleteScanText(message) {
+  const parts = [message.text, message.caption].filter(Boolean);
+  const entities = [...(message.entities || []), ...(message.caption_entities || [])];
+  for (const entity of entities) {
+    if (entity.url) parts.push(entity.url);
+  }
+  for (const file of [message.document, message.audio, message.video, message.animation]) {
+    if (file && file.file_name) parts.push(file.file_name);
+  }
+  return parts.join(" ");
 }
 
 // Removes the message that carried the keyword right when it arrives. In
@@ -3874,7 +3924,7 @@ async function keywordDeleteMessage(env, message, settings, { botId = "main", to
   if (adminId && Number(chatId) === adminId) return false;
   const keywords = keywordDeleteList(settings);
   if (!keywords.length) return false;
-  const word = matchDeleteKeyword(extractText(message), keywords);
+  const word = matchDeleteKeyword(keywordDeleteScanText(message), keywords);
   if (!word) return false;
   let result = null;
   try {
@@ -3936,7 +3986,15 @@ async function handleTelegramUpdate(env, update, ctx = {}) {
   if (update.edited_business_message) {
     await logAudit(env, "business.update", Object.keys(update).join(","), "telegram");
     const settings = await getSettingsForBot(env, botId);
-    const plan = editedNoticePlan(settings, update.edited_business_message);
+    const businessMessage = update.edited_business_message;
+    const businessToken = token || (botId === "main" ? null : await botToken(env, botId));
+    const removed = await keywordDeleteMessage(env, businessMessage, settings, {
+      botId,
+      token: businessToken,
+      businessConnectionId: String(businessMessage.business_connection_id || ""),
+    });
+    if (removed) return;
+    const plan = editedNoticePlan(settings, businessMessage);
     if (plan) {
       const noticeToken = token || (botId === "main" ? null : await botToken(env, botId));
       await tg(
@@ -3971,6 +4029,15 @@ async function handleTelegramUpdate(env, update, ctx = {}) {
     await trackBotChat(env, botId, update.channel_post.chat);
     const settings = await getSettingsForBot(env, botId);
     await keywordDeleteMessage(env, update.channel_post, settings, { botId, token });
+    return;
+  }
+
+  if (update.edited_message || update.edited_channel_post) {
+    const edited = update.edited_message || update.edited_channel_post;
+    if (edited && edited.chat) {
+      const settings = await getSettingsForBot(env, botId);
+      await keywordDeleteMessage(env, edited, settings, { botId, token });
+    }
     return;
   }
 

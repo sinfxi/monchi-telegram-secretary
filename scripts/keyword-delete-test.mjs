@@ -143,6 +143,148 @@ check(
     deletes().some((item) => item.body.chat_id === 503 && item.body.message_id === 104)
 );
 
+// Whole-word mode: "=لینک" must not hit "لینکدونی", but must hit "لینک".
+await saveSettings({ delete_keywords: "=لینک" });
+const beforeExact = deletes().length;
+await post(groupMessage(111, 510, "لینکدونی ما را ببین"));
+check("حالت کل‌واژه، کلمهٔ بخشی را پاک نمی‌کند", deletes().length === beforeExact);
+await post(groupMessage(112, 511, "این لینک را ببین"));
+check(
+  "حالت کل‌واژه، کلمهٔ تنها را پاک می‌کند",
+  deletes().some((item) => item.body.chat_id === 511 && item.body.message_id === 112)
+);
+
+// A new keyword list (with a line break as separator) must apply at once.
+await saveSettings({ delete_keywords: "لینک\nتبلیغ" });
+const beforeNewline = deletes().length;
+await post(groupMessage(113, 512, "فرصت تبلیغ داریم"));
+check(
+  "جداکنندهٔ خط‌جدید و کلیدواژهٔ تازه همان لحظه اثر می‌کند",
+  deletes().length === beforeNewline + 1 &&
+    deletes().some((item) => item.body.chat_id === 512 && item.body.message_id === 113)
+);
+
+// A caption on a photo is scanned too.
+const beforeCaption = deletes().length;
+await post({
+  update_id: 114,
+  message: {
+    message_id: 114,
+    from: { id: 5514, is_bot: false, first_name: "Member" },
+    chat: { id: 513, type: "supergroup", title: "Group" },
+    date: Math.floor(Date.now() / 1000),
+    photo: [{ file_id: "photo-1", width: 320, height: 240 }],
+    caption: "این لینک داخل کپشن است",
+  },
+});
+check(
+  "کپشن عکس هم بررسی می‌شود",
+  deletes().length === beforeCaption + 1 &&
+    deletes().some((item) => item.body.chat_id === 513 && item.body.message_id === 114)
+);
+
+// The name of a sent file is scanned.
+const beforeFile = deletes().length;
+await post({
+  update_id: 115,
+  message: {
+    message_id: 115,
+    from: { id: 5515, is_bot: false, first_name: "Member" },
+    chat: { id: 514, type: "supergroup", title: "Group" },
+    date: Math.floor(Date.now() / 1000),
+    document: { file_id: "doc-1", file_name: "تبلیغ-ما.pdf", mime_type: "application/pdf" },
+  },
+});
+check(
+  "نام فایل ارسالی هم بررسی می‌شود",
+  deletes().length === beforeFile + 1 &&
+    deletes().some((item) => item.body.chat_id === 514 && item.body.message_id === 115)
+);
+
+// A link hidden behind plain words is scanned through its entity URL.
+const beforeHidden = deletes().length;
+await post({
+  update_id: 116,
+  message: {
+    message_id: 116,
+    from: { id: 5516, is_bot: false, first_name: "Member" },
+    chat: { id: 515, type: "supergroup", title: "Group" },
+    date: Math.floor(Date.now() / 1000),
+    text: "روی این متن بزن",
+    entities: [{ type: "text_link", offset: 0, length: 4, url: "https://spam.example/لینک" }],
+  },
+});
+check(
+  "لینکی که پشت متن پنهان شده هم گرفته می‌شود",
+  deletes().length === beforeHidden + 1 &&
+    deletes().some((item) => item.body.chat_id === 515 && item.body.message_id === 116)
+);
+
+// An edit that adds the keyword deletes the message as well.
+const beforeEdited = deletes().length;
+await post({
+  update_id: 117,
+  edited_message: {
+    message_id: 117,
+    from: { id: 5517, is_bot: false, first_name: "Member" },
+    chat: { id: 516, type: "supergroup", title: "Group" },
+    date: Math.floor(Date.now() / 1000),
+    edit_date: Math.floor(Date.now() / 1000),
+    text: "سلام، این لینک را ببین",
+  },
+});
+check(
+  "پیام ویرایش‌شده با کلیدواژه هم پاک می‌شود",
+  deletes().length === beforeEdited + 1 &&
+    deletes().some((item) => item.body.chat_id === 516 && item.body.message_id === 117)
+);
+
+// An edited Business message with the keyword is deleted on the owner's behalf.
+await post({
+  update_id: 118,
+  edited_business_message: {
+    message_id: 118,
+    business_connection_id: "bc-keyword",
+    from: { id: 518, is_bot: false, first_name: "Client" },
+    chat: { id: 518, type: "private", first_name: "Client" },
+    date: Math.floor(Date.now() / 1000),
+    edit_date: Math.floor(Date.now() / 1000),
+    text: "این لینک را ببین",
+  },
+});
+check(
+  "پیام Business ویرایش‌شده هم حذف می‌شود",
+  calls.some(
+    (item) =>
+      item.method === "deleteBusinessMessages" &&
+      item.body.business_connection_id === "bc-keyword" &&
+      Array.isArray(item.body.message_ids) &&
+      item.body.message_ids.includes(118)
+  )
+);
+
+// A deleted Business message gets no auto-reply or receipt card.
+const beforeSpamReply = calls.filter((item) => item.method === "sendMessage").length;
+await post({
+  update_id: 119,
+  business_message: {
+    message_id: 119,
+    business_connection_id: "bc-keyword",
+    from: { id: 519, is_bot: false, first_name: "Client" },
+    chat: { id: 519, type: "private", first_name: "Client" },
+    date: Math.floor(Date.now() / 1000),
+    text: "این لینک را ببین",
+  },
+});
+check(
+  "پیام Business حذف‌شده پاسخ خودکار نمی‌گیرد",
+  calls.filter((item) => item.method === "sendMessage").length === beforeSpamReply &&
+    calls.some(
+      (item) =>
+        item.method === "deleteBusinessMessages" && item.body.message_ids?.includes(119)
+    )
+);
+
 const beforePrivate = deletes().length;
 await post({
   update_id: 105,
@@ -195,6 +337,7 @@ check(
   )
 );
 
+await saveSettings({ delete_keywords: "لینک, تبلیغ" });
 await saveSettings({ feature_keyword_delete: "0" });
 const beforeOff = deletes().length;
 const beforeOffBusiness = calls.filter((item) => item.method === "deleteBusinessMessages").length;

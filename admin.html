@@ -571,7 +571,7 @@
                   <button class="switch" id="urgentToggle" type="button" role="switch" aria-pressed="false" aria-label="هشدار فوری"></button>
                 </div>
                 <div class="setting-row">
-                  <div><strong>حذف پیام با کلیدواژه</strong><span>هر پیام گروه/کانال یا Business که کلیدواژه داشته باشد همان لحظه پاک می‌شود، حتی وقتی فرستنده آنلاین است.</span></div>
+                  <div><strong>حذف پیام با کلیدواژه</strong><span>هر پیام گروه، کانال، خصوصی یا Business که کلیدواژه داشته باشد همان لحظه پاک می‌شود: متن، کپشن عکس، نام فایل، لینک پنهان و پیام ویرایش‌شده هم بررسی می‌شوند.</span></div>
                   <button class="switch" id="keywordDeleteToggle" type="button" role="switch" aria-pressed="false" aria-label="حذف پیام با کلیدواژه"></button>
                 </div>
                 <div class="setting-row">
@@ -601,7 +601,7 @@
                 <div class="form-grid" style="margin-top:.75rem">
                   <label class="field"><span>بازهٔ ضد تکرار (ثانیه)</span><input id="cooldownSec" type="number" min="0" max="3600" value="15" /></label>
                   <label class="field"><span>کلیدواژه‌های فوری (با کاما)</span><input id="urgentKeywords" type="text" placeholder="شکایت, فوری, تخلف" /></label>
-                  <label class="field"><span>کلیدواژه‌های حذف پیام (با کاما)</span><input id="deleteKeywords" type="text" maxlength="1200" placeholder="لینک, تبلیغ, کلمهٔ حساس" /></label>
+                  <label class="field"><span>کلیدواژه‌های حذف پیام (با کاما) — برای کل‌واژه، ابتدای کلمه = بگذارید</span><input id="deleteKeywords" type="text" maxlength="1200" placeholder="لینک, تبلیغ, =تخفیف" /></label>
                   <label class="field"><span>فاصلهٔ پیگیری (ساعت)</span><input id="followupHours" type="number" min="1" max="168" value="24" /></label>
                   <label class="field"><span>ساعت خلاصهٔ روزانه</span><input id="digestHour" type="number" min="0" max="23" value="21" /></label>
                   <label class="field"><span>سکوت از</span><input id="quietFrom" type="time" value="23:00" /></label>
