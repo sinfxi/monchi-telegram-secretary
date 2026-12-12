@@ -196,6 +196,21 @@ $("#loginForm").addEventListener("submit", async (event) => {
 
 $("#forgotPasswordBtn")?.addEventListener("click", () => openForgotModal());
 
+/* ---------- theme toggle ---------- */
+function applyTheme(theme) {
+  const dark = theme === "dark";
+  document.documentElement.classList.toggle("dark", dark);
+  const btn = $("#themeToggleBtn");
+  if (btn) btn.textContent = dark ? "☀️" : "🌙";
+}
+const savedTheme = (typeof localStorage !== "undefined" && localStorage.getItem("monchi-theme")) || "light";
+applyTheme(savedTheme);
+$("#themeToggleBtn")?.addEventListener("click", () => {
+  const next = document.documentElement.classList.contains("dark") ? "light" : "dark";
+  try { localStorage.setItem("monchi-theme", next); } catch {}
+  applyTheme(next);
+});
+
 /* ---------- forgot password modal ---------- */
 let forgotTimerId = null;
 let forgotResendAt = 0;
