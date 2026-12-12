@@ -3829,6 +3829,7 @@ async function approveSale(env, sale, origin = "") {
     "از پنل می‌تونی رباتت را اضافه کنی، قواعد جواب دادن را بنویسی و ساعت کاری را تنظیم کنی.\n\n" +
     "برای اضافه کردن ربات: توکنش را از @BotFather بگیر و در «ربات‌های من» بگذار.\n" +
     "برای اتصال به تلگرام خودت: در تلگرام Settings → Chat Automation ربات را اضافه کن و اجازهٔ پاسخ بده.\n\n" +
+    "هر وقت مشخصات ورود را گم کردی، به این ربات /start بزن و «👤 حساب خریداری شده» را بزن تا دوباره نام کاربری و پنلت را ببینی.\n\n" +
     featuresText();
   const delivered = await notifyCustomer(env, { ...customer, notify_telegram: 1 }, message, { parseMode: "HTML" });
   if (!delivered) {
@@ -4240,6 +4241,30 @@ async function handleTelegramUpdate(env, update, ctx = {}) {
       }
     }
     if (await isSalesBot(env, botId)) {
+      const existingCustomer = await customerForTelegramUser(env, chatId);
+      if (existingCustomer && String(existingCustomer.status || "") === "active") {
+        const panelPath = (env.PANEL_SECRET || "").trim()
+          ? (String(settings.public_origin || "").replace(/\/+$/, "") + "/u/" + encodeURIComponent(env.PANEL_SECRET.trim()))
+          : "";
+        const infoText =
+          "👤 حساب خریداری شده\n\n" +
+          "نام کاربری: " + existingCustomer.username + "\n" +
+          "پلن: " + existingCustomer.plan + "\n" +
+          "اعتبار تا: " + new Date(Number(existingCustomer.expires_at || 0)).toISOString().slice(0, 10) + "\n\n" +
+          (panelPath ? ("🔐 پنل: " + panelPath + "\n") : "") +
+          "برای دریافت رمز جدید، دکمهٔ زیر را بزن.";
+        await sendAndStore(env, chatId, infoText, "out", null, {
+          botId,
+          token,
+          reply_markup: {
+            inline_keyboard: [
+              [{ text: "🟢 به‌روزرسانی رمز و نام کاربری", callback_data: "sale:resetcreds" }],
+              [{ text: "‹ منو", callback_data: "sale:menu" }],
+            ],
+          },
+          link_preview_options: { is_disabled: true },
+        });
+      }
       await sendSaleMenu(env, chatId, token, settings, `سلام ${from.first_name || ""} 👋`);
       return;
     }
