@@ -194,22 +194,208 @@ $("#loginForm").addEventListener("submit", async (event) => {
   }
 });
 
-$("#forgotPasswordBtn")?.addEventListener("click", async () => {
-  const username = window.prompt("نام کاربری خود را وارد کنید:");
-  if (!username) return;
+$("#forgotPasswordBtn")?.addEventListener("click", () => openForgotModal());
+
+/* ---------- forgot password modal ---------- */
+let forgotTimerId = null;
+let forgotResendAt = 0;
+
+function setForgotStep(step) {
+  $$(".forgot-step").forEach((node) => {
+    const n = Number(node.dataset.step);
+    node.classList.toggle("is-active", n === step);
+    node.classList.toggle("is-done", n < step);
+  });
+  $$(".forgot-panel").forEach((node) => {
+    node.classList.toggle("is-active", node.dataset.panel === String(step) || (step === "success" && node.dataset.panel === "success"));
+  });
+}
+
+function openForgotModal() {
+  const modal = $("#forgotModal");
+  if (!modal) return;
+  $("#forgotUsername").value = $("#loginUsername").value.trim();
+  $("#forgotError1").textContent = "";
+  $("#forgotError2").textContent = "";
+  $("#forgotError3").textContent = "";
+  $("#forgotNewPassword").value = "";
+  $("#forgotConfirmPassword").value = "";
+  $$("#forgotCodeBoxes .code-box").forEach((box) => { box.value = ""; box.classList.remove("filled"); });
+  updateStrength("");
+  setForgotStep(1);
+  modal.classList.remove("hidden");
+  setTimeout(() => $("#forgotUsername").focus(), 60);
+}
+
+function closeForgotModal() {
+  $("#forgotModal")?.classList.add("hidden");
+  if (forgotTimerId) { clearInterval(forgotTimerId); forgotTimerId = null; }
+}
+
+$$("[data-close-forgot]").forEach((node) => node.addEventListener("click", closeForgotModal));
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !$("#forgotModal")?.classList.contains("hidden")) closeForgotModal();
+});
+
+async function sendForgotCode() {
+  const username = $("#forgotUsername").value.trim();
+  const error = $("#forgotError1");
+  error.textContent = "";
+  if (!username) { error.textContent = "نام کاربری را وارد کنید."; return; }
+  const btn = $("#forgotSendBtn");
+  btn.disabled = true;
+  btn.textContent = "در حال ارسال…";
   try {
-    await api("/api/portal/auth/forgot", { method: "POST", body: { username: username.trim() } });
-    const code = window.prompt("کد ارسال‌شده به تلگرام را وارد کنید:");
-    if (!code) return;
-    const password = window.prompt("رمز جدید (حداقل ۶ نویسه):", "");
-    if (!password) return;
-    await api("/api/portal/auth/reset", { method: "POST", body: { username: username.trim(), code: code.trim(), password } });
-    $("#loginUsername").value = username.trim();
-    $("#loginPassword").value = "";
-    $("#loginError").textContent = "رمز با موفقیت تغییر کرد؛ حالا وارد شوید.";
-  } catch (error) {
-    $("#loginError").textContent = error.message;
+    await api("/api/portal/auth/forgot", { method: "POST", body: { username } });
+    $("#loginUsername").value = username;
+    startResendTimer(60);
+    setForgotStep(2);
+    setTimeout(() => $$("#forgotCodeBoxes .code-box")[0]?.focus(), 80);
+  } catch (e) {
+    error.textContent = e.message;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "ارسال کد به تلگرام";
   }
+}
+
+$("#forgotSendBtn")?.addEventListener("click", sendForgotCode);
+
+function startResendTimer(seconds) {
+  const btn = $("#forgotResendBtn");
+  const timer = $("#forgotTimer");
+  if (forgotTimerId) clearInterval(forgotTimerId);
+  forgotResendAt = Date.now() + seconds * 1000;
+  btn.disabled = true;
+  const tick = () => {
+    const remaining = Math.max(0, Math.ceil((forgotResendAt - Date.now()) / 1000));
+    timer.textContent = remaining ? `(${remaining}s)` : "";
+    if (remaining <= 0) {
+      btn.disabled = false;
+      btn.textContent = "ارسال دوبارهٔ کد";
+      clearInterval(forgotTimerId);
+      forgotTimerId = null;
+    }
+  };
+  tick();
+  forgotTimerId = setInterval(tick, 1000);
+}
+
+$("#forgotResendBtn")?.addEventListener("click", async () => {
+  const username = $("#forgotUsername").value.trim();
+  try {
+    await api("/api/portal/auth/forgot", { method: "POST", body: { username } });
+    startResendTimer(60);
+    $("#forgotError2").textContent = "کد جدید ارسال شد.";
+  } catch (e) {
+    $("#forgotError2").textContent = e.message;
+  }
+});
+
+// code box navigation
+const codeBoxes = $$("#forgotCodeBoxes .code-box");
+codeBoxes.forEach((box, index) => {
+  box.addEventListener("input", (event) => {
+    const value = event.target.value.replace(/\D/g, "").slice(0, 1);
+    event.target.value = value;
+    event.target.classList.toggle("filled", Boolean(value));
+    if (value && index < codeBoxes.length - 1) codeBoxes[index + 1].focus();
+    if (codeBoxes.every((b) => b.value)) $("#forgotVerifyBtn").focus();
+  });
+  box.addEventListener("keydown", (event) => {
+    if (event.key === "Backspace" && !box.value && index > 0) {
+      codeBoxes[index - 1].focus();
+      codeBoxes[index - 1].value = "";
+      codeBoxes[index - 1].classList.remove("filled");
+    }
+    if (event.key === "ArrowLeft" && index > 0) codeBoxes[index - 1].focus();
+    if (event.key === "ArrowRight" && index < codeBoxes.length - 1) codeBoxes[index + 1].focus();
+  });
+  box.addEventListener("paste", (event) => {
+    const text = (event.clipboardData?.getData("text") || "").replace(/\D/g, "").slice(0, 6);
+    if (!text) return;
+    event.preventDefault();
+    text.split("").forEach((digit, i) => {
+      if (codeBoxes[i]) {
+        codeBoxes[i].value = digit;
+        codeBoxes[i].classList.add("filled");
+      }
+    });
+    const next = Math.min(text.length, codeBoxes.length - 1);
+    codeBoxes[next].focus();
+  });
+});
+
+$("#forgotVerifyBtn")?.addEventListener("click", () => {
+  const code = codeBoxes.map((b) => b.value).join("");
+  const error = $("#forgotError2");
+  error.textContent = "";
+  if (code.length !== 6) { error.textContent = "کد ۶ رقمی را وارد کنید."; return; }
+  setForgotStep(3);
+  setTimeout(() => $("#forgotNewPassword").focus(), 80);
+});
+
+function passwordStrength(value) {
+  if (!value) return "";
+  let score = 0;
+  if (value.length >= 6) score++;
+  if (value.length >= 10) score++;
+  if (/[A-Z]/.test(value) && /[a-z]/.test(value)) score++;
+  if (/\d/.test(value)) score++;
+  if (/[^A-Za-z0-9]/.test(value)) score++;
+  if (score <= 2) return "weak";
+  if (score <= 3) return "medium";
+  return "strong";
+}
+
+function updateStrength(value) {
+  const node = $("#forgotStrength");
+  node.classList.remove("weak", "medium", "strong");
+  const level = passwordStrength(value);
+  if (level) node.classList.add(level);
+}
+
+$("#forgotNewPassword")?.addEventListener("input", (event) => updateStrength(event.target.value));
+
+$$("[data-toggle-password]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const input = document.getElementById(btn.dataset.togglePassword);
+    if (!input) return;
+    input.type = input.type === "password" ? "text" : "password";
+    btn.textContent = input.type === "password" ? "👁" : "🙈";
+  });
+});
+
+$("#forgotResetBtn")?.addEventListener("click", async () => {
+  const username = $("#forgotUsername").value.trim();
+  const code = codeBoxes.map((b) => b.value).join("");
+  const password = $("#forgotNewPassword").value;
+  const confirm = $("#forgotConfirmPassword").value;
+  const error = $("#forgotError3");
+  error.textContent = "";
+  if (password.length < 6) { error.textContent = "رمز جدید باید حداقل ۶ نویسه باشد."; return; }
+  if (password !== confirm) { error.textContent = "رمز و تکرار آن یکسان نیستند."; return; }
+  const btn = $("#forgotResetBtn");
+  btn.disabled = true;
+  btn.textContent = "در حال ثبت…";
+  try {
+    await api("/api/portal/auth/reset", { method: "POST", body: { username, code, password } });
+    setForgotStep("success");
+    $("#loginUsername").value = username;
+    $("#loginPassword").value = "";
+  } catch (e) {
+    error.textContent = e.message;
+    if (e.message.includes("کد")) setForgotStep(2);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "ثبت رمز جدید";
+  }
+});
+
+$("#forgotDoneBtn")?.addEventListener("click", () => {
+  closeForgotModal();
+  $("#loginError").textContent = "رمز با موفقیت تغییر کرد؛ حالا وارد شوید.";
+  $("#loginPassword").focus();
 });
 
 $("#logoutBtn").addEventListener("click", async () => {

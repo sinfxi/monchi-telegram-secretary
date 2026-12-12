@@ -319,6 +319,82 @@
         </main>
       </div>
     </div>
+    <div class="modal hidden" id="forgotModal" role="dialog" aria-modal="true" aria-labelledby="forgotTitle">
+      <div class="modal-backdrop" data-close-forgot></div>
+      <div class="modal-card forgot-card">
+        <header class="modal-head">
+          <div>
+            <span class="kicker">بازیابی حساب</span>
+            <h2 id="forgotTitle">رمز عبور را فراموش کرده‌ام</h2>
+          </div>
+          <button class="icon-btn" type="button" data-close-forgot aria-label="بستن">✕</button>
+        </header>
+
+        <div class="forgot-steps" aria-hidden="true">
+          <span class="forgot-step is-active" data-step="1"><span>۱</span>نام کاربری</span>
+          <span class="forgot-step" data-step="2"><span>۲</span>کد تلگرام</span>
+          <span class="forgot-step" data-step="3"><span>۳</span>رمز جدید</span>
+        </div>
+
+        <div class="forgot-panel is-active" data-panel="1">
+          <p class="forgot-hint">نام کاربری حساب خود را وارد کنید. کد بازنشانی به تلگرام متصل به حساب ارسال می‌شود.</p>
+          <label class="field">
+            <span>نام کاربری</span>
+            <input id="forgotUsername" type="text" dir="ltr" autocomplete="username" placeholder="username" />
+          </label>
+          <p class="form-error" id="forgotError1" role="alert"></p>
+          <div class="forgot-actions">
+            <button class="btn btn-primary btn-block" id="forgotSendBtn" type="button">ارسال کد به تلگرام</button>
+          </div>
+        </div>
+
+        <div class="forgot-panel" data-panel="2">
+          <p class="forgot-hint">کد ۶ رقمی ارسال‌شده به تلگرام را وارد کنید.</p>
+          <div class="code-boxes" id="forgotCodeBoxes">
+            <input class="code-box" type="text" inputmode="numeric" maxlength="1" pattern="[0-9]" autocomplete="one-time-code" />
+            <input class="code-box" type="text" inputmode="numeric" maxlength="1" pattern="[0-9]" />
+            <input class="code-box" type="text" inputmode="numeric" maxlength="1" pattern="[0-9]" />
+            <input class="code-box" type="text" inputmode="numeric" maxlength="1" pattern="[0-9]" />
+            <input class="code-box" type="text" inputmode="numeric" maxlength="1" pattern="[0-9]" />
+            <input class="code-box" type="text" inputmode="numeric" maxlength="1" pattern="[0-9]" />
+          </div>
+          <p class="form-error" id="forgotError2" role="alert"></p>
+          <div class="forgot-actions">
+            <button class="btn btn-primary btn-block" id="forgotVerifyBtn" type="button">ادامه</button>
+            <button class="btn btn-ghost btn-block btn-sm" id="forgotResendBtn" type="button" disabled>ارسال دوبارهٔ کد <span id="forgotTimer"></span></button>
+          </div>
+        </div>
+
+        <div class="forgot-panel" data-panel="3">
+          <p class="forgot-hint">یک رمز جدید (حداقل ۶ نویسه) انتخاب کنید.</p>
+          <label class="field">
+            <span>رمز جدید</span>
+            <div class="input-with-action">
+              <input id="forgotNewPassword" type="password" autocomplete="new-password" placeholder="••••••••" />
+              <button type="button" class="input-action" data-toggle-password="forgotNewPassword" aria-label="نمایش رمز">👁</button>
+            </div>
+          </label>
+          <label class="field">
+            <span>تکرار رمز</span>
+            <input id="forgotConfirmPassword" type="password" autocomplete="new-password" placeholder="••••••••" />
+          </label>
+          <div class="password-strength" id="forgotStrength"><span></span></div>
+          <p class="form-error" id="forgotError3" role="alert"></p>
+          <div class="forgot-actions">
+            <button class="btn btn-primary btn-block" id="forgotResetBtn" type="button">ثبت رمز جدید</button>
+          </div>
+        </div>
+
+        <div class="forgot-panel" data-panel="success">
+          <div class="forgot-success">
+            <div class="success-ring"><svg viewBox="0 0 52 52" aria-hidden="true"><circle cx="26" cy="26" r="24" fill="none"/><path fill="none" d="M14 27l7 7 17-17"/></svg></div>
+            <h3>رمز با موفقیت تغییر کرد</h3>
+            <p>حالا می‌توانید با رمز جدید وارد شوید.</p>
+            <button class="btn btn-primary btn-block" id="forgotDoneBtn" type="button">بازگشت به ورود</button>
+          </div>
+        </div>
+      </div>
+    </div>
     <div class="toast-wrap" id="toast"></div>
     <script type="module" src="/src/customer.js"></script>
   </body>
