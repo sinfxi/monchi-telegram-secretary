@@ -1078,13 +1078,11 @@ function getCookie(request, name) {
 }
 
 function clientIp(request) {
-  const cf = request.headers.get("cf-connecting-ip");
-  if (cf) return cf.trim();
-  if (String(globalThis.process?.env?.TRUST_PROXY || "").trim() === "1") {
-    const fwd = request.headers.get("x-forwarded-for");
-    if (fwd) return fwd.split(",")[0].trim() || "local";
-  }
-  return "local";
+  return (
+    request.headers.get("cf-connecting-ip")?.trim() ||
+    request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+    "local"
+  );
 }
 
 /* ------------------------------------------------------------------ */
@@ -3049,6 +3047,31 @@ function featuresText() {
   );
 }
 
+async function sendCustomerAccount(env, chatId, token, settings, customer, botId = "main") {
+  const panelPath = (env.PANEL_SECRET || "").trim()
+    ? (String(settings.public_origin || "").replace(/\/+$/, "") + "/u/" + encodeURIComponent(env.PANEL_SECRET.trim()))
+    : "";
+  const text =
+    "👤 حساب خریداری شده\n\n" +
+    "نام کاربری: " + customer.username + "\n" +
+    "پلن: " + customer.plan + "\n" +
+    "اعتبار تا: " + new Date(Number(customer.expires_at || 0)).toISOString().slice(0, 10) + "\n\n" +
+    (panelPath ? ("🔐 پنل: " + panelPath + "\n") : "") +
+    "برای تغییر رمز/نام کاربری از دکمهٔ زیر استفاده کن یا وارد پنل شو.";
+  await sendAndStore(env, chatId, text, "out", null, {
+    botId,
+    token,
+    replyMarkup: {
+      inline_keyboard: [
+        [{ text: "🟢 به‌روزرسانی رمز و نام کاربری", callback_data: "sale:resetcreds" }],
+        [{ text: "🔁 به‌روزرسانی ربات (دستی)", callback_data: "sale:refresh" }],
+        [{ text: "‹ برگشت", callback_data: "sale:menu" }],
+      ],
+    },
+  });
+}
+
+
 async function sendSaleMenu(env, chatId, token, settings, extra = "") {
   const intro =
     "سلام 👋\n" +
@@ -3232,22 +3255,8 @@ async function handleSaleCallback(env, query, ctx) {
       await answer("");
       return true;
     }
-    const panelPath = (env.PANEL_SECRET || "").trim()
-      ? (String(settings.public_origin || "").replace(/\/+$/, "") + "/u/" + encodeURIComponent(env.PANEL_SECRET.trim()))
-      : "";
-    const text =
-      "👤 حساب خریداری شده\n\n" +
-      "نام کاربری: " + customer.username + "\n" +
-      "پلن: " + customer.plan + "\n" +
-      "اعتبار تا: " + new Date(Number(customer.expires_at || 0)).toISOString().slice(0, 10) + "\n\n" +
-      (panelPath ? ("🔐 پنل: " + panelPath + "\n") : "") +
-      "برای تغییر رمز/نام کاربری از دکمهٔ زیر استفاده کن یا وارد پنل شو.";
-    const kb = { inline_keyboard: [
-      [{ text: "🟢 به‌روزرسانی رمز و نام کاربری", callback_data: "sale:resetcreds" }],
-      [{ text: "🔁 به‌روزرسانی ربات (دستی)", callback_data: "sale:refresh" }],
-      [{ text: "‹ برگشت", callback_data: "sale:menu" }],
-    ] };
-    await tg(env, "sendMessage", { chat_id: chatId, text: text, reply_markup: kb, link_preview_options: { is_disabled: true } }, token);
+    await sendCustomerAccount(env, chatId, token, settings, customer, "main");
+
     await answer("");
     return true;
   }
@@ -3829,7 +3838,7 @@ async function approveSale(env, sale, origin = "") {
     "از پنل می‌تونی رباتت را اضافه کنی، قواعد جواب دادن را بنویسی و ساعت کاری را تنظیم کنی.\n\n" +
     "برای اضافه کردن ربات: توکنش را از @BotFather بگیر و در «ربات‌های من» بگذار.\n" +
     "برای اتصال به تلگرام خودت: در تلگرام Settings → Chat Automation ربات را اضافه کن و اجازهٔ پاسخ بده.\n\n" +
-    "هر وقت مشخصات ورود را گم کردی، به این ربات /start بزن و «👤 حساب خریداری شده» را بزن تا دوباره نام کاربری و پنلت را ببینی.\n\n" +
+    "مشخصات ورود را گم کردی؟ /start بزن → «👤 حساب خریداری شده».\n\n" +
     featuresText();
   const delivered = await notifyCustomer(env, { ...customer, notify_telegram: 1 }, message, { parseMode: "HTML" });
   if (!delivered) {
@@ -4242,28 +4251,8 @@ async function handleTelegramUpdate(env, update, ctx = {}) {
     }
     if (await isSalesBot(env, botId)) {
       const existingCustomer = await customerForTelegramUser(env, chatId);
-      if (existingCustomer && String(existingCustomer.status || "") === "active") {
-        const panelPath = (env.PANEL_SECRET || "").trim()
-          ? (String(settings.public_origin || "").replace(/\/+$/, "") + "/u/" + encodeURIComponent(env.PANEL_SECRET.trim()))
-          : "";
-        const infoText =
-          "👤 حساب خریداری شده\n\n" +
-          "نام کاربری: " + existingCustomer.username + "\n" +
-          "پلن: " + existingCustomer.plan + "\n" +
-          "اعتبار تا: " + new Date(Number(existingCustomer.expires_at || 0)).toISOString().slice(0, 10) + "\n\n" +
-          (panelPath ? ("🔐 پنل: " + panelPath + "\n") : "") +
-          "برای دریافت رمز جدید، دکمهٔ زیر را بزن.";
-        await sendAndStore(env, chatId, infoText, "out", null, {
-          botId,
-          token,
-          reply_markup: {
-            inline_keyboard: [
-              [{ text: "🟢 به‌روزرسانی رمز و نام کاربری", callback_data: "sale:resetcreds" }],
-              [{ text: "‹ منو", callback_data: "sale:menu" }],
-            ],
-          },
-          link_preview_options: { is_disabled: true },
-        });
+      if (existingCustomer && existingCustomer.status === "active") {
+        await sendCustomerAccount(env, chatId, token, settings, existingCustomer, botId);
       }
       await sendSaleMenu(env, chatId, token, settings, `سلام ${from.first_name || ""} 👋`);
       return;
@@ -12076,19 +12065,6 @@ export default {
 
     if (path === "/healthz" && (request.method === "GET" || request.method === "HEAD")) {
       return json(await healthzPayload(env));
-    }
-
-    if (request.method === "OPTIONS" && path.startsWith("/api/")) {
-      return new Response(null, {
-        status: 204,
-        headers: {
-          "access-control-allow-origin": url.origin,
-          "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",
-          "access-control-allow-headers": "content-type, accept",
-          "access-control-allow-credentials": "true",
-          "access-control-max-age": "600",
-        },
-      });
     }
 
     try {
