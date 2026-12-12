@@ -1,6 +1,8 @@
 /**
  * Free-plan limits: a site signup gets a one-month free period, and a free
  * account with no explicit expiry loses the bot one month after creation.
+ * A plan the owner priced in the panel («شروع») is not a free plan: once the
+ * customer's row records a payment, the one-month cap does not apply.
  */
 import worker from "../bot.js";
 import { createEnv } from "./local-runtime.mjs";
@@ -190,6 +192,53 @@ check(
   String(stretchedRow?.expiresAt)
 );
 check("پنل حساب رایگان کشیده‌شده را قفل نشان می‌دهد", stretchedRow?.locked === true, JSON.stringify(stretchedRow));
+
+/* --- a plan priced in the panel is not the free plan ------------------- */
+// The owner puts a price on «شروع» in the panel.
+result = await json("/api/admin/billing", {
+  method: "PUT",
+  body: { planPrices: { starter: 250000 } },
+});
+check("قیمت «شروع» از پنل ذخیره شد", Number(result.data?.plans?.starter?.price) === 250000, JSON.stringify(result.data?.plans?.starter));
+
+// A «شروع» customer who paid carries the amount on the row. Their plan runs
+// past the first month and must not be cut back to 30 days.
+await env.DB.prepare(
+  "INSERT INTO customers(username, name, pass_hash, plan, status, price, bot_limit, expires_at, session_epoch, note, created_at, last_login, telegram_chat_id, notify_telegram) VALUES ('paidstarter', 'Paid Starter', 'x', 'starter', 'active', 250000, 1, ?, 0, '', ?, 0, '805', 1)"
+)
+  .bind(now + 25 * 86400_000, now - 40 * 86400_000)
+  .run();
+await post(message(4, 805, "سلام"));
+check(
+  "مشتری «شروع» که پول داده بعد از ۳۰ روز قفل نمی‌شود",
+  sentTo(805, "FREE-OK"),
+  JSON.stringify(sends().filter((item) => item.body.chat_id === 805).map((item) => item.body.text))
+);
+result = await json("/api/admin/subscriptions");
+const paidRow = (result.data?.customers || []).find((row) => row.username === "paidstarter");
+check("پنل تاریخ پایان پرداختی را دست نمی‌زند", paidRow?.locked === false && paidRow?.status === "active", JSON.stringify(paidRow));
+check(
+  "تاریخ پایان مشتری پرداختی کوتاه نمی‌شود",
+  Number(paidRow?.expiresAt || 0) === now + 25 * 86400_000,
+  String(paidRow?.expiresAt)
+);
+
+// A panel renewal on a priced plan counts as paid too.
+const trialStarter = await env.DB.prepare("SELECT id FROM customers WHERE username = 'newfree'").first();
+result = await json(`/api/admin/customers/${trialStarter.id}/subscription`, {
+  method: "POST",
+  body: { action: "renew", months: 2 },
+});
+check("تمدید پنل انجام شد", result.data?.ok === true, JSON.stringify(result.data).slice(0, 200));
+const renewedRow = await env.DB.prepare("SELECT price, expires_at FROM customers WHERE username = 'newfree'").first();
+check("تمدید پنل مبلغ پلن را ثبت می‌کند", Number(renewedRow?.price || 0) === 250000, String(renewedRow?.price));
+check(
+  "تمدید «شروع» بیش از ۳۰ روز اعتبار می‌دهد",
+  Number(renewedRow?.expires_at || 0) > now + 31 * 86400_000,
+  String(renewedRow?.expires_at)
+);
+await post(message(5, 802, "سلام"));
+check("حساب تمدیدشده بعد از تمدید جواب می‌دهد", sentTo(802, "FREE-OK"));
 
 globalThis.fetch = originalFetch;
 db.close();

@@ -21,6 +21,7 @@ import {
   monthKey,
   monthStart,
   planOf,
+  planPriceOf,
   planQuote,
   planQuotes,
   saleAmount,
@@ -3729,6 +3730,9 @@ async function approveSale(env, sale, origin = "") {
     .bind(String(sale.chat_id))
     .first();
   const settings = await getSettings(env);
+  // What the buyer really paid. With a plan price set in the panel this is more
+  // than the catalogue price, so the row is stored as a paid account.
+  const paidPrice = Math.max(0, Number(sale.amount || 0) || planPriceOf(planId, settings));
   const base = String(origin || settings.public_origin || "").replace(/\/+$/, "");
   const panelPath = (env.PANEL_SECRET || "").trim()
     ? `${base}/u/${encodeURIComponent(env.PANEL_SECRET.trim())}`
@@ -3741,7 +3745,7 @@ async function approveSale(env, sale, origin = "") {
     )
       .bind(
         planId,
-        plan.price,
+        paidPrice,
         Math.max(Number(existing.bot_limit || 1), plan.botLimit),
         Math.max(Date.now(), Number(existing.expires_at || 0)) + days * 86400_000,
         existing.id
@@ -3761,7 +3765,7 @@ async function approveSale(env, sale, origin = "") {
         String(sale.name || sale.username || `کاربر ${sale.chat_id}`).slice(0, 60),
         await hashPassword(password),
         planId,
-        plan.price,
+        paidPrice,
         plan.botLimit,
         Date.now() + days * 86400_000,
         `خرید از ربات · سفارش #${sale.id} · ${sale.amount} تومان`,
@@ -6809,12 +6813,18 @@ async function notifyOwner(env, text) {
   }
 }
 
-async function renewCustomer(env, customer, months) {
+async function renewCustomer(env, customer, months, { paid = 0 } = {}) {
   const days = Math.max(1, Math.round(Number(months || 1) * PLAN_MONTH_DAYS));
   const base = Math.max(Date.now(), Number(customer.expires_at || 0));
   const expires = base + days * 86400_000;
-  await env.DB.prepare("UPDATE customers SET status = 'active', expires_at = ? WHERE id = ?")
-    .bind(expires, customer.id)
+  // Store the amount that was paid. A priced plan then stops counting as the
+  // one-month free trial, so the end date is not cut back to 30 days.
+  const amount = Math.max(0, Math.round(Number(paid) || 0));
+  await env.DB.prepare(
+    `UPDATE customers SET status = 'active', expires_at = ?,
+       price = CASE WHEN ? > 0 THEN ? ELSE price END WHERE id = ?`
+  )
+    .bind(expires, amount, amount, customer.id)
     .run();
   await logAudit(env, "billing.renew", `${customer.username} · ${days} روز`, "billing");
   return expires;
@@ -6825,7 +6835,7 @@ async function settleInvoice(env, invoice, { method = "card", reference = "" } =
     .bind(invoice.customer_id)
     .first();
   if (!customer) throw new ApiError(404, "مشتری فاکتور پیدا نشد.");
-  const expires = await renewCustomer(env, customer, invoice.months);
+  const expires = await renewCustomer(env, customer, invoice.months, { paid: invoice.amount });
   await env.DB.prepare(
     "UPDATE invoices SET status = 'paid', method = ?, reference = ?, paid_at = ? WHERE id = ?"
   )
@@ -7674,9 +7684,19 @@ function unlockedState() {
 // with no explicit expiry stops one month after the account was created.
 const FREE_PLAN_DAYS = 30;
 
+// An account counts as paid when its row carries a price. The catalogue price
+// covers pro, business and agency. A plan the owner priced in the panel (for
+// example «شروع») counts once the customer row records what that customer paid,
+// so a paid account keeps its own end date instead of the one-month free cap.
+function customerIsPaid(customer) {
+  if (!customer) return false;
+  if (Number(customer.price || 0) > 0) return true;
+  return Number(planOf(customer.plan).price || 0) > 0;
+}
+
 function freePlanEndsAt(customer) {
   if (!customer) return 0;
-  if (Number(planOf(customer.plan).price || 0) > 0) return 0;
+  if (customerIsPaid(customer)) return 0;
   const created = Number(customer.created_at || 0);
   return created > 0 ? created + FREE_PLAN_DAYS * 86400_000 : 0;
 }
@@ -7692,7 +7712,7 @@ function freePlanCap(customer) {
 function effectiveEndsAt(customer) {
   if (!customer) return 0;
   const endsAt = Number(customer.expires_at || 0) || freePlanEndsAt(customer);
-  if (Number(planOf(customer.plan).price || 0) > 0) return endsAt;
+  if (customerIsPaid(customer)) return endsAt;
   const cap = freePlanCap(customer);
   if (!cap) return endsAt;
   return endsAt > 0 ? Math.min(endsAt, cap) : cap;
@@ -7793,14 +7813,14 @@ async function enforceSubscriptionStatuses(env) {
   // all show the same end date instead of «بدون انقضا».
   await env.DB.prepare(
     `UPDATE customers SET expires_at = created_at + ?
-      WHERE expires_at = 0 AND created_at > 0 AND price = 0 AND created_at + ? <= ?`
+      WHERE expires_at = 0 AND created_at > 0 AND COALESCE(price, 0) <= 0 AND created_at + ? <= ?`
   )
     .bind(FREE_PLAN_DAYS * 86400_000, FREE_PLAN_DAYS * 86400_000, now)
     .run();
   // A free row that somehow carries a longer end date is cut back to one month.
   await env.DB.prepare(
     `UPDATE customers SET expires_at = created_at + ?
-      WHERE price = 0 AND created_at > 0 AND expires_at > created_at + ?`
+      WHERE COALESCE(price, 0) <= 0 AND created_at > 0 AND expires_at > created_at + ?`
   )
     .bind(FREE_PLAN_DAYS * 86400_000, FREE_PLAN_DAYS * 86400_000)
     .run();
@@ -8285,7 +8305,12 @@ async function adminSubscriptionAction(request, env, id) {
   const action = String(body.action || "").trim();
   const months = Math.max(1, Math.min(24, Number(body.months || 1) || 1));
   if (action === "renew" || action === "activate") {
-    const expires = await renewCustomer(env, customer, months);
+    // A panel renewal for a priced plan counts as paid, so the free one-month
+    // cap does not cut the new end date back.
+    const settings = await getSettings(env);
+    const expires = await renewCustomer(env, customer, months, {
+      paid: planPriceOf(customer.plan, settings),
+    });
     await notifyCustomer(
       env,
       customer,
