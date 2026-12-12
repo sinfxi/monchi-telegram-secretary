@@ -1311,6 +1311,8 @@ function renderSettings() {
   setSwitch($("#firstChatAdToggle"), settings.feature_first_chat_ad === "1");
   setSwitch($("#conciseToggle"), settings.concise_mode === "1");
   setSwitch($("#typingToggle"), settings.typing_indicator === "1");
+  setSwitch($("#ttsToggle"), settings.feature_tts === "1");
+  if ($("#ttsVoice")) $("#ttsVoice").value = settings.tts_voice || "Puck";
   setSwitch($("#inboxForwardToggle"), settings.admin_inbox_forward === "1");
   $("#firstChatAdText").value = settings.first_chat_ad_text || "";
   $("#adminChatId").value = settings.admin_chat_id || "";
@@ -1701,7 +1703,7 @@ $("#notifyToggle").addEventListener("click", () => {
   setSwitch(button, button.getAttribute("aria-pressed") !== "true");
 });
 
-for (const id of ["bioClockToggle","welcomeToggle","autoReplyToggle","aiToggle","workHoursToggle","commandsToggle","firstChatAdToggle","conciseToggle","typingToggle","inboxForwardToggle","mediaHoursToggle","keywordDeleteToggle","deletedNotifyToggle","editedNotifyToggle","cooldownToggle","autoTagToggle","leadToggle","urgentToggle","followupToggle","holidayToggle","quietToggle","digestToggle","subscriptionToggle"]) {
+for (const id of ["bioClockToggle","welcomeToggle","autoReplyToggle","aiToggle","workHoursToggle","commandsToggle","firstChatAdToggle","conciseToggle","typingToggle","ttsToggle","inboxForwardToggle","mediaHoursToggle","keywordDeleteToggle","deletedNotifyToggle","editedNotifyToggle","cooldownToggle","autoTagToggle","leadToggle","urgentToggle","followupToggle","holidayToggle","quietToggle","digestToggle","subscriptionToggle"]) {
   const btn = $("#" + id);
   if (btn) btn.addEventListener("click", () => {
     setSwitch(btn, btn.getAttribute("aria-pressed") !== "true");
@@ -1806,6 +1808,8 @@ $("#settingsForm").addEventListener("submit", (event) => {
     feature_first_chat_ad: $("#firstChatAdToggle").getAttribute("aria-pressed") === "true" ? "1" : "0",
     concise_mode: $("#conciseToggle").getAttribute("aria-pressed") === "true" ? "1" : "0",
     typing_indicator: $("#typingToggle").getAttribute("aria-pressed") === "true" ? "1" : "0",
+  feature_tts: $("#ttsToggle").getAttribute("aria-pressed") === "true" ? "1" : "0",
+  tts_voice: $("#ttsVoice")?.value || "Puck",
     admin_inbox_forward: $("#inboxForwardToggle").getAttribute("aria-pressed") === "true" ? "1" : "0",
     first_chat_ad_text: $("#firstChatAdText").value,
     admin_chat_id: $("#adminChatId").value.trim(),

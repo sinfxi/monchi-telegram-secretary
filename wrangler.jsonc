@@ -15,6 +15,9 @@
       "database_id": "5be11f9b-3d05-44d7-839b-b4754ef743bb"
     }
   ],
+  "ai": {
+    "binding": "AI"
+  },
   // Daily D1 export. The cron writes one SQL file per day to this bucket and
   // keeps the last two weeks, so a bad deploy or a bulk delete can be undone
   // with `wrangler d1 execute --file`.

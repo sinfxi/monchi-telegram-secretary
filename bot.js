@@ -221,6 +221,8 @@ const DEFAULTS = {
   // even when the account is wired to Telegram Business / Chat Automation.
   subscription_enforcement: "1",
   subscription_notice: "1",
+  feature_tts: "0",
+  tts_voice: "Puck",
   // Chat hygiene: leave groups/channels the bot has not seen a message in for
   // a while. "preview" only reports, "auto" runs once a day from the jobs.
   cleanup_enabled: "0",
@@ -4316,6 +4318,38 @@ async function handleTelegramUpdate(env, update, ctx = {}) {
     return;
   }
 
+  if (command === "/voice" || command === "/tts") {
+    if (settings.feature_tts !== "1") {
+      await sendAndStore(env, chatId, "قابلیت تبدیل متن به صدا در این پنل فعال نیست.", "out", null, { botId, token, replyToMessageId: message?.message_id });
+      return;
+    }
+    const gate = await subscriptionGate(env, settings, { botId, chatId, businessUserId: from?.id || 0 });
+    const paid = !gate.locked && (gate.planTitle ? (gate.planTitle !== "آزمایشی" && gate.planTitle !== "شروع") : true);
+    if (!paid) {
+      await sendAndStore(env, chatId, "تبدیل متن به صدا فقط در پنل‌های پولی فعال است. از /start اشتراک بگیرید.", "out", null, { botId, token, replyToMessageId: message?.message_id });
+      return;
+    }
+    const textToSpeak = String(text || "").replace(/^\/(voice|tts)\s*/i, "").trim();
+    if (!textToSpeak) {
+      await sendAndStore(env, chatId, "متن را بعد از دستور بنویسید: /voice سلام", "out", null, { botId, token, replyToMessageId: message?.message_id });
+      return;
+    }
+    const result = await synthesizeSpeech(env, textToSpeak, settings.tts_voice || "Puck");
+    if (!result.ok) {
+      await sendAndStore(env, chatId, "ساخت صدا ناموفق بود. دوباره تلاش کنید.", "out", null, { botId, token, replyToMessageId: message?.message_id });
+      return;
+    }
+    const payload = { chat_id: chatId, voice: result.audioUrl || undefined };
+    if (result.audioBase64) payload.voice = "data:audio/wav;base64," + result.audioBase64;
+    if (businessConnectionId) payload.business_connection_id = businessConnectionId;
+    if (message?.message_id) payload.reply_to_message_id = message.message_id;
+    const response = await tgWithRetry(env, "sendVoice", payload, token, { botId });
+    if (!response.ok) {
+      await sendAndStore(env, chatId, "ارسال صدا ناموفق بود.", "out", null, { botId, token, replyToMessageId: message?.message_id });
+    }
+    return;
+  }
+
   if (command === "/settings") {
     if (botId !== "main") {
       await sendAndStore(env, chatId, "تنظیمات اختصاصی فقط روی ربات اصلی در دسترس است.", "out", null, { botId, token, replyToMessageId: message?.message_id });
@@ -7888,6 +7922,30 @@ async function customerForTelegramUser(env, telegramId) {
   const id = String(telegramId || "").trim();
   if (!/^-?\d{1,20}$/.test(id)) return null;
   return env.DB.prepare("SELECT * FROM customers WHERE telegram_chat_id = ?").bind(id).first();
+}
+
+async function synthesizeSpeech(env, text, voice) {
+  const body = String(text || "").slice(0, 1000).trim();
+  if (!body) return { ok: false, error: "empty" };
+  if (!env || !env.AI || typeof env.AI.run !== "function") {
+    return { ok: false, error: "no_ai_binding" };
+  }
+  try {
+    const result = await env.AI.run("google/gemini-3.8-flash-tts", {
+      text: body,
+      voice: voice || "Puck",
+    });
+    let audio = result?.audio || result?.result?.audio || "";
+    if (typeof audio === "string" && audio.startsWith("http")) {
+      return { ok: true, audioUrl: audio };
+    }
+    if (typeof audio === "string" && audio.length > 100) {
+      return { ok: true, audioBase64: audio };
+    }
+    return { ok: false, error: "no_audio" };
+  } catch (error) {
+    return { ok: false, error: String(error?.message || error) };
+  }
 }
 
 /* The one gate every automated answer must pass. An account that never bought a

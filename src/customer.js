@@ -657,6 +657,7 @@ async function loadSettings() {
   $("#setTimezone").value = settings.timezone || "Asia/Tehran";
   $("#setAdminChat").value = settings.admin_chat_id || "";
   $("#setGreeting").value = settings.greeting_message || "";
+  if ($("#setTtsVoice")) $("#setTtsVoice").value = settings.tts_voice || "Puck";
   $("#setAck").value = settings.ack_message || "";
   $("#setAway").value = settings.away_message || "";
   renderHours(settings.work_hours);
@@ -714,6 +715,7 @@ $("#settingsForm").addEventListener("submit", (event) => {
         timezone: $("#setTimezone").value.trim(),
         admin_chat_id: $("#setAdminChat").value.trim(),
         greeting_message: $("#setGreeting").value,
+        tts_voice: $("#setTtsVoice")?.value || "Puck",
         ack_message: $("#setAck").value,
         away_message: $("#setAway").value,
         work_hours: collectHours(),
