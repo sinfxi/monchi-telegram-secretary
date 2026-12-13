@@ -4134,6 +4134,9 @@ async function handleTelegramUpdate(env, update, ctx = {}) {
   const deleted = await keywordDeleteMessage(env, message, settings, { botId, token });
   if (deleted) return;
 
+  // /voice also answers the owner, whose chat is the admin chat.
+  if (await handleVoiceCommand(env, { settings, chatId, message, from, text, botId, token })) return;
+
   if (adminId && chatId === adminId) {
     await handleAdminMessage(env, settings, message, text, ctx);
     return;
@@ -4315,38 +4318,6 @@ async function handleTelegramUpdate(env, update, ctx = {}) {
   // Telegram bot commands
   if (command === "/id") {
     await sendAndStore(env, chatId, "شناسه تلگرام شما: " + chatId, "out", null, { botId, token, replyToMessageId: message?.message_id });
-    return;
-  }
-
-  if (command === "/voice" || command === "/tts") {
-    if (settings.feature_tts !== "1") {
-      await sendAndStore(env, chatId, "قابلیت تبدیل متن به صدا در این پنل فعال نیست.", "out", null, { botId, token, replyToMessageId: message?.message_id });
-      return;
-    }
-    const gate = await subscriptionGate(env, settings, { botId, chatId, businessUserId: from?.id || 0 });
-    const paid = !gate.locked && (gate.planTitle ? (gate.planTitle !== "آزمایشی" && gate.planTitle !== "شروع") : true);
-    if (!paid) {
-      await sendAndStore(env, chatId, "تبدیل متن به صدا فقط در پنل‌های پولی فعال است. از /start اشتراک بگیرید.", "out", null, { botId, token, replyToMessageId: message?.message_id });
-      return;
-    }
-    const textToSpeak = String(text || "").replace(/^\/(voice|tts)\s*/i, "").trim();
-    if (!textToSpeak) {
-      await sendAndStore(env, chatId, "متن را بعد از دستور بنویسید: /voice سلام", "out", null, { botId, token, replyToMessageId: message?.message_id });
-      return;
-    }
-    const result = await synthesizeSpeech(env, textToSpeak, settings.tts_voice || "Puck");
-    if (!result.ok) {
-      await sendAndStore(env, chatId, "ساخت صدا ناموفق بود. دوباره تلاش کنید.", "out", null, { botId, token, replyToMessageId: message?.message_id });
-      return;
-    }
-    const payload = { chat_id: chatId, voice: result.audioUrl || undefined };
-    if (result.audioBase64) payload.voice = "data:audio/wav;base64," + result.audioBase64;
-    if (businessConnectionId) payload.business_connection_id = businessConnectionId;
-    if (message?.message_id) payload.reply_to_message_id = message.message_id;
-    const response = await tgWithRetry(env, "sendVoice", payload, token, { botId });
-    if (!response.ok) {
-      await sendAndStore(env, chatId, "ارسال صدا ناموفق بود.", "out", null, { botId, token, replyToMessageId: message?.message_id });
-    }
     return;
   }
 
@@ -7924,28 +7895,145 @@ async function customerForTelegramUser(env, telegramId) {
   return env.DB.prepare("SELECT * FROM customers WHERE telegram_chat_id = ?").bind(id).first();
 }
 
+/* Voices for the paid panels: Gemini speaks Persian, and the Cloudflare-hosted
+ * Deepgram models answer when the Gemini provider has no credit. */
+const TTS_MODELS = [
+  { id: "google/gemini-3.8-flash-tts", mime: "audio/wav", usesVoice: true },
+  { id: "@cf/deepgram/aura-2-en", mime: "audio/mpeg", usesVoice: false },
+  { id: "@cf/deepgram/aura-1", mime: "audio/mpeg", usesVoice: false },
+];
+
+/* A provider answers with bytes, a stream, a base64 string or a link, depending
+ * on the model. Telegram needs the bytes themselves, so every shape becomes a
+ * byte array before the upload. */
+async function ttsResponseBytes(result) {
+  if (!result) return null;
+  if (result instanceof Response) return new Uint8Array(await result.arrayBuffer());
+  if (result instanceof ArrayBuffer) return new Uint8Array(result);
+  if (ArrayBuffer.isView(result)) return new Uint8Array(result.buffer, result.byteOffset, result.byteLength);
+  if (typeof result === "object" && typeof result.arrayBuffer === "function") {
+    return new Uint8Array(await result.arrayBuffer());
+  }
+  if (typeof result === "object" && typeof result.getReader === "function") {
+    const chunks = [];
+    const reader = result.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(new Uint8Array(value));
+    }
+    const total = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0);
+    const out = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      out.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return out;
+  }
+  const audio = result?.audio || result?.result?.audio || "";
+  if (typeof audio === "string" && audio.startsWith("http")) {
+    const res = await fetch(audio);
+    if (!res.ok) return null;
+    return new Uint8Array(await res.arrayBuffer());
+  }
+  if (typeof audio === "string" && audio.length > 100) {
+    const binary = atob(audio);
+    const out = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) out[i] = binary.charCodeAt(i);
+    return out;
+  }
+  return null;
+}
+
 async function synthesizeSpeech(env, text, voice) {
   const body = String(text || "").slice(0, 1000).trim();
   if (!body) return { ok: false, error: "empty" };
   if (!env || !env.AI || typeof env.AI.run !== "function") {
     return { ok: false, error: "no_ai_binding" };
   }
-  try {
-    const result = await env.AI.run("google/gemini-3.8-flash-tts", {
-      text: body,
-      voice: voice || "Puck",
-    });
-    let audio = result?.audio || result?.result?.audio || "";
-    if (typeof audio === "string" && audio.startsWith("http")) {
-      return { ok: true, audioUrl: audio };
+  const errors = [];
+  for (const model of TTS_MODELS) {
+    const input = { text: body };
+    if (model.usesVoice) input.voice = voice || "Puck";
+    try {
+      const result = await env.AI.run(model.id, input);
+      const bytes = await ttsResponseBytes(result);
+      if (bytes && bytes.byteLength > 512) {
+        return { ok: true, bytes, mime: model.mime, model: model.id };
+      }
+      errors.push(model.id + ": no audio");
+    } catch (error) {
+      errors.push(model.id + ": " + String(error?.message || error).slice(0, 120));
     }
-    if (typeof audio === "string" && audio.length > 100) {
-      return { ok: true, audioBase64: audio };
-    }
-    return { ok: false, error: "no_audio" };
-  } catch (error) {
-    return { ok: false, error: String(error?.message || error) };
   }
+  return { ok: false, error: errors.join(" | ") };
+}
+
+/* Telegram rejects a data: URI or a provider link inside the JSON body, so the
+ * audio goes up as a file part. A WAV file is not a voice note, and Telegram
+ * refuses it as one, so sendAudio is the second try. */
+async function sendVoiceBytes(env, chatId, token, bytes, mime, { businessConnectionId = null, replyToMessageId = null } = {}) {
+  if (!token) return { ok: false, description: "token missing" };
+  if (!bytes || !bytes.byteLength) return { ok: false, description: "empty audio" };
+  const type = mime || "audio/mpeg";
+  const ext = type.includes("wav") ? "wav" : type.includes("ogg") ? "ogg" : "mp3";
+  let last = { ok: false, description: "not sent" };
+  for (const method of ["sendVoice", "sendAudio"]) {
+    const form = new FormData();
+    form.append("chat_id", String(chatId));
+    if (businessConnectionId) form.append("business_connection_id", businessConnectionId);
+    if (replyToMessageId) form.append("reply_to_message_id", String(replyToMessageId));
+    const field = method === "sendAudio" ? "audio" : "voice";
+    form.append(field, new Blob([bytes], { type }), "voice." + ext);
+    try {
+      const res = await fetch("https://api.telegram.org/bot" + token + "/" + method, { method: "POST", body: form });
+      const data = await res.json().catch(() => null);
+      if (data && data.ok) {
+        console.log("[tts] " + method + " sent " + bytes.byteLength + " bytes");
+        return { ok: true, method, result: data.result };
+      }
+      last = { ok: false, method, status: res.status, description: data?.description || "telegram " + res.status };
+      console.log("[tts] " + method + " failed: " + last.description);
+    } catch (error) {
+      last = { ok: false, method, description: String(error?.message || error) };
+    }
+  }
+  return last;
+}
+
+/* /voice turns text into speech. It is a paid feature, and it answers the owner
+ * as well, so the caller runs it before the admin branch. */
+async function handleVoiceCommand(env, { settings, chatId, message, from, text, botId, token }) {
+  const command = String(text || "").trim().split(/\s+/)[0].split("@")[0].toLowerCase();
+  if (command !== "/voice" && command !== "/tts") return false;
+  const replyToMessageId = message?.message_id;
+  const say = (body) => sendAndStore(env, chatId, body, "out", null, { botId, token, replyToMessageId });
+  if (settings.feature_tts !== "1") {
+    await say("قابلیت تبدیل متن به صدا در این پنل فعال نیست.");
+    return true;
+  }
+  const gate = await subscriptionGate(env, settings, { botId, chatId, businessUserId: from?.id || 0 });
+  const paid = !gate.locked && (gate.planTitle ? (gate.planTitle !== "آزمایشی" && gate.planTitle !== "شروع") : true);
+  if (!paid) {
+    await say("تبدیل متن به صدا فقط در پنل‌های پولی فعال است. از /start اشتراک بگیرید.");
+    return true;
+  }
+  const textToSpeak = String(text || "").replace(/^\/(voice|tts)\s*/i, "").trim();
+  if (!textToSpeak) {
+    await say("متن را بعد از دستور بنویسید: /voice سلام");
+    return true;
+  }
+  const result = await synthesizeSpeech(env, textToSpeak, settings.tts_voice || "Puck");
+  if (!result.ok) {
+    const head = "ساخت صدا ناموفق بود. دوباره تلاش کنید.";
+    const isAdmin = String(chatId) === String(settings.admin_chat_id || "");
+    await say(isAdmin && result.error ? head + "\nعلت: " + String(result.error).slice(0, 300) : head);
+    return true;
+  }
+  const sent = await sendVoiceBytes(env, chatId, token, result.bytes, result.mime, { replyToMessageId });
+  if (!sent.ok) await say("ارسال صدا ناموفق بود.");
+  return true;
 }
 
 /* The one gate every automated answer must pass. An account that never bought a
