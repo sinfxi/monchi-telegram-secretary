@@ -7974,7 +7974,10 @@ async function synthesizeSpeech(env, text, voice) {
  * audio goes up as a file part. A WAV file is not a voice note, and Telegram
  * refuses it as one, so sendAudio is the second try. */
 async function sendVoiceBytes(env, chatId, token, bytes, mime, { businessConnectionId = null, replyToMessageId = null } = {}) {
-  if (!token) return { ok: false, description: "token missing" };
+  // A private chat arrives without a token in its context, so the main bot
+  // token is resolved here the same way sendAndStore does it.
+  const resolvedToken = token ? String(token).trim() : await resolveMainBotToken(env);
+  if (!resolvedToken) return { ok: false, description: "token missing" };
   if (!bytes || !bytes.byteLength) return { ok: false, description: "empty audio" };
   const type = mime || "audio/mpeg";
   const ext = type.includes("wav") ? "wav" : type.includes("ogg") ? "ogg" : "mp3";
@@ -7987,7 +7990,7 @@ async function sendVoiceBytes(env, chatId, token, bytes, mime, { businessConnect
     const field = method === "sendAudio" ? "audio" : "voice";
     form.append(field, new Blob([bytes], { type }), "voice." + ext);
     try {
-      const res = await fetch("https://api.telegram.org/bot" + token + "/" + method, { method: "POST", body: form });
+      const res = await fetch("https://api.telegram.org/bot" + resolvedToken + "/" + method, { method: "POST", body: form });
       const data = await res.json().catch(() => null);
       if (data && data.ok) {
         console.log("[tts] " + method + " sent " + bytes.byteLength + " bytes");
@@ -8032,7 +8035,11 @@ async function handleVoiceCommand(env, { settings, chatId, message, from, text, 
     return true;
   }
   const sent = await sendVoiceBytes(env, chatId, token, result.bytes, result.mime, { replyToMessageId });
-  if (!sent.ok) await say("ارسال صدا ناموفق بود.");
+  if (!sent.ok) {
+    const isAdmin = String(chatId) === String(settings.admin_chat_id || "");
+    const head = "ارسال صدا ناموفق بود.";
+    await say(isAdmin && sent.description ? head + "\nعلت: " + String(sent.description).slice(0, 250) : head);
+  }
   return true;
 }
 
