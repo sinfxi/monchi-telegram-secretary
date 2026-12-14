@@ -52,6 +52,11 @@
           <span>رمز عبور</span>
           <input id="loginPassword" type="password" inputmode="text" autocomplete="current-password" placeholder="••••••••" required />
         </label>
+        <label class="field" id="loginTotpField" hidden>
+          <span>کد تأیید دو مرحله‌ای</span>
+          <input id="loginTotp" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="123456" maxlength="6" />
+          <small>کد ۶ رقمی برنامهٔ احراز هویت.</small>
+        </label>
         <p class="form-error" id="loginError" role="alert"></p>
         <button class="btn btn-primary btn-block" id="loginBtn" type="submit">ورود امن</button>
         <div class="login-foot"><span class="mini-lock">🔒</span> کوکی HttpOnly · SameSite=Strict · محافظت CSRF</div>
@@ -209,6 +214,29 @@
                 <button class="btn btn-soft btn-sm" type="button" id="runBackupBtn">پشتیبان‌گیری دستی</button>
               </div>
               <div class="muted" id="backupStatus">—</div>
+            </article>
+
+            <article class="card" id="twofaCard">
+              <div class="card-head">
+                <div><h2>احراز هویت دو مرحله‌ای (2FA)</h2><p>ورود مدیر با رمز عبور و یک کد ۶ رقمی از برنامهٔ احراز هویت.</p></div>
+                <span class="badge" id="twofaBadge">در حال بررسی</span>
+              </div>
+              <div id="twofaBody">
+                <button class="btn btn-soft btn-sm" type="button" id="twofaSetupBtn">راه‌اندازی 2FA</button>
+                <div id="twofaSetupBox" hidden>
+                  <p class="muted">این کلید را در برنامهٔ احراز هویت وارد کنید:</p>
+                  <code id="twofaSecret" dir="ltr"></code>
+                  <p class="muted" id="twofaOtp" dir="ltr" style="word-break:break-all"></p>
+                  <label class="field"><span>کد ۶ رقمی</span><input id="twofaCode" type="text" inputmode="numeric" maxlength="6" placeholder="123456" /></label>
+                  <button class="btn btn-primary btn-sm" type="button" id="twofaEnableBtn">فعال‌سازی</button>
+                </div>
+                <div id="twofaDisableBox" hidden>
+                  <p class="muted">2FA فعال است. برای غیرفعال‌سازی کد فعلی را وارد کنید.</p>
+                  <label class="field"><span>کد ۶ رقمی</span><input id="twofaDisableCode" type="text" inputmode="numeric" maxlength="6" placeholder="123456" /></label>
+                  <button class="btn btn-soft btn-sm" type="button" id="twofaDisableBtn">غیرفعال‌سازی</button>
+                </div>
+                <p class="form-error" id="twofaError" role="alert"></p>
+              </div>
             </article>
 
             <article class="glass-card" id="usageStatsCard">

@@ -16,6 +16,7 @@ import { conciseText, isProtectedReply } from "./src/server/concise.js";
 import { synthesizeOffline } from "./src/offlineTts.js";
 import { cloneVoiceSelfHosted, synthesizeSelfHosted, selfHostedAvailable } from "./src/selfHostedClone.js";
 import { convertVideoSelfHosted, selfHostedVideoAvailable } from "./src/selfHostedVideo.js";
+import { generateSecret, otpauthUrl, verifyTotp } from "./src/totp.js";
 import {
   CUSTOMER_PLANS,
   PLAN_MONTH_DAYS,
@@ -4988,6 +4989,19 @@ async function handleLogin(request, env, url) {
       await logAudit(env, "auth.failed", `user=admin ip=${ip}`, ip, "admin");
       return json({ error: "invalid_password", message: "رمز عبور اشتباه است." }, 401);
     }
+    // Second factor for the owner account, when enabled.
+    const preSettings = await getSettings(env);
+    if (preSettings.admin_totp_enabled === "1") {
+      const secret = String(preSettings.admin_totp_secret || "");
+      const code = String(body.totp || "").trim();
+      if (!code) {
+        return json({ error: "totp_required", message: "کد تأیید دو مرحله‌ای را وارد کنید." }, 401);
+      }
+      if (!secret || !(await verifyTotp(secret, code))) {
+        await logAudit(env, "auth.failed", `user=admin totp ip=${ip}`, ip, "admin");
+        return json({ error: "invalid_totp", message: "کد دو مرحله‌ای اشتباه یا منقضی است." }, 401);
+      }
+    }
   } else {
     const account = await getUser(env, username);
     if (!account || !(await verifyPassword(body.password, account.pass_hash))) {
@@ -5017,6 +5031,38 @@ async function handleLogin(request, env, url) {
       "set-cookie": `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${SESSION_MAX_AGE}${secure}`,
     }
   );
+}
+
+async function adminTotpStatus(env) {
+  const settings = await getSettings(env);
+  return { enabled: settings.admin_totp_enabled === "1", configured: Boolean(settings.admin_totp_secret) };
+}
+
+async function adminTotpSetup(env) {
+  const settings = await getSettings(env);
+  if (settings.admin_totp_enabled === "1") throw new ApiError(400, "دو مرحله‌ای فعال است. اول آن را غیرفعال کنید.");
+  const secret = generateSecret();
+  await saveSettings(env, { admin_totp_secret: secret, admin_totp_enabled: "0" });
+  return { ok: true, secret, otpauthUrl: otpauthUrl(secret, "admin", "Monchi") };
+}
+
+async function adminTotpEnable(request, env) {
+  const body = await readJson(request);
+  const settings = await getSettings(env);
+  const secret = String(settings.admin_totp_secret || "");
+  if (!secret) throw new ApiError(400, "ابتدا مرحلهٔ راه‌اندازی را انجام دهید.");
+  if (!(await verifyTotp(secret, body?.code))) throw new ApiError(400, "کد تأیید نامعتبر است.");
+  await saveSettings(env, { admin_totp_enabled: "1" });
+  return { ok: true, enabled: true };
+}
+
+async function adminTotpDisable(request, env) {
+  const body = await readJson(request);
+  const settings = await getSettings(env);
+  const secret = String(settings.admin_totp_secret || "");
+  if (settings.admin_totp_enabled === "1" && !(await verifyTotp(secret, body?.code))) throw new ApiError(400, "کد تأیید نامعتبر است.");
+  await saveSettings(env, { admin_totp_enabled: "0", admin_totp_secret: "" });
+  return { ok: true, enabled: false };
 }
 
 async function handleSession(request, env) {
@@ -11764,6 +11810,10 @@ async function handleAdminApi(request, env, url, session = null, ctx = null) {
     return json(await adminClearDeadLetters(request, env));
   }
   if (path === "/api/admin/settings" && method === "GET") return json(await adminSettings(env));
+  if (path === "/api/admin/2fa/status" && method === "GET") return json(await adminTotpStatus(env));
+  if (path === "/api/admin/2fa/setup" && method === "POST") return json(await adminTotpSetup(env));
+  if (path === "/api/admin/2fa/enable" && method === "POST") return json(await adminTotpEnable(request, env));
+  if (path === "/api/admin/2fa/disable" && method === "POST") return json(await adminTotpDisable(request, env));
   if (path === "/api/admin/settings" && method === "PUT") return json(await adminSaveSettings(request, env));
   if (path === "/api/admin/bio-clock" && method === "POST") return json(await adminBioClock(request, env));
   if (path === "/api/admin/rules" && method === "GET") return json(await adminRules(env));

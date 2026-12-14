@@ -372,7 +372,17 @@ $("#loginForm").addEventListener("submit", async (event) => {
   button.disabled = true;
   button.textContent = "در حال بررسی…";
   try {
-    await api("/api/auth/login", { method: "POST", body: { username, password } });
+    const totp = ($("#loginTotp")?.value || "").trim();
+    try {
+      await api("/api/auth/login", { method: "POST", body: { username, password, totp } });
+    } catch (err) {
+      if (err && (err.code === "totp_required" || /دو مرحله/.test(err.message || ""))) {
+        const field = $("#loginTotpField");
+        if (field) field.hidden = false;
+        $("#loginTotp")?.focus();
+      }
+      throw err;
+    }
     const session = await api("/api/auth/session");
     state.role = session.role || "admin";
     state.user = session.user || "admin";
@@ -385,6 +395,39 @@ $("#loginForm").addEventListener("submit", async (event) => {
     button.disabled = false;
     button.textContent = "ورود امن";
   }
+});
+
+
+/* 2FA setup */
+async function loadTwofaStatus() {
+  try {
+    const data = await api("/api/admin/2fa/status", { cacheTtl: 0 });
+    const badge = $("#twofaBadge");
+    if (badge) badge.textContent = data.enabled ? "فعال" : "غیرفعال";
+    if ($("#twofaDisableBox")) $("#twofaDisableBox").hidden = !data.enabled;
+    if ($("#twofaSetupBtn")) $("#twofaSetupBtn").hidden = Boolean(data.enabled);
+  } catch (e) { /* ignore */ }
+}
+if ($("#twofaSetupBtn")) $("#twofaSetupBtn").addEventListener("click", async () => {
+  try {
+    const data = await api("/api/admin/2fa/setup", { method: "POST" });
+    if ($("#twofaSecret")) $("#twofaSecret").textContent = data.secret || "";
+    if ($("#twofaOtp")) $("#twofaOtp").textContent = data.otpauthUrl || "";
+    if ($("#twofaSetupBox")) $("#twofaSetupBox").hidden = false;
+  } catch (e) { if ($("#twofaError")) $("#twofaError").textContent = e.message || e; }
+});
+if ($("#twofaEnableBtn")) $("#twofaEnableBtn").addEventListener("click", async () => {
+  try {
+    await api("/api/admin/2fa/enable", { method: "POST", body: { code: ($("#twofaCode")?.value || "").trim() } });
+    if ($("#twofaSetupBox")) $("#twofaSetupBox").hidden = true;
+    await loadTwofaStatus();
+  } catch (e) { if ($("#twofaError")) $("#twofaError").textContent = e.message || e; }
+});
+if ($("#twofaDisableBtn")) $("#twofaDisableBtn").addEventListener("click", async () => {
+  try {
+    await api("/api/admin/2fa/disable", { method: "POST", body: { code: ($("#twofaDisableCode")?.value || "").trim() } });
+    await loadTwofaStatus();
+  } catch (e) { if ($("#twofaError")) $("#twofaError").textContent = e.message || e; }
 });
 
 $("#logoutBtn").addEventListener("click", async () => {
@@ -540,7 +583,7 @@ async function switchView(view) {
 
   try {
     if (view === "dashboard") {
-      await Promise.all([loadOverview(), loadAudit(), loadUsageStats()]);
+      await Promise.all([loadOverview(), loadAudit(), loadUsageStats(), loadTwofaStatus()]);
     } else if (view === "analytics") {
       await loadAnalytics();
     } else if (view === "secretary") {
