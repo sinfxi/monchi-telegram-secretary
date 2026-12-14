@@ -36,13 +36,11 @@ function voiceFor(lang, gender) {
   const raw = String(lang || "en").trim();
   const l = raw.toLowerCase();
   const code = l.slice(0, 2);
-  // Map common 2-letter codes; prefer the full tag if bundled.
   let voice = null;
   if (BUNDLED_LANGS.has(l)) voice = l;
   else if (BUNDLED_LANGS.has(code)) voice = code;
   else voice = "en";
-  // Gender variants only exist for English in this bundle.
-  if (voice === "en" || voice === "en-us" || voice.startsWith("en")) {
+  if (voice === "en" || voice.startsWith("en")) {
     const g = String(gender || "female").toLowerCase();
     if (g === "male") return "en+m3";
     if (g === "boy") return "en+m7";
@@ -52,7 +50,15 @@ function voiceFor(lang, gender) {
   return voice;
 }
 
-export async function synthesizeOffline(env, text, opts = {}) {
+async function cacheKey(text, opts) {
+  const raw = JSON.stringify({ t: text, l: opts.lang || "en", g: opts.gender || "female", s: opts.speed || 1, p: opts.pitch || 0 });
+  const buf = new TextEncoder().encode(raw);
+  const hash = await crypto.subtle.digest("SHA-256", buf);
+  const hex = Array.from(new Uint8Array(hash)).map((b) => b.toString(16).padStart(2, "0")).join("");
+  return "https://tts-cache.local/offline/" + hex;
+}
+
+async function synthesizeOfflineImpl(env, text, opts = {}) {
   const body = String(text || "").trim().slice(0, 4000);
   if (!body) return { ok: false, error: "empty" };
   try {
@@ -102,5 +108,30 @@ export async function synthesizeOffline(env, text, opts = {}) {
     return { ok: true, bytes: audioBytes, mime: "audio/wav", model: "espeak-offline" };
   } catch (e) {
     return { ok: false, error: String(e?.message || e).slice(0, 300) };
+  }
+}
+
+export async function synthesizeOffline(env, text, opts = {}) {
+  const body = String(text || "").trim().slice(0, 4000);
+  if (!body) return { ok: false, error: "empty" };
+  // Cache repeated requests to cut CPU and cold-start cost.
+  try {
+    const key = await cacheKey(body, opts);
+    const c = caches.default;
+    const hit = await c.match(key);
+    if (hit) {
+      const bytes = new Uint8Array(await hit.arrayBuffer());
+      if (bytes.byteLength >= 256) return { ok: true, bytes, mime: "audio/wav", model: "espeak-offline-cache" };
+    }
+    const result = await synthesizeOfflineImpl(env, body, opts);
+    if (result.ok) {
+      try {
+        const resp = new Response(result.bytes, { headers: { "content-type": result.mime || "audio/wav", "cache-control": "public, max-age=86400" } });
+        await c.put(key, resp);
+      } catch (e) {}
+    }
+    return result;
+  } catch (e) {
+    return synthesizeOfflineImpl(env, body, opts);
   }
 }

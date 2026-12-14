@@ -30,6 +30,14 @@ export async function cloneVoiceSelfHosted(env, settings, audioBytes, mime, name
   }
 }
 
+async function cacheKey(cloneId, text, opts) {
+  const raw = JSON.stringify({ c: cloneId, t: text, s: opts.speed || 1 });
+  const buf = new TextEncoder().encode(raw);
+  const hash = await crypto.subtle.digest("SHA-256", buf);
+  const hex = Array.from(new Uint8Array(hash)).map((b) => b.toString(16).padStart(2, "0")).join("");
+  return "https://tts-cache.local/clone/" + hex;
+}
+
 export async function synthesizeSelfHosted(env, settings, text, cloneId, opts = {}) {
   const url = String(settings?.voice_clone_url || "").trim().replace(/\/+$/, "");
   if (!url || !cloneId) return { ok: false, error: "not configured" };
@@ -38,6 +46,16 @@ export async function synthesizeSelfHosted(env, settings, text, cloneId, opts = 
   if (key) headers.Authorization = "Bearer " + key;
   const body = String(text || "").slice(0, 5000).trim();
   if (!body) return { ok: false, error: "empty" };
+  // Cache repeated requests.
+  try {
+    const ck = await cacheKey(cloneId, body, opts);
+    const c = caches.default;
+    const hit = await c.match(ck);
+    if (hit) {
+      const bytes = new Uint8Array(await hit.arrayBuffer());
+      if (bytes.byteLength >= 256) return { ok: true, bytes, mime: hit.headers.get("content-type") || "audio/wav", model: "self-hosted-clone-cache" };
+    }
+  } catch (e) {}
   try {
     const res = await fetch(url + "/speak", {
       method: "POST",
@@ -51,6 +69,11 @@ export async function synthesizeSelfHosted(env, settings, text, cloneId, opts = 
     const bytes = new Uint8Array(await res.arrayBuffer());
     if (bytes.byteLength < 256) return { ok: false, error: "no audio" };
     const mime = res.headers.get("content-type") || "audio/wav";
+    try {
+      const ck = await cacheKey(cloneId, body, opts);
+      const resp = new Response(bytes, { headers: { "content-type": mime, "cache-control": "public, max-age=86400" } });
+      await caches.default.put(ck, resp);
+    } catch (e) {}
     return { ok: true, bytes, mime, model: "self-hosted-clone" };
   } catch (e) {
     return { ok: false, error: String(e?.message || e).slice(0, 300) };
