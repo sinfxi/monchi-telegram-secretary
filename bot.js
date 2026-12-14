@@ -8265,7 +8265,7 @@ async function handleVideoToNote(env, { settings, chatId, message, from, botId, 
   if (settings?.feature_video_note === "0") return false;
   const video = message.video;
   if (!video || !video.file_id) return false;
-  const resolvedToken = token ? String(token).trim() : await resolveMainBotToken(env);
+  const resolvedToken = token ? String(token).trim() : (botId === "main" ? await resolveMainBotToken(env) : await botToken(env, botId));
   if (!resolvedToken) return false;
 
   const bytes = await downloadTelegramFile(env, resolvedToken, video.file_id);
