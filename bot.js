@@ -10521,6 +10521,29 @@ async function computeChatSessions(env, from, to, gapMinutes = 30, filter = {}) 
   return { sessions: outSessions, summary };
 }
 
+async function adminUsageStats(env) {
+  const settings = await getSettings(env);
+  const rows = await env.DB.prepare(
+    `SELECT v.chat_id, v.bot_id, v.robot_used, v.own_used, v.updated_at,
+            c.first_name, c.username
+     FROM voice_usage v LEFT JOIN contacts c ON c.chat_id = v.chat_id AND c.bot_id = v.bot_id
+     ORDER BY (v.robot_used + v.own_used) DESC LIMIT 50`
+  ).all();
+  const tier = (chatId) => (String(chatId) === String(settings.admin_chat_id || "") ? "business" : "free");
+  const list = (rows.results || []).map((r) => ({
+    chatId: r.chat_id,
+    botId: r.bot_id,
+    name: r.first_name || r.username || r.chat_id,
+    robotUsed: Number(r.robot_used || 0),
+    ownUsed: Number(r.own_used || 0),
+    updated: Number(r.updated_at || 0),
+    plan: tier(r.chat_id),
+  }));
+  // totals
+  const totals = list.reduce((a, r) => ({ robot: a.robot + r.robotUsed, own: a.own + r.ownUsed }), { robot: 0, own: 0 });
+  return { ok: true, totals, users: list };
+}
+
 async function adminAnalytics(env, url) {
   const { from, to } = analyticsRange(url);
   const gapMinutes = Number(url?.searchParams?.get("gap") || url?.searchParams?.get("gapMinutes") || 30);
@@ -11706,6 +11729,7 @@ async function handleAdminApi(request, env, url, session = null, ctx = null) {
 
   if (path === "/api/admin/overview" && method === "GET") return json(await adminOverview(env, url.origin));
   if (path === "/api/admin/analytics" && method === "GET") return json(await adminAnalytics(env, url));
+  if (path === "/api/admin/usage-stats" && method === "GET") return json(await adminUsageStats(env));
   if (path === "/api/admin/analytics/export" && method === "GET") {
     return adminAnalyticsExport(request, env, url);
   }

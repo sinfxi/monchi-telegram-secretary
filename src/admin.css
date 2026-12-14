@@ -4049,3 +4049,26 @@ html.dark .topbar {
 html.dark .sidebar {
   background: linear-gradient(180deg, rgba(15,26,20,0.62), rgba(15,23,42,0.4), rgba(30,15,40,0.35)) !important;
 }
+
+/* Glass usage-stats panel */
+.glass-card {
+  background: linear-gradient(135deg, rgba(255,255,255,0.18), rgba(255,255,255,0.06));
+  backdrop-filter: blur(14px) saturate(140%);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
+  border: 1px solid rgba(255,255,255,0.22);
+  border-radius: 18px;
+  padding: 18px 20px;
+  box-shadow: 0 8px 32px rgba(0,0,0,0.18);
+  color: inherit;
+}
+.glass-stats { display: grid; gap: 10px; margin-top: 12px; }
+.glass-stat-row {
+  display: flex; justify-content: space-between; align-items: center;
+  padding: 10px 14px;
+  background: rgba(255,255,255,0.10);
+  border: 1px solid rgba(255,255,255,0.14);
+  border-radius: 12px;
+  backdrop-filter: blur(6px);
+}
+.glass-stat-row strong { font-weight: 700; }
+.glass-stat-row .muted { opacity: 0.7; font-size: 12px; }

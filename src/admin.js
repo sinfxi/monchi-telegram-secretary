@@ -540,7 +540,7 @@ async function switchView(view) {
 
   try {
     if (view === "dashboard") {
-      await Promise.all([loadOverview(), loadAudit()]);
+      await Promise.all([loadOverview(), loadAudit(), loadUsageStats()]);
     } else if (view === "analytics") {
       await loadAnalytics();
     } else if (view === "secretary") {
@@ -992,6 +992,26 @@ async function loadOverview() {
   updateSiteLink();
   renderDashboard();
 }
+
+async function loadUsageStats() {
+  try {
+    const data = await api("/api/admin/usage-stats", { cacheTtl: 30000 });
+    const list = $("#usageStatsList");
+    if (!list) return;
+    const rows = (data.users || []).map((u) => `
+      <div class="glass-stat-row">
+        <div><strong>${esc(u.name)}</strong><br><span class="muted">${esc(u.plan)} · ربات: ${u.robotUsed} · خود: ${u.ownUsed}</span></div>
+        <span class="muted">${u.robotUsed + u.ownUsed}</span>
+      </div>`).join("");
+    list.innerHTML = rows || `<span class="muted">مصرفی ثبت نشده.</span>`;
+    const totals = data.totals || { robot: 0, own: 0 };
+    const head = $("#usageStatsCard")?.querySelector("h2");
+    if (head) head.textContent = `آمار استفاده (صدای ربات) — کل: ${totals.robot + totals.own}`;
+  } catch (e) { /* ignore */ }
+}
+
+const _refreshUsageBtn = $("#refreshUsageStats");
+if (_refreshUsageBtn) _refreshUsageBtn.addEventListener("click", () => loadUsageStats());
 
 async function loadAudit() {
   const data = await api("/api/admin/audit", { cacheTtl: 30000 });
