@@ -118,12 +118,13 @@ const userHelp = String(lastSendTo(777)?.body.text || "");
 check("user help lists /voice", userHelp.includes("/voice"), userHelp.slice(0, 120));
 check("user help lists /subscribe", userHelp.includes("/subscribe"));
 check("user help lists /redeem", userHelp.includes("/redeem"));
-check("user help names the private panel features", userHelp.includes("پنل خصوصی"));
+check("user help stays short", userHelp.length < 260, String(userHelp.length));
 check("user help hides admin commands", !userHelp.includes("/newbot"), userHelp.slice(0, 200));
 
 await sendText(hook, 777, "/start");
 const startText = String(lastSendTo(777)?.body.text || "");
 check("start points at /help and /voice", startText.includes("/help") && startText.includes("/voice"), startText.slice(-160));
+check("start stays short", startText.length < 700, String(startText.length));
 
 // The owner gets the admin list in the same /help.
 await sendText(hook, 555, "/help");

@@ -3190,27 +3190,15 @@ async function syncBotCommands(env, settings, token) {
 /* One help text for every branch, so a feature that is on is also listed. */
 function botHelpText(settings, { chatId = 0, voice = false, site = "", sales = false } = {}) {
   const isAdmin = String(chatId) === String(settings.admin_chat_id || "");
-  const lines = [
-    "راهنمای منشی 📘",
-    "",
-    "✨ قابلیت‌های روشن:",
-    "• پاسخ خودکار با قواعد کلیدواژه‌ای",
-    "• رعایت ساعات کاری و حالت سکوت",
-    "• ثبت همهٔ گفتگوها در پنل",
-  ];
-  if (settings.feature_notify === "1") lines.push("• اعلان پیام جدید به مدیر");
-  if (voice) lines.push("• ساخت ویس از متن با /voice");
-  if (settings.feature_video_note === "1") lines.push("• برگرداندن ویدیوی مناسب به شکل پیام ویدیویی دایره‌ای");
-  if (settings.feature_bio_clock === "1") lines.push("• نمایش ساعت در بیو");
-  lines.push("", "دستورها:");
-  for (const item of userCommands(settings)) lines.push(`/${item.command} — ${item.description}`);
+  const lines = ["راهنمای منشی 📘", ""];
+  lines.push("دستورها: " + userCommands(settings).map((item) => "/" + item.command).join(" · "));
   if (isAdmin) {
-    lines.push("", "دستورهای مدیر (فقط همین گفتگو):");
-    for (const item of ADMIN_COMMANDS) lines.push(`/${item.command} — ${item.description}`);
+    lines.push(
+      "مدیر: " + ADMIN_COMMANDS.map((item) => "/" + item.command).join(" · ")
+    );
   }
-  lines.push("", "📊 آمار مصرف، پشتیبان‌گیری خودکار و ورود دومرحله‌ای در پنل خصوصی است.");
-  if (sales) lines.push("", "خرید و تمدید اشتراک از همین منو انجام می‌شود.");
-  if (site) lines.push("🌐 سایت: " + site);
+  if (sales) lines.push("خرید و تمدید اشتراک از دکمه‌های همین منو.");
+  if (site) lines.push("🌐 " + site);
   return lines.join("\n");
 }
 
@@ -3261,9 +3249,8 @@ async function sendSaleMenu(env, chatId, token, settings, extra = "") {
     (Boolean(String(settings?.admin_chat_id || "").trim())
       ? "رسیدت را که فرستادی، خودم می‌برم برای مدیر و بعد از تأیید، پنل و رباتت فعال می‌شه."
       : "رسیدت را که فرستادی، ثبت می‌شه؛ اما ارسال به مدیر هنوز فعال نیست.") +
-    "\n\nدستورها: /help راهنما" +
-    (settings?.feature_tts === "1" ? " · /voice ساخت ویس از متن" : "") +
-    " · /id شناسهٔ من";
+    "\n\n/help راهنما · /id شناسهٔ من" +
+    (settings?.feature_tts === "1" ? " · /voice ویس" : "");
   await tg(
     env,
     "sendMessage",
@@ -4497,21 +4484,13 @@ async function handleTelegramUpdate(env, update, ctx = {}) {
       return;
     }
     const intro = renderTemplate(settings.greeting_message, from);
-    const featureLines = [];
-    if (settings.feature_auto_reply === "1") featureLines.push("• پاسخ خودکار با قواعد کلیدواژه‌ای");
-    if (settings.feature_work_hours === "1") featureLines.push("• پاسخ در ساعات کاری و پیام سکوت خارج از آن");
-    featureLines.push("• ثبت همهٔ گفتگوها برای پیگیری در پنل");
-    if (settings.feature_notify === "1") featureLines.push("• اعلان پیام جدید به مدیر");
-    if (settings.feature_bio_clock === "1") featureLines.push("• نمایش ساعت در بیو");
-    if (settings.feature_tts === "1") featureLines.push("• ساخت ویس از متن با /voice");
-    if (settings.feature_video_note === "1") featureLines.push("• برگرداندن ویدیوی مناسب به شکل پیام ویدیویی دایره‌ای");
     // The voice button shows only where the panel may use it, so a free panel
     // never gets a button that ends in "paid only".
     const voice = await ttsAllowed(env, settings, { botId, chatId, businessUserId: from?.id || 0 });
     const features =
-      (featureLines.length ? "\n\n✨ من این کارها را انجام می‌دهم:\n" + featureLines.join("\n") + "\n\n" : "\n\n") +
-      `دستورها: ${userCommands(settings).map((item) => "/" + item.command).join(" · ")}` +
-      (siteUrlFrom(settings) ? `\n🌐 سایت: ${siteUrlFrom(settings)}` : "");
+      "\n\nدستورها: " + userCommands(settings).map((item) => "/" + item.command).join(" · ") +
+      (voice ? "\n🎙 ویس از متن: /voice" : "") +
+      (siteUrlFrom(settings) ? `\n🌐 ${siteUrlFrom(settings)}` : "");
     await sendAndStore(env, chatId, `${intro}${features}`, "out", null, {
       botId,
       token,
