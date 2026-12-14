@@ -151,8 +151,12 @@ const DEFAULTS = {
   bot_description:
     "ربات منشی: پاسخ خودکار، ساعات کاری، قواعد پاسخ کلیدواژه‌ای و پنل مدیریت خصوصی.",
   bot_commands: JSON.stringify([
-    { command: "start", description: "شروع و خوش‌آمدگویی" },
-    { command: "help", description: "راهنمای استفاده" },
+    { command: "start", description: "شروع و منوی اصلی" },
+    { command: "help", description: "راهنمای کامل قابلیت‌ها" },
+    { command: "id", description: "شناسهٔ تلگرام من" },
+    { command: "subscribe", description: "تمدید اشتراک با f-coin" },
+    { command: "redeem", description: "استفاده از کد هدیه" },
+    { command: "fcoin", description: "موجودی f-coin" },
   ]),
   away_until: "0",
   webhook_secret: "",
@@ -2796,6 +2800,9 @@ async function handleAdminMessage(env, settings, message, text, ctx = {}) {
     case "/menu":
       await tg(env, "sendMessage", { chat_id: chatId, text: "🪟 پنل مدیریت", reply_markup: adminPanelKeyboard() }, ctx.token || null);
       return;
+    case "/help":
+      reply = botHelpText(settings, { chatId, voice: settings.feature_tts === "1" });
+      break;
     case "/id":
       reply =
         `🆔 شناسه گفتگوی شما:\n${chatId}\n\n` +
@@ -3090,6 +3097,123 @@ function saleMenuKeyboard(settings) {
   return { inline_keyboard: rows };
 }
 
+/* ------------------------------------------------------------------ */
+/* command menu and help                                               */
+/* ------------------------------------------------------------------ */
+
+/* Every command `handleAdminMessage` really answers, with a short label. */
+const ADMIN_COMMANDS = [
+  { command: "panel", description: "پنل مدیریت و دکمه‌ها" },
+  { command: "stats", description: "آمار منشی" },
+  { command: "sales", description: "درخواست‌های اشتراک" },
+  { command: "on", description: "روشن کردن منشی" },
+  { command: "off", description: "خاموش کردن منشی" },
+  { command: "away", description: "حالت سکوت ۴ ساعته" },
+  { command: "back", description: "پایان سکوت" },
+  { command: "scope", description: "همه یا فقط تأییدشده‌ها" },
+  { command: "approve", description: "تأیید مخاطب: /approve <id>" },
+  { command: "unapprove", description: "لغو تأیید: /unapprove <id>" },
+  { command: "block", description: "مسدود کردن مخاطب: /block <id>" },
+  { command: "unblock", description: "رفع مسدودی: /unblock <id>" },
+  { command: "inbox", description: "آخرین پیام‌های کاربران" },
+  { command: "digest", description: "گزارش روزانهٔ منشی" },
+  { command: "cleanup", description: "پاک‌سازی چت‌های بی‌کار" },
+  { command: "bots", description: "فهرست ربات‌ها" },
+  { command: "newbot", description: "ساخت ربات: /newbot <token>" },
+  { command: "delbot", description: "حذف ربات: /delbot <id>" },
+  { command: "id", description: "شناسهٔ این گفتگو" },
+];
+
+/* The list a normal user sees: what the bot answers in a private chat. */
+function userCommands(settings) {
+  const list = [
+    { command: "start", description: "شروع و منوی اصلی" },
+    { command: "help", description: "راهنمای کامل قابلیت‌ها" },
+  ];
+  if (settings?.feature_tts === "1") list.push({ command: "voice", description: "تبدیل متن به صدا" });
+  list.push(
+    { command: "id", description: "شناسهٔ تلگرام من" },
+    { command: "subscribe", description: "تمدید اشتراک با f-coin" },
+    { command: "redeem", description: "استفاده از کد هدیه" },
+    { command: "fcoin", description: "موجودی f-coin" }
+  );
+  return list;
+}
+
+/* A list the owner typed in the panel, and the shipped one, are different
+ * things: only the second follows the switches. */
+const LEGACY_BOT_COMMANDS = JSON.stringify([
+  { command: "start", description: "شروع و خوش‌آمدگویی" },
+  { command: "help", description: "راهنمای استفاده" },
+]);
+
+function menuCommandsFor(settings) {
+  let stored = [];
+  try {
+    stored = JSON.parse(settings?.bot_commands || "[]");
+  } catch {
+    stored = [];
+  }
+  const raw = JSON.stringify(stored);
+  if (Array.isArray(stored) && stored.length && raw !== DEFAULTS.bot_commands && raw !== LEGACY_BOT_COMMANDS) {
+    return stored;
+  }
+  return userCommands(settings);
+}
+
+/* Push the menu to Telegram: the user list for everyone, the admin list for
+ * the owner's chat only. */
+async function syncBotCommands(env, settings, token) {
+  if (!settings) return { ok: false, skipped: true, summary: "تنظیمات پیدا نشد" };
+  if (settings.feature_commands !== "1") return { ok: false, skipped: true, summary: "دستورها خاموش است" };
+  if (!token) return { ok: false, skipped: true, summary: "توکن ربات ثبت نشده" };
+  const users = menuCommandsFor(settings);
+  const parts = [];
+  const run = async (commands, scope) => {
+    const payload = scope ? { commands, scope } : { commands };
+    const result = await tg(env, "setMyCommands", payload, token);
+    parts.push(`${scope ? "admin" : "all"}:${commands.length}${result.ok ? "" : " (خطا)"}`);
+    return result;
+  };
+  const main = await run(users, null);
+  let adminOk = true;
+  const adminId = Number(String(settings.admin_chat_id || "").trim()) || 0;
+  if (adminId > 0) adminOk = !!(await run(ADMIN_COMMANDS, { type: "chat", chat_id: adminId })).ok;
+  return {
+    ok: !!main.ok && adminOk,
+    simulated: !!main.simulated,
+    commandCount: users.length,
+    summary: parts.join(" · "),
+  };
+}
+
+/* One help text for every branch, so a feature that is on is also listed. */
+function botHelpText(settings, { chatId = 0, voice = false, site = "", sales = false } = {}) {
+  const isAdmin = String(chatId) === String(settings.admin_chat_id || "");
+  const lines = [
+    "راهنمای منشی 📘",
+    "",
+    "✨ قابلیت‌های روشن:",
+    "• پاسخ خودکار با قواعد کلیدواژه‌ای",
+    "• رعایت ساعات کاری و حالت سکوت",
+    "• ثبت همهٔ گفتگوها در پنل",
+  ];
+  if (settings.feature_notify === "1") lines.push("• اعلان پیام جدید به مدیر");
+  if (voice) lines.push("• ساخت ویس از متن با /voice");
+  if (settings.feature_video_note === "1") lines.push("• برگرداندن ویدیوی مناسب به شکل پیام ویدیویی دایره‌ای");
+  if (settings.feature_bio_clock === "1") lines.push("• نمایش ساعت در بیو");
+  lines.push("", "دستورها:");
+  for (const item of userCommands(settings)) lines.push(`/${item.command} — ${item.description}`);
+  if (isAdmin) {
+    lines.push("", "دستورهای مدیر (فقط همین گفتگو):");
+    for (const item of ADMIN_COMMANDS) lines.push(`/${item.command} — ${item.description}`);
+  }
+  lines.push("", "📊 آمار مصرف، پشتیبان‌گیری خودکار و ورود دومرحله‌ای در پنل خصوصی است.");
+  if (sales) lines.push("", "خرید و تمدید اشتراک از همین منو انجام می‌شود.");
+  if (site) lines.push("🌐 سایت: " + site);
+  return lines.join("\n");
+}
+
 function featuresText() {
   return (
     "🧠 کاری که برات انجام می‌دم:\n\n" +
@@ -3136,7 +3260,10 @@ async function sendSaleMenu(env, chatId, token, settings, extra = "") {
     "اگر می‌خوای اشتراک بگیری، از دکمهٔ پایین شروع کن. " +
     (Boolean(String(settings?.admin_chat_id || "").trim())
       ? "رسیدت را که فرستادی، خودم می‌برم برای مدیر و بعد از تأیید، پنل و رباتت فعال می‌شه."
-      : "رسیدت را که فرستادی، ثبت می‌شه؛ اما ارسال به مدیر هنوز فعال نیست.");
+      : "رسیدت را که فرستادی، ثبت می‌شه؛ اما ارسال به مدیر هنوز فعال نیست.") +
+    "\n\nدستورها: /help راهنما" +
+    (settings?.feature_tts === "1" ? " · /voice ساخت ویس از متن" : "") +
+    " · /id شناسهٔ من";
   await tg(
     env,
     "sendMessage",
@@ -4376,12 +4503,14 @@ async function handleTelegramUpdate(env, update, ctx = {}) {
     featureLines.push("• ثبت همهٔ گفتگوها برای پیگیری در پنل");
     if (settings.feature_notify === "1") featureLines.push("• اعلان پیام جدید به مدیر");
     if (settings.feature_bio_clock === "1") featureLines.push("• نمایش ساعت در بیو");
+    if (settings.feature_tts === "1") featureLines.push("• ساخت ویس از متن با /voice");
+    if (settings.feature_video_note === "1") featureLines.push("• برگرداندن ویدیوی مناسب به شکل پیام ویدیویی دایره‌ای");
     // The voice button shows only where the panel may use it, so a free panel
     // never gets a button that ends in "paid only".
     const voice = await ttsAllowed(env, settings, { botId, chatId, businessUserId: from?.id || 0 });
     const features =
       (featureLines.length ? "\n\n✨ من این کارها را انجام می‌دهم:\n" + featureLines.join("\n") + "\n\n" : "\n\n") +
-      `دستورها: /help راهنما${voice ? " · /voice تبدیل متن به صدا" : ""} · /id شناسهٔ گفتگو` +
+      `دستورها: ${userCommands(settings).map((item) => "/" + item.command).join(" · ")}` +
       (siteUrlFrom(settings) ? `\n🌐 سایت: ${siteUrlFrom(settings)}` : "");
     await sendAndStore(env, chatId, `${intro}${features}`, "out", null, {
       botId,
@@ -4397,9 +4526,7 @@ async function handleTelegramUpdate(env, update, ctx = {}) {
       await sendAndStore(
         env,
         chatId,
-        featuresText() +
-          "\n\nدستورها:\n/start منو و خرید اشتراک\n/help همین راهنما\n/id شناسهٔ تلگرام تو" +
-          (site ? `\n🌐 سایت: ${site}` : ""),
+        botHelpText(settings, { chatId, voice: false, site, sales: true }),
         "out",
         null,
         { botId, token }
@@ -4410,16 +4537,7 @@ async function handleTelegramUpdate(env, update, ctx = {}) {
     await sendAndStore(
       env,
       chatId,
-      "راهنمای منشی 📘\n\n" +
-        "من این کارها را انجام می‌دهم:\n" +
-        "• پاسخ خودکار به پیام‌ها با قواعد کلیدواژه‌ای\n" +
-        "• رعایت ساعات کاری و حالت سکوت\n" +
-        "• ثبت همهٔ گفتگوها در پنل\n" +
-        "• اعلان پیام جدید به مدیر\n" +
-        "• گزارش آمار با /stats\n\n" +
-        `دستورها: /start شروع، /help همین راهنما، ${voice ? "/voice تبدیل متن به صدا، " : ""}/id شناسهٔ گفتگو.\n` +
-        "برای تنظیم متن‌ها، قواعد و ساعات کاری از پنل استفاده کنید." +
-        (site ? `\n🌐 سایت: ${site}` : ""),
+      botHelpText(settings, { chatId, voice, site }),
       "out",
       null,
       { botId, token, replyMarkup: voice ? { inline_keyboard: [[VOICE_BUTTON]] } : null }
@@ -5500,6 +5618,16 @@ async function adminSaveSettings(request, env) {
   }
   const patch = sanitizeSettings(input);
   const settings = await saveSettings(env, patch);
+  const menuKeys = ["feature_tts", "feature_commands", "bot_commands", "admin_chat_id", "feature_video_note"];
+  if (menuKeys.some((key) => key in patch)) {
+    // A switch that changes the menu is applied straight away, so the owner
+    // never has to press "refresh" after turning a feature on or off.
+    try {
+      await syncBotCommands(env, settings, await resolveMainBotToken(env));
+    } catch {
+      /* a menu refresh must never fail the save */
+    }
+  }
   await logAudit(env, "settings.update", Object.keys(patch).join(", "), clientIp(request));
   const { webhook_secret, session_epoch, main_bot_token, ...safe } = settings;
   const dbToken = String(main_bot_token || "").trim();
@@ -10826,13 +10954,9 @@ async function adminBotConnect(request, env) {
   const username = me.ok ? me.result?.username || "" : "";
   if (username) await saveSettings(env, { bot_username: username });
 
-  let commands = [];
-  try {
-    commands = JSON.parse((await getSettings(env)).bot_commands || "[]");
-  } catch {
-    commands = [];
-  }
-  if (commands.length) await tg(env, "setMyCommands", { commands });
+  // The menu follows the switches: voice appears when TTS is on, the admin
+  // list appears only in the owner's chat.
+  await syncBotCommands(env, await getSettings(env), await resolveMainBotToken(env));
 
   await logAudit(env, "bot.connect", username || "connected", ip);
   return json({ ok: true, simulated: false, username, webhookUrl });
@@ -10922,7 +11046,7 @@ async function adminBotProfile(request, env) {
     ["setMyShortDescription", { short_description: about }],
     ["setChatMenuButton", { menu_button: { type: "commands" } }],
   ];
-  if (commands.length && (await getSettings(env)).feature_commands === "1") calls.push(["setMyCommands", { commands }]);
+
 
   for (const [method, payload] of calls) {
     const result = await tg(env, method, payload);
@@ -10934,6 +11058,12 @@ async function adminBotProfile(request, env) {
     });
   }
 
+  const menu = await syncBotCommands(env, await getSettings(env), await resolveMainBotToken(env));
+  // A skipped sync (no token, commands off) must not turn the whole reply from
+  // "simulated" into "live".
+  if (!menu.skipped) {
+    results.push({ method: "setMyCommands", ok: !!menu.ok, simulated: !!menu.simulated, description: menu.summary || "" });
+  }
   await logAudit(env, "bot.profile", Object.keys(filtered).join(", "), clientIp(request));
   const simulated = results.every((item) => item.simulated);
   return json({ ok: true, simulated, results });
