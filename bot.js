@@ -8102,7 +8102,14 @@ async function synthesizeSpeech(env, text, voice, settings = {}) {
   const speed = Number(settings.tts_speed ?? 0);
   const gender = String(settings.tts_gender || "female").trim().toLowerCase();
   const speedFactor = 1 + (Number.isFinite(speed) ? speed : 0) / 100;
-  return synthesizeOffline(env, text, { speed: speedFactor, gender, lang: "fa" });
+  // Infer language from the legacy tts_voice value (e.g. "fa-IR-...", "en-US-...").
+  let lang = "fa";
+  const v = String(settings.tts_voice || "").trim().toLowerCase();
+  const m = v.match(/^([a-z]{2})/);
+  if (m) lang = m[1];
+  // Timezone fallback for Persian users who never changed the voice.
+  if (lang === "en" && String(settings.timezone || "").startsWith("Asia/Tehran")) lang = "fa";
+  return synthesizeOffline(env, text, { speed: speedFactor, gender, lang });
 }
 
 /* Telegram rejects a data: URI or a provider link inside the JSON body, so the

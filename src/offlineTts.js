@@ -30,14 +30,26 @@ async function ensureLoaded(env) {
   return cache;
 }
 
+const BUNDLED_LANGS = new Set(["af","am","an","ar","as","az","bg","bn","bpy","bs","ca","cs","cy","da","de","el","en","eo","es","et","fa","fi","fr","fr-BE","fr-CH","ga","gd","gn","grc","gu","hak","hi","hr","ht","hu","hy","hyw","ia","id","is","it","ja","jbo","ka","kk","kl","kn","ko","kok","ku","ky","la","lfn","lt","lv","mi","mk","ml","mr","ms","mt","my","nb","ne","nl","om","or","pa","pap","pl","pt","pt-BR","quc","ro","ru","sd","shn","si","sk","sl","sq","sr","sv","sw","ta","te","tn","tr","tt","ur","vi","yue"]);
+
 function voiceFor(lang, gender) {
-  const l = String(lang || "en").toLowerCase().slice(0, 2);
-  if (l === "fa") return "fa";
-  const g = String(gender || "female").toLowerCase();
-  if (g === "male") return "en+m3";
-  if (g === "boy") return "en+m7";
-  if (g === "girl") return "en+f4";
-  return "en+f3";
+  const raw = String(lang || "en").trim();
+  const l = raw.toLowerCase();
+  const code = l.slice(0, 2);
+  // Map common 2-letter codes; prefer the full tag if bundled.
+  let voice = null;
+  if (BUNDLED_LANGS.has(l)) voice = l;
+  else if (BUNDLED_LANGS.has(code)) voice = code;
+  else voice = "en";
+  // Gender variants only exist for English in this bundle.
+  if (voice === "en" || voice === "en-us" || voice.startsWith("en")) {
+    const g = String(gender || "female").toLowerCase();
+    if (g === "male") return "en+m3";
+    if (g === "boy") return "en+m7";
+    if (g === "girl") return "en+f4";
+    return "en+f3";
+  }
+  return voice;
 }
 
 export async function synthesizeOffline(env, text, opts = {}) {
