@@ -228,6 +228,7 @@ const DEFAULTS = {
   feature_video_note: "1",
   tts_voice: "en-US-AvaMultilingualNeural",
   tts_speed: "0",
+  tts_pitch: "0",
   tts_gender: "female",
   voice_clone_url: "",
   voice_clone_key: "",
@@ -4736,6 +4737,12 @@ function sanitizeSettings(input) {
     out.tts_speed = String(Math.round(value));
   }
 
+  if (input.tts_pitch !== undefined) {
+    const value = Number(input.tts_pitch);
+    if (!Number.isFinite(value) || value < -50 || value > 50) throw new ApiError(400, "زیر و بمی صدا باید بین -50 تا 50 باشد.");
+    out.tts_pitch = String(Math.round(value));
+  }
+
   if (input.tts_gender !== undefined) {
     const value = String(input.tts_gender || "").trim().toLowerCase();
     if (!["female", "male", "boy", "girl"].includes(value)) throw new ApiError(400, "جنسیت صدا نامعتبر است.");
@@ -8100,6 +8107,7 @@ async function ttsResponseBytes(result) {
 async function synthesizeSpeech(env, text, voice, settings = {}) {
   // Dedicated offline TTS: bundled espeak-ng (no external services, no AI).
   const speed = Number(settings.tts_speed ?? 0);
+  const pitch = Number(settings.tts_pitch ?? 0);
   const gender = String(settings.tts_gender || "female").trim().toLowerCase();
   const speedFactor = 1 + (Number.isFinite(speed) ? speed : 0) / 100;
   // Infer language from the legacy tts_voice value (e.g. "fa-IR-...", "en-US-...").
@@ -8109,7 +8117,7 @@ async function synthesizeSpeech(env, text, voice, settings = {}) {
   if (m) lang = m[1];
   // Timezone fallback for Persian users who never changed the voice.
   if (lang === "en" && String(settings.timezone || "").startsWith("Asia/Tehran")) lang = "fa";
-  return synthesizeOffline(env, text, { speed: speedFactor, gender, lang });
+  return synthesizeOffline(env, text, { speed: speedFactor, gender, lang, pitch: Number.isFinite(pitch) ? pitch : 0 });
 }
 
 /* Telegram rejects a data: URI or a provider link inside the JSON body, so the

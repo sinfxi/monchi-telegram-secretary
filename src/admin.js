@@ -1335,6 +1335,7 @@ function renderSettings() {
   setSwitch($("#videoNoteToggle"), settings.feature_video_note === "1");
   if ($("#ttsGender")) $("#ttsGender").value = settings.tts_gender || "female";
   if ($("#ttsSpeed")) $("#ttsSpeed").value = settings.tts_speed || "0";
+  if ($("#ttsPitch")) $("#ttsPitch").value = settings.tts_pitch || "0";
   if ($("#ttsStyle")) $("#ttsStyle").value = settings.tts_style || "friendly";
   if ($("#ttsVoice")) $("#ttsVoice").value = settings.tts_voice || "en-US-AvaMultilingualNeural";
   if ($("#voiceCloneUrl")) $("#voiceCloneUrl").value = settings.voice_clone_url || "";
@@ -1838,8 +1839,9 @@ $("#settingsForm").addEventListener("submit", (event) => {
     typing_indicator: $("#typingToggle").getAttribute("aria-pressed") === "true" ? "1" : "0",
      feature_tts: $("#ttsToggle").getAttribute("aria-pressed") === "true" ? "1" : "0",
    feature_video_note: $("#videoNoteToggle").getAttribute("aria-pressed") === "true" ? "1" : "0",
-             tts_voice: $("#ttsVoice")?.value || "en-US-AvaMultilingualNeural",
-     tts_gender: $("#ttsGender")?.value || "female",
+                   tts_voice: $("#ttsVoice")?.value || "en-US-AvaMultilingualNeural",
+      tts_pitch: $("#ttsPitch")?.value || "0",
+      tts_gender: $("#ttsGender")?.value || "female",
      voice_clone_url: $("#voiceCloneUrl")?.value || "",
      voice_clone_key: $("#voiceCloneKey")?.value || "",
      video_convert_url: $("#videoConvertUrl")?.value || "",
