@@ -1013,6 +1013,16 @@ async function loadUsageStats() {
 const _refreshUsageBtn = $("#refreshUsageStats");
 if (_refreshUsageBtn) _refreshUsageBtn.addEventListener("click", () => loadUsageStats());
 
+const _runBackupBtn = $("#runBackupBtn");
+if (_runBackupBtn) _runBackupBtn.addEventListener("click", async () => {
+  const status = $("#backupStatus");
+  if (status) status.textContent = "در حال پشتیبان‌گیری…";
+  try {
+    const data = await api("/api/admin/backup/run", { method: "POST" });
+    if (status) status.textContent = data.skipped ? "امروز قبلاً انجام شده." : `انجام شد: ${data.tables} جدول · ${data.rows} ردیف · ${data.bytes} بایت`;
+  } catch (e) { if (status) status.textContent = "خطا: " + (e.message || e); }
+});
+
 async function loadAudit() {
   const data = await api("/api/admin/audit", { cacheTtl: 30000 });
   const list = $("#auditList");

@@ -11749,6 +11749,7 @@ async function handleAdminApi(request, env, url, session = null, ctx = null) {
     return adminAnalyticsExport(request, env, url);
   }
   if (path === "/api/admin/cache" && method === "GET") return json({ ok: true, ...runtimeCacheStats() });
+  if (path === "/api/admin/backup/run" && method === "POST") return json(await runDailyBackup(env));
   if (path === "/api/admin/cache/clear" && method === "POST") {
     const epoch = await clearRuntimeCaches(env);
     await logAudit(env, "cache.clear", "all", clientIp(request));
