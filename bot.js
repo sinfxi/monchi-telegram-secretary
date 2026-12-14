@@ -8264,8 +8264,6 @@ async function handleVideoToNote(env, { settings, chatId, message, from, botId, 
   }
   const bytes = await downloadTelegramFile(env, resolvedToken, video.file_id);
   if (!bytes) return false;
-  // Keep admin inbox forwarding working even though we handled the video.
-  try { await notifyAdmin(env, settings, message.from, chatId, "🎬 ویدیو", { message, botId, token: resolvedToken }); } catch (e) {}
   const mime = video.mime_type || "video/mp4";
   const form = new FormData();
   form.append("chat_id", String(chatId));
