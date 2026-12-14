@@ -37,7 +37,6 @@ scripts/_demo-check.mjs
 scripts/clean-startall-ui.mjs
 
 scripts/patch-*
-scripts/*-test.mjs
 scripts/bundle-espeak.cjs
 scripts/patch_*
 settings.json

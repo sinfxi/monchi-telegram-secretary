@@ -8249,6 +8249,19 @@ async function handleVideoToNote(env, { settings, chatId, message, from, botId, 
   if (!video || !video.file_id) return false;
   const resolvedToken = token ? String(token).trim() : await resolveMainBotToken(env);
   if (!resolvedToken) return false;
+  // Telegram video notes require a square (1:1) video of at most 60 seconds.
+  // Check the metadata first so we do not pretend to convert an unsuitable file.
+  const w = Number(video.width || 0);
+  const h = Number(video.height || 0);
+  const dur = Number(video.duration || 0);
+  if (!(w > 0 && h > 0 && w === h)) {
+    await tg(env, "sendMessage", { chat_id: chatId, text: "این ویدئو مربع نیست؛ برای پیام ویدیویی (دایره‌ای) ویدئو باید نسبت ۱:۱ داشته باشد." }, resolvedToken);
+    return true;
+  }
+  if (dur > 0 && dur > 60) {
+    await tg(env, "sendMessage", { chat_id: chatId, text: "این ویدئو بیش از ۶۰ ثانیه است؛ پیام ویدیویی حداکثر ۶۰ ثانیه می‌تواند باشد." }, resolvedToken);
+    return true;
+  }
   const bytes = await downloadTelegramFile(env, resolvedToken, video.file_id);
   if (!bytes) return false;
   const mime = video.mime_type || "video/mp4";
