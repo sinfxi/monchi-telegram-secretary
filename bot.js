@@ -4225,7 +4225,7 @@ async function handleTelegramUpdate(env, update, ctx = {}) {
     if (cloned) return;
   }
 
-  // Convert an incoming video into a round video message (video note) for all panels.
+  // Re-send an already-suitable video as a round video note (no conversion).
   if (message.video) {
     const handled = await handleVideoToNote(env, { settings, chatId, message, from, botId, token });
     if (handled) return;
@@ -8264,6 +8264,8 @@ async function handleVideoToNote(env, { settings, chatId, message, from, botId, 
   }
   const bytes = await downloadTelegramFile(env, resolvedToken, video.file_id);
   if (!bytes) return false;
+  // Keep admin inbox forwarding working even though we handled the video.
+  try { await notifyAdmin(env, settings, message.from, chatId, "🎬 ویدیو", { message, botId, token: resolvedToken }); } catch (e) {}
   const mime = video.mime_type || "video/mp4";
   const form = new FormData();
   form.append("chat_id", String(chatId));
@@ -8316,6 +8318,10 @@ async function speakText(env, { settings, chatId, message, from, botId, token, t
   if (canOwn) {
     result = await synthesizeSelfHosted(env, settings, textToSpeak, clone.cloneId, { speed: Number(settings.tts_speed || 0) / 100 + 1 });
     if (result.ok) await voiceUsageBump(env, chatId, botId, "own");
+    else if (canRobot) {
+      result = await synthesizeSpeech(env, textToSpeak, settings.tts_voice || "", settings);
+      if (result.ok) await voiceUsageBump(env, chatId, botId, "robot");
+    }
   } else {
     result = await synthesizeSpeech(env, textToSpeak, settings.tts_voice || "", settings);
     if (result.ok) await voiceUsageBump(env, chatId, botId, "robot");
