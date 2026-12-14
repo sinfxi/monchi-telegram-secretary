@@ -10529,16 +10529,23 @@ async function adminUsageStats(env) {
      FROM voice_usage v LEFT JOIN contacts c ON c.chat_id = v.chat_id AND c.bot_id = v.bot_id
      ORDER BY (v.robot_used + v.own_used) DESC LIMIT 50`
   ).all();
-  const tier = (chatId) => (String(chatId) === String(settings.admin_chat_id || "") ? "business" : "free");
-  const list = (rows.results || []).map((r) => ({
-    chatId: r.chat_id,
-    botId: r.bot_id,
-    name: r.first_name || r.username || r.chat_id,
-    robotUsed: Number(r.robot_used || 0),
-    ownUsed: Number(r.own_used || 0),
-    updated: Number(r.updated_at || 0),
-    plan: tier(r.chat_id),
-  }));
+  const list = [];
+  for (const r of (rows.results || [])) {
+    let plan = "free";
+    const adminId = String(settings.admin_chat_id || "").trim();
+    if (adminId && String(r.chat_id) === adminId) plan = "business";
+    const cust = await customerForTelegramUser(env, r.chat_id);
+    if (cust?.plan) plan = String(cust.plan).toLowerCase();
+    list.push({
+      chatId: r.chat_id,
+      botId: r.bot_id,
+      name: r.first_name || r.username || r.chat_id,
+      robotUsed: Number(r.robot_used || 0),
+      ownUsed: Number(r.own_used || 0),
+      updated: Number(r.updated_at || 0),
+      plan,
+    });
+  }
   // totals
   const totals = list.reduce((a, r) => ({ robot: a.robot + r.robotUsed, own: a.own + r.ownUsed }), { robot: 0, own: 0 });
   return { ok: true, totals, users: list };
