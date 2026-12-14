@@ -3102,42 +3102,79 @@ function saleMenuKeyboard(settings) {
 /* ------------------------------------------------------------------ */
 
 /* Every command `handleAdminMessage` really answers, with a short label. */
+/* One icon per command, for the help text and the Telegram menu. */
+const COMMAND_EMOJI = {
+  start: "🚀",
+  help: "❓",
+  voice: "🎙",
+  id: "🆔",
+  subscribe: "💳",
+  redeem: "🎁",
+  fcoin: "🪙",
+  panel: "🪟",
+  stats: "📊",
+  sales: "🧾",
+  on: "✅",
+  off: "⛔",
+  away: "🌙",
+  back: "☀️",
+  scope: "🎯",
+  approve: "👍",
+  unapprove: "👎",
+  block: "🚫",
+  unblock: "♻️",
+  inbox: "📥",
+  digest: "📨",
+  cleanup: "🧹",
+  bots: "🤖",
+  newbot: "➕",
+  delbot: "🗑",
+};
+
 const ADMIN_COMMANDS = [
-  { command: "panel", description: "پنل مدیریت و دکمه‌ها" },
-  { command: "stats", description: "آمار منشی" },
-  { command: "sales", description: "درخواست‌های اشتراک" },
-  { command: "on", description: "روشن کردن منشی" },
-  { command: "off", description: "خاموش کردن منشی" },
-  { command: "away", description: "حالت سکوت ۴ ساعته" },
-  { command: "back", description: "پایان سکوت" },
-  { command: "scope", description: "همه یا فقط تأییدشده‌ها" },
-  { command: "approve", description: "تأیید مخاطب: /approve <id>" },
-  { command: "unapprove", description: "لغو تأیید: /unapprove <id>" },
-  { command: "block", description: "مسدود کردن مخاطب: /block <id>" },
-  { command: "unblock", description: "رفع مسدودی: /unblock <id>" },
-  { command: "inbox", description: "آخرین پیام‌های کاربران" },
-  { command: "digest", description: "گزارش روزانهٔ منشی" },
-  { command: "cleanup", description: "پاک‌سازی چت‌های بی‌کار" },
-  { command: "bots", description: "فهرست ربات‌ها" },
-  { command: "newbot", description: "ساخت ربات: /newbot <token>" },
-  { command: "delbot", description: "حذف ربات: /delbot <id>" },
-  { command: "id", description: "شناسهٔ این گفتگو" },
+  { command: "panel", description: "🪟 پنل مدیریت و دکمه‌ها" },
+  { command: "stats", description: "📊 آمار منشی" },
+  { command: "sales", description: "🧾 درخواست‌های اشتراک" },
+  { command: "on", description: "✅ روشن کردن منشی" },
+  { command: "off", description: "⛔ خاموش کردن منشی" },
+  { command: "away", description: "🌙 حالت سکوت ۴ ساعته" },
+  { command: "back", description: "☀️ پایان سکوت" },
+  { command: "scope", description: "🎯 همه یا فقط تأییدشده‌ها" },
+  { command: "approve", description: "👍 تأیید مخاطب: /approve <id>" },
+  { command: "unapprove", description: "👎 لغو تأیید: /unapprove <id>" },
+  { command: "block", description: "🚫 مسدود کردن مخاطب: /block <id>" },
+  { command: "unblock", description: "♻️ رفع مسدودی: /unblock <id>" },
+  { command: "inbox", description: "📥 آخرین پیام‌های کاربران" },
+  { command: "digest", description: "📨 گزارش روزانهٔ منشی" },
+  { command: "cleanup", description: "🧹 پاک‌سازی چت‌های بی‌کار" },
+  { command: "bots", description: "🤖 فهرست ربات‌ها" },
+  { command: "newbot", description: "➕ ساخت ربات: /newbot <token>" },
+  { command: "delbot", description: "🗑 حذف ربات: /delbot <id>" },
+  { command: "id", description: "🆔 شناسهٔ این گفتگو" },
 ];
 
 /* The list a normal user sees: what the bot answers in a private chat. */
 function userCommands(settings) {
   const list = [
-    { command: "start", description: "شروع و منوی اصلی" },
-    { command: "help", description: "راهنمای کامل قابلیت‌ها" },
+    { command: "start", description: "🚀 شروع و منوی اصلی" },
+    { command: "help", description: "❓ راهنمای کامل قابلیت‌ها" },
   ];
-  if (settings?.feature_tts === "1") list.push({ command: "voice", description: "تبدیل متن به صدا" });
+  if (settings?.feature_tts === "1") list.push({ command: "voice", description: "🎙 تبدیل متن به صدا" });
   list.push(
-    { command: "id", description: "شناسهٔ تلگرام من" },
-    { command: "subscribe", description: "تمدید اشتراک با f-coin" },
-    { command: "redeem", description: "استفاده از کد هدیه" },
-    { command: "fcoin", description: "موجودی f-coin" }
+    { command: "id", description: "🆔 شناسهٔ تلگرام من" },
+    { command: "subscribe", description: "💳 تمدید اشتراک با f-coin" },
+    { command: "redeem", description: "🎁 استفاده از کد هدیه" },
+    { command: "fcoin", description: "🪙 موجودی f-coin" }
   );
   return list;
+}
+
+/* Three commands per row keep the help short and readable. */
+function commandLines(commands) {
+  const parts = commands.map((item) => `${COMMAND_EMOJI[item.command] || "▫️"} /${item.command}`);
+  const rows = [];
+  for (let i = 0; i < parts.length; i += 3) rows.push(parts.slice(i, i + 3).join(" · "));
+  return rows.join("\n");
 }
 
 /* A list the owner typed in the panel, and the shipped one, are different
@@ -3190,29 +3227,27 @@ async function syncBotCommands(env, settings, token) {
 /* One help text for every branch, so a feature that is on is also listed. */
 function botHelpText(settings, { chatId = 0, voice = false, site = "", sales = false } = {}) {
   const isAdmin = String(chatId) === String(settings.admin_chat_id || "");
-  const lines = ["راهنمای منشی 📘", ""];
-  lines.push("دستورها: " + userCommands(settings).map((item) => "/" + item.command).join(" · "));
+  const lines = ["🤖 منشی — راهنمای کوتاه", "", "🎛 دستورهای تو"];
+  lines.push(commandLines(userCommands(settings)));
   if (isAdmin) {
-    lines.push(
-      "مدیر: " + ADMIN_COMMANDS.map((item) => "/" + item.command).join(" · ")
-    );
+    lines.push("", "🛡 دستورهای مدیر");
+    lines.push(commandLines(ADMIN_COMMANDS));
   }
-  if (sales) lines.push("خرید و تمدید اشتراک از دکمه‌های همین منو.");
+  if (sales) lines.push("", "🛒 خرید و تمدید از دکمه‌های همین منو انجام می‌شود.");
   if (site) lines.push("🌐 " + site);
   return lines.join("\n");
 }
 
 function featuresText() {
   return (
-    "🧠 کاری که برات انجام می‌دم:\n\n" +
-    "• خودکار جواب می‌دم — به سوال‌های تکراری، با قواعدی که خودت می‌نویسی\n" +
-    "• ساعت کاری می‌فهمم — داخلش تأیید می‌فرستم، بیرونش محترمانه می‌گم نیستی\n" +
-    "• با هویت خودت جواب می‌دم — از طریق Telegram Business، نه به اسم یک ربات غریبه\n" +
-    "• هیچ پیامی گم نمی‌شه — همه‌چیز در پنل، مرتب و قابل جواب دادن\n" +
-    "• آمار واقعی — چند پیام، چند پاسخ خودکار، چند گفتگوی باز\n" +
-    "• چند ربات و چند اپراتور — اگر کسب‌وکارت بزرگ شد، پلن را بالا ببر\n" +
-    "• کلیدهای هوش مصنوعی پشت سر هم — یکی از کار افتاد، پاسخ با کلید بعدی ادامه پیدا می‌کند\n\n" +
-    "رک بگم: این ربات جای تو را نمی‌گیره؛ فقط کارهای تکراری را برمی‌داره تا وقتی مشتری جدی آمد، خودت جواب بدی."
+    "✨ کاری که برایت انجام می‌دهم:\n\n" +
+    "🤖 خودکار جواب می‌دهم — به سؤال‌های تکراری، با قواعدی که خودت می‌نویسی\n" +
+    "🕘 ساعت کاری می‌فهمم — داخلش تأیید می‌فرستم، بیرونش محترمانه می‌گویم نیستی\n" +
+    "💬 با هویت خودت جواب می‌دهم — از طریق Telegram Business\n" +
+    "🗂 هیچ پیامی گم نمی‌شود — همه‌چیز در پنل، مرتب و قابل جواب\n" +
+    "📊 آمار واقعی — چند پیام، چند پاسخ خودکار، چند گفتگوی باز\n" +
+    "🚀 چند ربات و چند اپراتور — اگر کسب‌وکارت بزرگ شد، پلن را بالا ببر\n\n" +
+    "🎯 این ربات جای تو را نمی‌گیرد؛ کارهای تکراری را برمی‌دارد تا وقتی مشتری جدی آمد، خودت جواب بدهی."
   );
 }
 
@@ -3249,8 +3284,8 @@ async function sendSaleMenu(env, chatId, token, settings, extra = "") {
     (Boolean(String(settings?.admin_chat_id || "").trim())
       ? "رسیدت را که فرستادی، خودم می‌برم برای مدیر و بعد از تأیید، پنل و رباتت فعال می‌شه."
       : "رسیدت را که فرستادی، ثبت می‌شه؛ اما ارسال به مدیر هنوز فعال نیست.") +
-    "\n\n/help راهنما · /id شناسهٔ من" +
-    (settings?.feature_tts === "1" ? " · /voice ویس" : "");
+    "\n\n🎛 /help راهنما · 🆔 /id شناسهٔ من" +
+    (settings?.feature_tts === "1" ? " · 🎙 /voice" : "");
   await tg(
     env,
     "sendMessage",
@@ -4487,10 +4522,16 @@ async function handleTelegramUpdate(env, update, ctx = {}) {
     // The voice button shows only where the panel may use it, so a free panel
     // never gets a button that ends in "paid only".
     const voice = await ttsAllowed(env, settings, { botId, chatId, businessUserId: from?.id || 0 });
-    const features =
-      "\n\nدستورها: " + userCommands(settings).map((item) => "/" + item.command).join(" · ") +
-      (voice ? "\n🎙 ویس از متن: /voice" : "") +
-      (siteUrlFrom(settings) ? `\n🌐 ${siteUrlFrom(settings)}` : "");
+    const lines = ["", "✨ من این کارها را انجام می‌دهم:"];
+    if (settings.feature_auto_reply === "1") lines.push("🤖 پاسخ خودکار به پیام‌های تکراری");
+    if (settings.feature_work_hours === "1") lines.push("🕘 پاسخ در ساعات کاری و سکوت بیرون آن");
+    lines.push("🗂 ثبت همهٔ گفتگوها در پنل");
+    if (settings.feature_notify === "1") lines.push("🔔 اعلان پیام جدید به مدیر");
+    if (settings.feature_tts === "1") lines.push("🎙 ساخت ویس از متن با /voice");
+    if (settings.feature_video_note === "1") lines.push("🎬 برگرداندن ویدیو به پیام ویدیویی");
+    lines.push("", "🎛 /help راهنما · 🆔 /id");
+    if (siteUrlFrom(settings)) lines.push(`🌐 ${siteUrlFrom(settings)}`);
+    const features = lines.join("\n");
     await sendAndStore(env, chatId, `${intro}${features}`, "out", null, {
       botId,
       token,

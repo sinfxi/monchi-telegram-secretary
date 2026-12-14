@@ -118,7 +118,8 @@ const userHelp = String(lastSendTo(777)?.body.text || "");
 check("user help lists /voice", userHelp.includes("/voice"), userHelp.slice(0, 120));
 check("user help lists /subscribe", userHelp.includes("/subscribe"));
 check("user help lists /redeem", userHelp.includes("/redeem"));
-check("user help stays short", userHelp.length < 260, String(userHelp.length));
+check("user help stays short", userHelp.length < 420, String(userHelp.length));
+check("user help shows command icons", userHelp.includes("🚀 /start") && userHelp.includes("🎙 /voice"), userHelp.slice(0, 160));
 check("user help hides admin commands", !userHelp.includes("/newbot"), userHelp.slice(0, 200));
 
 await sendText(hook, 777, "/start");
