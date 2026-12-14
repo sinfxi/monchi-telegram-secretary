@@ -3238,19 +3238,6 @@ function botHelpText(settings, { chatId = 0, voice = false, site = "", sales = f
   return lines.join("\n");
 }
 
-function featuresText() {
-  return (
-    "✨ کاری که برایت انجام می‌دهم:\n\n" +
-    "🤖 خودکار جواب می‌دهم — به سؤال‌های تکراری، با قواعدی که خودت می‌نویسی\n" +
-    "🕘 ساعت کاری می‌فهمم — داخلش تأیید می‌فرستم، بیرونش محترمانه می‌گویم نیستی\n" +
-    "💬 با هویت خودت جواب می‌دهم — از طریق Telegram Business\n" +
-    "🗂 هیچ پیامی گم نمی‌شود — همه‌چیز در پنل، مرتب و قابل جواب\n" +
-    "📊 آمار واقعی — چند پیام، چند پاسخ خودکار، چند گفتگوی باز\n" +
-    "🚀 چند ربات و چند اپراتور — اگر کسب‌وکارت بزرگ شد، پلن را بالا ببر\n\n" +
-    "🎯 این ربات جای تو را نمی‌گیرد؛ کارهای تکراری را برمی‌دارد تا وقتی مشتری جدی آمد، خودت جواب بدهی."
-  );
-}
-
 async function sendCustomerAccount(env, chatId, token, settings, customer, botId = "main") {
   const panelPath = (env.PANEL_SECRET || "").trim()
     ? (String(settings.public_origin || "").replace(/\/+$/, "") + "/u/" + encodeURIComponent(env.PANEL_SECRET.trim()))
@@ -3448,7 +3435,11 @@ async function handleSaleCallback(env, query, ctx) {
     await tg(
       env,
       "sendMessage",
-      { chat_id: chatId, text: featuresText(), link_preview_options: { is_disabled: true } },
+      {
+        chat_id: chatId,
+        text: botHelpText(settings, { chatId, voice: settings.feature_tts === "1", site: siteUrlFrom(settings), sales: true }),
+        link_preview_options: { is_disabled: true },
+      },
       token
     );
     await answer("");
@@ -4077,8 +4068,7 @@ async function approveSale(env, sale, origin = "") {
     "از پنل می‌تونی رباتت را اضافه کنی، قواعد جواب دادن را بنویسی و ساعت کاری را تنظیم کنی.\n\n" +
     "برای اضافه کردن ربات: توکنش را از @BotFather بگیر و در «ربات‌های من» بگذار.\n" +
     "برای اتصال به تلگرام خودت: در تلگرام Settings → Chat Automation ربات را اضافه کن و اجازهٔ پاسخ بده.\n\n" +
-    "مشخصات ورود را گم کردی؟ /start بزن → «👤 حساب خریداری شده».\n\n" +
-    featuresText();
+    "مشخصات ورود را گم کردی؟ /start بزن → «👤 حساب خریداری شده».";
   const delivered = await notifyCustomer(env, { ...customer, notify_telegram: 1 }, message, { parseMode: "HTML" });
   if (!delivered) {
     await tg(env, "sendMessage", {
@@ -8655,7 +8645,16 @@ async function handlePanelCallback(env, query, ctx) {
     return true;
   }
   if (action === "features") {
-    await tg(env, "sendMessage", { chat_id: chatId, text: featuresText(), link_preview_options: { is_disabled: true } }, token);
+    await tg(
+      env,
+      "sendMessage",
+      {
+        chat_id: chatId,
+        text: botHelpText(settings, { chatId, voice: settings.feature_tts === "1", site: siteUrlFrom(settings) }),
+        link_preview_options: { is_disabled: true },
+      },
+      token
+    );
     await answer("");
     return true;
   }
