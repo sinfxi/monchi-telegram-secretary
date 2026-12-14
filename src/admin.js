@@ -1312,7 +1312,13 @@ function renderSettings() {
   setSwitch($("#conciseToggle"), settings.concise_mode === "1");
   setSwitch($("#typingToggle"), settings.typing_indicator === "1");
   setSwitch($("#ttsToggle"), settings.feature_tts === "1");
-  if ($("#ttsVoice")) $("#ttsVoice").value = settings.tts_voice || "Puck";
+  setSwitch($("#videoNoteToggle"), settings.feature_video_note === "1");
+  if ($("#ttsGender")) $("#ttsGender").value = settings.tts_gender || "female";
+  if ($("#ttsSpeed")) $("#ttsSpeed").value = settings.tts_speed || "0";
+  if ($("#ttsStyle")) $("#ttsStyle").value = settings.tts_style || "friendly";
+  if ($("#ttsVoice")) $("#ttsVoice").value = settings.tts_voice || "en-US-AvaMultilingualNeural";
+  if ($("#voiceCloneUrl")) $("#voiceCloneUrl").value = settings.voice_clone_url || "";
+  if ($("#voiceCloneKey")) $("#voiceCloneKey").value = settings.voice_clone_key || "";
   setSwitch($("#inboxForwardToggle"), settings.admin_inbox_forward === "1");
   $("#firstChatAdText").value = settings.first_chat_ad_text || "";
   $("#adminChatId").value = settings.admin_chat_id || "";
@@ -1703,7 +1709,7 @@ $("#notifyToggle").addEventListener("click", () => {
   setSwitch(button, button.getAttribute("aria-pressed") !== "true");
 });
 
-for (const id of ["bioClockToggle","welcomeToggle","autoReplyToggle","aiToggle","workHoursToggle","commandsToggle","firstChatAdToggle","conciseToggle","typingToggle","ttsToggle","inboxForwardToggle","mediaHoursToggle","keywordDeleteToggle","deletedNotifyToggle","editedNotifyToggle","cooldownToggle","autoTagToggle","leadToggle","urgentToggle","followupToggle","holidayToggle","quietToggle","digestToggle","subscriptionToggle"]) {
+for (const id of ["bioClockToggle","welcomeToggle","autoReplyToggle","aiToggle","workHoursToggle","commandsToggle","firstChatAdToggle","conciseToggle","typingToggle","ttsToggle","videoNoteToggle","inboxForwardToggle","mediaHoursToggle","keywordDeleteToggle","deletedNotifyToggle","editedNotifyToggle","cooldownToggle","autoTagToggle","leadToggle","urgentToggle","followupToggle","holidayToggle","quietToggle","digestToggle","subscriptionToggle"]) {
   const btn = $("#" + id);
   if (btn) btn.addEventListener("click", () => {
     setSwitch(btn, btn.getAttribute("aria-pressed") !== "true");
@@ -1808,8 +1814,14 @@ $("#settingsForm").addEventListener("submit", (event) => {
     feature_first_chat_ad: $("#firstChatAdToggle").getAttribute("aria-pressed") === "true" ? "1" : "0",
     concise_mode: $("#conciseToggle").getAttribute("aria-pressed") === "true" ? "1" : "0",
     typing_indicator: $("#typingToggle").getAttribute("aria-pressed") === "true" ? "1" : "0",
-  feature_tts: $("#ttsToggle").getAttribute("aria-pressed") === "true" ? "1" : "0",
-  tts_voice: $("#ttsVoice")?.value || "Puck",
+     feature_tts: $("#ttsToggle").getAttribute("aria-pressed") === "true" ? "1" : "0",
+   feature_video_note: $("#videoNoteToggle").getAttribute("aria-pressed") === "true" ? "1" : "0",
+             tts_voice: $("#ttsVoice")?.value || "en-US-AvaMultilingualNeural",
+     tts_gender: $("#ttsGender")?.value || "female",
+     voice_clone_url: $("#voiceCloneUrl")?.value || "",
+     voice_clone_key: $("#voiceCloneKey")?.value || "",
+    tts_speed: $("#ttsSpeed")?.value || "0",
+    tts_style: $("#ttsStyle")?.value || "friendly",
     admin_inbox_forward: $("#inboxForwardToggle").getAttribute("aria-pressed") === "true" ? "1" : "0",
     first_chat_ad_text: $("#firstChatAdText").value,
     admin_chat_id: $("#adminChatId").value.trim(),

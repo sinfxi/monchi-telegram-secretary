@@ -694,7 +694,16 @@
                   <div><strong>تبدیل متن به صدا (TTS)</strong><span>فقط پنل‌های پولی. دستور /voice در ربات.</span></div>
                   <button class="switch" id="ttsToggle" type="button" role="switch" aria-pressed="false" aria-label="تبدیل متن به صدا"></button>
                 </div>
-                <label class="field"><span>نوع صدا</span><select id="ttsVoice"><option value="Puck">پاک (مرد)</option><option value="Kore">کور (زن)</option><option value="Charon">کارون (مرد)</option><option value="Fenrir">فنریر (پسر)</option><option value="Aoede">آئده (دختر)</option><option value="Leda">لدا (زن)</option><option value="Orus">اوروس (پسر)</option><option value="Zephyr">زفیر (کودک)</option></select></label>
+                <div class="setting-row">
+                  <div><strong>تبدیل ویدئو به پیام ویدیویی</strong><span>ویدئوی ارسال‌شده به ربات به صورت پیام ویدیویی (دایره‌ای) برگردانده می‌شود.</span></div>
+                  <button class="switch" id="videoNoteToggle" type="button" role="switch" aria-pressed="false" aria-label="تبدیل ویدئو به پیام ویدیویی"></button>
+                </div>
+                <label class="field"><span>جنسیت صدا</span><select id="ttsGender"><option value="female">زنانه</option><option value="male">مردانه</option><option value="girl">دخترانه</option><option value="boy">پسرانه</option></select></label>
+                <label class="field"><span>سرعت صدا</span><select id="ttsSpeed"><option value="-20">کند</option><option value="0">معمولی</option><option value="10">کمی تند</option><option value="25">تند</option></select></label>
+                <label class="field"><span>سبک صدا</span><select id="ttsStyle"><option value="friendly">دوستانه</option><option value="chat">گفتگویی</option><option value="cheerful">شاد</option><option value="calm">آرام</option><option value="">ساده</option></select></label>
+                <label class="field"><span>صدای دقیق (TTS)</span><select id="ttsVoice"><option value="fa-IR-DilaraNeural">فارسی — دیلارا (زن)</option><option value="fa-IR-FaridNeural">فارسی — فرید (مرد)</option><option value="en-US-AvaMultilingualNeural">چندزبانه — آوا (زن)</option><option value="en-US-AndrewMultilingualNeural">چندزبانه — اندرو (مرد)</option></select></label>
+                <label class="field"><span>آدرس سرویس کلون صدا (اختیاری)</span><input id="voiceCloneUrl" type="url" placeholder="https://your-clone-service.example.com" /></label>
+                <label class="field"><span>کلید سرویس کلون صدا (اختیاری)</span><input id="voiceCloneKey" type="password" placeholder="کلید API" /></label>
                 <div class="setting-row">
                   <div><strong>ارسال پیام کاربران به ربات مدیر</strong><span>هر پیام جدید، حتی با اعلان خاموش، در تلگرام برای مدیر فرستاده می‌شود. با دستور <code>/inbox</code> هم ۱۰ پیام آخر را ببینید.</span></div>
                   <button class="switch" id="inboxForwardToggle" type="button" role="switch" aria-pressed="false" aria-label="ارسال پیام کاربران به مدیر"></button>

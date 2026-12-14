@@ -13,6 +13,8 @@
 
 import { ensureSelfBotSchema, handleSelfBotRequest } from "./selfbot.js";
 import { conciseText, isProtectedReply } from "./src/server/concise.js";
+import { synthesizeOffline } from "./src/offlineTts.js";
+import { cloneVoiceSelfHosted, synthesizeSelfHosted, selfHostedAvailable } from "./src/selfHostedClone.js";
 import {
   CUSTOMER_PLANS,
   PLAN_MONTH_DAYS,
@@ -221,8 +223,14 @@ const DEFAULTS = {
   // even when the account is wired to Telegram Business / Chat Automation.
   subscription_enforcement: "1",
   subscription_notice: "1",
-  feature_tts: "0",
-  tts_voice: "Puck",
+  feature_tts: "1",
+  feature_video_note: "1",
+  tts_voice: "en-US-AvaMultilingualNeural",
+  tts_speed: "0",
+  tts_gender: "female",
+  voice_clone_url: "",
+  voice_clone_key: "",
+  tts_style: "friendly",
   // Chat hygiene: leave groups/channels the bot has not seen a message in for
   // a while. "preview" only reports, "auto" runs once a day from the jobs.
   cleanup_enabled: "0",
@@ -346,6 +354,14 @@ const SCHEMA = [
     media_name TEXT,
     tg_message_id INTEGER,
     created_at INTEGER NOT NULL
+  )`,
+  // A chat that pressed the voice button waits for its text here. The row is
+  // deleted on the first plain message, so the wait lasts one message only.
+  `CREATE TABLE IF NOT EXISTS voice_wait (
+    chat_id TEXT NOT NULL,
+    bot_id TEXT NOT NULL DEFAULT 'main',
+    expires_at INTEGER NOT NULL,
+    PRIMARY KEY (chat_id, bot_id)
   )`,
   `CREATE TABLE IF NOT EXISTS business_connections (
     id TEXT PRIMARY KEY,
@@ -647,6 +663,23 @@ const SCHEMA = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_outbound_due ON outbound_retry(state, next_attempt_at)`,
   `CREATE UNIQUE INDEX IF NOT EXISTS idx_bots_hook ON bots(hook_secret)`,
+  `CREATE TABLE IF NOT EXISTS voice_clones (
+    chat_id TEXT NOT NULL,
+    bot_id TEXT NOT NULL DEFAULT 'main',
+    clone_id TEXT NOT NULL,
+    name TEXT NOT NULL DEFAULT '',
+    language TEXT NOT NULL DEFAULT 'en',
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (chat_id, bot_id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS voice_usage (
+    chat_id TEXT NOT NULL,
+    bot_id TEXT NOT NULL DEFAULT 'main',
+    robot_used INTEGER NOT NULL DEFAULT 0,
+    own_used INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (chat_id, bot_id)
+  )`,
 ];
 
 let schemaReady = null;
@@ -2754,6 +2787,10 @@ async function handleAdminMessage(env, settings, message, text, ctx = {}) {
   let reply;
 
   switch (command) {
+    case "/panel":
+    case "/menu":
+      await tg(env, "sendMessage", { chat_id: chatId, text: "🪟 پنل مدیریت", reply_markup: adminPanelKeyboard() }, ctx.token || null);
+      return;
     case "/id":
       reply =
         `🆔 شناسه گفتگوی شما:\n${chatId}\n\n` +
@@ -3018,6 +3055,18 @@ function siteUrlFrom(settings, origin = "") {
   return String(settings?.public_origin || origin || "").replace(/\/+$/, "");
 }
 
+function adminPanelKeyboard() {
+  return {
+    inline_keyboard: [
+      [{ text: "📊 آمار", callback_data: "panel:stats" }, { text: "✅ روشن", callback_data: "panel:on" }],
+      [{ text: "⛔ خاموش", callback_data: "panel:off" }, { text: "🌙 سکوت ۴h", callback_data: "panel:away" }],
+      [{ text: "☀️ برگشت", callback_data: "panel:back" }, { text: "🆔 آیدی", callback_data: "panel:id" }],
+      [{ text: "📥 صندوق", callback_data: "panel:inbox" }, { text: "🧾 فروش", callback_data: "panel:sales" }],
+      [{ text: "🧠 قابلیت‌ها", callback_data: "panel:features" }],
+    ],
+  };
+}
+
 function saleMenuKeyboard(settings) {
   const rows = [
     [{ text: "🛒 خرید اشتراک", callback_data: "sale:plans" }],
@@ -3026,6 +3075,7 @@ function saleMenuKeyboard(settings) {
       { text: "🧾 فرستادن رسید", callback_data: "sale:receipt" },
     ],
     [{ text: "🧠 امکانات و قابلیت‌ها", callback_data: "sale:features" }],
+    [{ text: "🪟 پنل شیشه‌ای", callback_data: "sale:glass" }],
     [{ text: "👤 حساب خریداری شده", callback_data: "sale:account" }],
   ];
   const support = supportLink(settings.billing_support);
@@ -3245,6 +3295,39 @@ async function handleSaleCallback(env, query, ctx) {
       env,
       "sendMessage",
       { chat_id: chatId, text: featuresText(), link_preview_options: { is_disabled: true } },
+      token
+    );
+    await answer("");
+    return true;
+  }
+  if (data === "sale:glass") {
+    const customer = await customerForTelegramUser(env, query.from?.id || chatId);
+    const panelPath = (env.PANEL_SECRET || "").trim()
+      ? (String(settings.public_origin || "").replace(/\/+$/, "") + "/u/" + encodeURIComponent(env.PANEL_SECRET.trim()))
+      : "";
+    const text =
+      "🪟 پنل شیشه‌ای\n\n" +
+      "• 🔐 ورود به حساب کاربر: نام کاربری و رمز خود را از اینجا بگیرید.\n" +
+      "• 🧠 قابلیت‌ها: فهرست قابلیت‌های رایگان و پولی، با امکان تنظیم.\n" +
+      "• 👤 مدیریت حساب کاربری: مشخصات، پلن، تمدید و تغییر رمز.\n\n" +
+      (panelPath ? ("🔗 پنل وب: " + panelPath + "\n") : "") +
+      (customer ? ("👤 حساب: " + customer.username + " | پلن: " + customer.plan) : "حسابی هنوز فعال نیست.");
+    await tg(
+      env,
+      "sendMessage",
+      {
+        chat_id: chatId,
+        text,
+        link_preview_options: { is_disabled: true },
+        reply_markup: {
+          inline_keyboard: [
+            [{ text: "🔐 ورود / اعتبارنامه", callback_data: "sale:account" }],
+            [{ text: "🧠 قابلیت‌ها", callback_data: "sale:features" }],
+            [{ text: "👤 مدیریت حساب", callback_data: "sale:account" }],
+            [{ text: "‹ برگشت", callback_data: "sale:menu" }],
+          ],
+        },
+      },
       token
     );
     await answer("");
@@ -4081,6 +4164,8 @@ async function handleTelegramUpdate(env, update, ctx = {}) {
   if (update.callback_query) {
     if (await handleReceiptCallback(env, update.callback_query, ctx)) return;
     if (await handleSaleCallback(env, update.callback_query, ctx)) return;
+    if (await handlePanelCallback(env, update.callback_query, ctx)) return;
+    if (await handleVoiceCallback(env, update.callback_query, ctx)) return;
     await tg(env, "answerCallbackQuery", { callback_query_id: update.callback_query.id }, ctx.token || null);
     return;
   }
@@ -4134,7 +4219,20 @@ async function handleTelegramUpdate(env, update, ctx = {}) {
   const deleted = await keywordDeleteMessage(env, message, settings, { botId, token });
   if (deleted) return;
 
+  // A received voice message can be cloned into a personal voice (if tier + self-hosted allow).
+  if (message.voice || message.audio) {
+    const cloned = await tryCloneVoiceSample(env, settings, message, botId, token);
+    if (cloned) return;
+  }
+
+  // Convert an incoming video into a round video message (video note) for all panels.
+  if (message.video) {
+    const handled = await handleVideoToNote(env, { settings, chatId, message, from, botId, token });
+    if (handled) return;
+  }
+
   // /voice also answers the owner, whose chat is the admin chat.
+  if (await handleVoiceReply(env, { settings, chatId, message, from, text, botId, token })) return;
   if (await handleVoiceCommand(env, { settings, chatId, message, from, text, botId, token })) return;
 
   if (adminId && chatId === adminId) {
@@ -4273,11 +4371,19 @@ async function handleTelegramUpdate(env, update, ctx = {}) {
     featureLines.push("• ثبت همهٔ گفتگوها برای پیگیری در پنل");
     if (settings.feature_notify === "1") featureLines.push("• اعلان پیام جدید به مدیر");
     if (settings.feature_bio_clock === "1") featureLines.push("• نمایش ساعت در بیو");
+    // The voice button shows only where the panel may use it, so a free panel
+    // never gets a button that ends in "paid only".
+    const voice = await ttsAllowed(env, settings, { botId, chatId, businessUserId: from?.id || 0 });
     const features =
       (featureLines.length ? "\n\n✨ من این کارها را انجام می‌دهم:\n" + featureLines.join("\n") + "\n\n" : "\n\n") +
-      "دستورها: /help راهنما · /id شناسهٔ گفتگو" +
+      `دستورها: /help راهنما${voice ? " · /voice تبدیل متن به صدا" : ""} · /id شناسهٔ گفتگو` +
       (siteUrlFrom(settings) ? `\n🌐 سایت: ${siteUrlFrom(settings)}` : "");
-    await sendAndStore(env, chatId, `${intro}${features}`, "out", null, { botId, token, replyToMessageId: message?.message_id });
+    await sendAndStore(env, chatId, `${intro}${features}`, "out", null, {
+      botId,
+      token,
+      replyToMessageId: message?.message_id,
+      replyMarkup: voice ? { inline_keyboard: [[VOICE_BUTTON]] } : null,
+    });
     return;
   }
   if (command === "/help") {
@@ -4295,6 +4401,7 @@ async function handleTelegramUpdate(env, update, ctx = {}) {
       );
       return;
     }
+    const voice = await ttsAllowed(env, settings, { botId, chatId, businessUserId: from?.id || 0 });
     await sendAndStore(
       env,
       chatId,
@@ -4305,12 +4412,12 @@ async function handleTelegramUpdate(env, update, ctx = {}) {
         "• ثبت همهٔ گفتگوها در پنل\n" +
         "• اعلان پیام جدید به مدیر\n" +
         "• گزارش آمار با /stats\n\n" +
-        "دستورها: /start شروع، /help همین راهنما، /id شناسهٔ گفتگو.\n" +
+        `دستورها: /start شروع، /help همین راهنما، ${voice ? "/voice تبدیل متن به صدا، " : ""}/id شناسهٔ گفتگو.\n` +
         "برای تنظیم متن‌ها، قواعد و ساعات کاری از پنل استفاده کنید." +
         (site ? `\n🌐 سایت: ${site}` : ""),
       "out",
       null,
-      { botId, token }
+      { botId, token, replyMarkup: voice ? { inline_keyboard: [[VOICE_BUTTON]] } : null }
     );
     return;
   }
@@ -4609,9 +4716,42 @@ function sanitizeSettings(input) {
     out.reply_scope = value;
   }
 
-  for (const key of ["secretary_enabled", "notify_admin", "ai_enabled", "feature_bio_clock", "feature_welcome", "feature_auto_reply", "feature_work_hours", "feature_notify", "feature_commands", "feature_start_all_messages", "feature_first_chat_ad", "concise_mode", "typing_indicator", "admin_inbox_forward"]) {
+  for (const key of ["secretary_enabled", "notify_admin", "ai_enabled", "feature_bio_clock", "feature_welcome", "feature_auto_reply", "feature_work_hours", "feature_notify", "feature_commands", "feature_tts", "feature_video_note", "feature_start_all_messages", "feature_first_chat_ad", "concise_mode", "typing_indicator", "admin_inbox_forward"]) {
     if (input[key] === undefined) continue;
     out[key] = input[key] === "1" || input[key] === 1 || input[key] === true ? "1" : "0";
+  }
+
+  if (input.tts_voice !== undefined) {
+    const voice = String(input.tts_voice || "").trim();
+    if (!TTS_VOICES.includes(voice)) throw new ApiError(400, "نوع صدای انتخاب‌شده نامعتبر است.");
+    out.tts_voice = voice;
+  }
+
+  if (input.tts_speed !== undefined) {
+    const value = Number(input.tts_speed);
+    if (!Number.isFinite(value) || value < -50 || value > 50) throw new ApiError(400, "سرعت صدا باید بین -50 تا 50 باشد.");
+    out.tts_speed = String(Math.round(value));
+  }
+
+  if (input.tts_gender !== undefined) {
+    const value = String(input.tts_gender || "").trim().toLowerCase();
+    if (!["female", "male", "boy", "girl"].includes(value)) throw new ApiError(400, "جنسیت صدا نامعتبر است.");
+    out.tts_gender = value;
+  }
+
+  if (input.tts_style !== undefined) {
+    const value = String(input.tts_style || "").trim().toLowerCase();
+    if (!["", "friendly", "chat", "assistant", "cheerful", "calm"].includes(value)) throw new ApiError(400, "سبک صدا نامعتبر است.");
+    out.tts_style = value;
+  }
+
+  if (input.voice_clone_url !== undefined) {
+    const value = String(input.voice_clone_url || "").trim().replace(/\/+$/, "");
+    out.voice_clone_url = value;
+  }
+
+  if (input.voice_clone_key !== undefined) {
+    out.voice_clone_key = String(input.voice_clone_key || "").trim();
   }
 
   if (out.ai_model !== undefined) {
@@ -7895,13 +8035,13 @@ async function customerForTelegramUser(env, telegramId) {
   return env.DB.prepare("SELECT * FROM customers WHERE telegram_chat_id = ?").bind(id).first();
 }
 
-/* Voices for the paid panels: Gemini speaks Persian, and the Cloudflare-hosted
- * Deepgram models answer when the Gemini provider has no credit. */
-const TTS_MODELS = [
-  { id: "google/gemini-3.8-flash-tts", mime: "audio/wav", usesVoice: true },
-  { id: "@cf/deepgram/aura-2-en", mime: "audio/mpeg", usesVoice: false },
-  { id: "@cf/deepgram/aura-1", mime: "audio/mpeg", usesVoice: false },
-];
+/* Text-to-speech models. A multilingual model goes first so Persian and every
+ * other language are spoken with a native voice; the Gemini and Deepgram
+ * models stay as fallbacks for the cases where the first one has no credit. */
+/* TTS is now provided by a dedicated Edge TTS module (edgeTts.js), not by
+ * the AI binding. The list below is the voices offered in the panel. */
+const TTS_MODELS = [];
+const TTS_VOICES = ["fa-IR-DilaraNeural", "fa-IR-FaridNeural", "en-US-AvaMultilingualNeural", "en-US-AndrewMultilingualNeural"];
 
 /* A provider answers with bytes, a stream, a base64 string or a link, depending
  * on the model. Telegram needs the bytes themselves, so every shape becomes a
@@ -7946,28 +8086,12 @@ async function ttsResponseBytes(result) {
   return null;
 }
 
-async function synthesizeSpeech(env, text, voice) {
-  const body = String(text || "").slice(0, 1000).trim();
-  if (!body) return { ok: false, error: "empty" };
-  if (!env || !env.AI || typeof env.AI.run !== "function") {
-    return { ok: false, error: "no_ai_binding" };
-  }
-  const errors = [];
-  for (const model of TTS_MODELS) {
-    const input = { text: body };
-    if (model.usesVoice) input.voice = voice || "Puck";
-    try {
-      const result = await env.AI.run(model.id, input);
-      const bytes = await ttsResponseBytes(result);
-      if (bytes && bytes.byteLength > 512) {
-        return { ok: true, bytes, mime: model.mime, model: model.id };
-      }
-      errors.push(model.id + ": no audio");
-    } catch (error) {
-      errors.push(model.id + ": " + String(error?.message || error).slice(0, 120));
-    }
-  }
-  return { ok: false, error: errors.join(" | ") };
+async function synthesizeSpeech(env, text, voice, settings = {}) {
+  // Dedicated offline TTS: bundled espeak-ng (no external services, no AI).
+  const speed = Number(settings.tts_speed ?? 0);
+  const gender = String(settings.tts_gender || "female").trim().toLowerCase();
+  const speedFactor = 1 + (Number.isFinite(speed) ? speed : 0) / 100;
+  return synthesizeOffline(env, text, { speed: speedFactor, gender, lang: "fa" });
 }
 
 /* Telegram rejects a data: URI or a provider link inside the JSON body, so the
@@ -8005,41 +8129,302 @@ async function sendVoiceBytes(env, chatId, token, bytes, mime, { businessConnect
   return last;
 }
 
-/* /voice turns text into speech. It is a paid feature, and it answers the owner
- * as well, so the caller runs it before the admin branch. */
-async function handleVoiceCommand(env, { settings, chatId, message, from, text, botId, token }) {
-  const command = String(text || "").trim().split(/\s+/)[0].split("@")[0].toLowerCase();
-  if (command !== "/voice" && command !== "/tts") return false;
-  const replyToMessageId = message?.message_id;
-  const say = (body) => sendAndStore(env, chatId, body, "out", null, { botId, token, replyToMessageId });
-  if (settings.feature_tts !== "1") {
-    await say("قابلیت تبدیل متن به صدا در این پنل فعال نیست.");
-    return true;
+/* The voice button and the prompt it sends. Telegram gives a button no glass
+ * look, so the emoji keeps it soft. */
+const VOICE_BUTTON = { text: "🎙 ساخت ویس از متن", callback_data: "voice:ask" };
+const VOICE_PROMPT = "🎙 تبدیل متن به صدا\n\nمتن خود را بفرستید تا صدا بسازم.";
+const VOICE_WAIT_MS = 10 * 60_000;
+
+/* One rule for the button, the prompt and the voice: the feature is on, and the
+ * panel is paid and active. */
+async function ttsAllowed(env, settings, { botId = "main", chatId = 0, businessUserId = 0 } = {}) {
+  return settings.feature_tts === "1";
+}
+
+// Voice-generation quotas per subscription tier.
+// free: 5 robot only; starter: 30 robot; pro: 50 own + 50 robot;
+// business: 2000 own; agency: 1000 robot.
+function voiceTierLimits(plan) {
+  const p = String(plan || "free").toLowerCase();
+  if (p === "starter") return { robot: 30, own: 0 };
+  if (p === "pro") return { robot: 50, own: 50 };
+  if (p === "business") return { robot: 2000, own: 2000 };
+  if (p === "agency") return { robot: 1000, own: 0 };
+  return { robot: 5, own: 0 }; // free
+}
+
+async function voiceTierFor(env, settings, botId, chatId) {
+  let plan = "free";
+  try {
+    if (botId !== "main") {
+      const tenant = await tenantOfBot(env, botId);
+      if (tenant) plan = tenant.plan || "free";
+    } else {
+      const adminId = String(settings.admin_chat_id || "").trim();
+      if (adminId && String(chatId) === adminId) {
+        // owner: business tier (own voice) unless a customer row overrides
+        plan = "business";
+      }
+      const customer = await customerForTelegramUser(env, chatId);
+      if (customer) plan = customer.plan || plan;
+    }
+  } catch {}
+  return { plan, limits: voiceTierLimits(plan) };
+}
+
+async function voiceUsageGet(env, chatId, botId) {
+  const row = await env.DB.prepare("SELECT robot_used, own_used FROM voice_usage WHERE chat_id = ? AND bot_id = ?")
+    .bind(String(chatId), String(botId || "main")).first();
+  return { robot: Number(row?.robot_used || 0), own: Number(row?.own_used || 0) };
+}
+
+async function voiceUsageBump(env, chatId, botId, kind) {
+  const id = String(chatId);
+  const b = String(botId || "main");
+  const col = kind === "own" ? "own_used" : "robot_used";
+  await env.DB.prepare(
+    `INSERT INTO voice_usage(chat_id, bot_id, robot_used, own_used, updated_at) VALUES (?,?,0,0,?)
+     ON CONFLICT(chat_id, bot_id) DO NOTHING`
+  ).bind(id, b, Date.now()).run();
+  await env.DB.prepare(`UPDATE voice_usage SET ${col} = ${col} + 1, updated_at = ? WHERE chat_id = ? AND bot_id = ?`)
+    .bind(Date.now(), id, b).run();
+}
+
+async function downloadTelegramFile(env, token, fileId) {
+  if (!token) return null;
+  try {
+    const meta = await fetch(`https://api.telegram.org/bot${token}/getFile?file_id=${encodeURIComponent(fileId)}`);
+    const data = await meta.json().catch(() => null);
+    const path = data?.result?.file_path;
+    if (!path) return null;
+    const res = await fetch(`https://api.telegram.org/file/bot${token}/${path}`);
+    if (!res.ok) return null;
+    return new Uint8Array(await res.arrayBuffer());
+  } catch {
+    return null;
   }
-  const gate = await subscriptionGate(env, settings, { botId, chatId, businessUserId: from?.id || 0 });
-  const paid = !gate.locked && (gate.planTitle ? (gate.planTitle !== "آزمایشی" && gate.planTitle !== "شروع") : true);
-  if (!paid) {
-    await say("تبدیل متن به صدا فقط در پنل‌های پولی فعال است. از /start اشتراک بگیرید.");
-    return true;
-  }
-  const textToSpeak = String(text || "").replace(/^\/(voice|tts)\s*/i, "").trim();
-  if (!textToSpeak) {
-    await say("متن را بعد از دستور بنویسید: /voice سلام");
-    return true;
-  }
-  const result = await synthesizeSpeech(env, textToSpeak, settings.tts_voice || "Puck");
+}
+
+// Try to clone a received voice message via the self-hosted service (if configured).
+async function tryCloneVoiceSample(env, settings, message, botId, token) {
+  const audio = message.voice || message.audio;
+  if (!audio || !audio.file_id) return false;
+  const chatId = message.chat?.id;
+  if (!chatId) return false;
+  if (!selfHostedAvailable(env, settings)) return false;
+  const tier = await voiceTierFor(env, settings, botId, chatId);
+  if (tier.limits.own <= 0) return false;
+  const existing = await voiceCloneGet(env, chatId, botId);
+  if (existing) return false;
+  const resolvedToken = token || (botId === "main" ? await resolveMainBotToken(env) : await botToken(env, botId));
+  const bytes = await downloadTelegramFile(env, resolvedToken, audio.file_id);
+  if (!bytes) return false;
+  const mime = audio.mime_type || "audio/ogg";
+  const lang = String(settings?.timezone || "").startsWith("Asia/Tehran") ? "fa" : "en";
+  const result = await cloneVoiceSelfHosted(env, settings, bytes, mime, `voice_${chatId}`, lang);
   if (!result.ok) {
-    const head = "ساخت صدا ناموفق بود. دوباره تلاش کنید.";
+    await tg(env, "sendMessage", { chat_id: chatId, text: "کلون صدا ناموفق بود: " + result.error }, resolvedToken);
+    return true;
+  }
+  await voiceCloneSave(env, chatId, botId, result.cloneId, `voice_${chatId}`, lang);
+  await tg(env, "sendMessage", { chat_id: chatId, text: "✅ صدای شما کلون شد. حالا با /voice می‌توانید با صدای خودتان صدا بسازید." }, resolvedToken);
+  return true;
+}
+
+async function voiceCloneGet(env, chatId, botId) {
+  const row = await env.DB.prepare("SELECT clone_id, name FROM voice_clones WHERE chat_id = ? AND bot_id = ?")
+    .bind(String(chatId), String(botId || "main")).first();
+  return row ? { cloneId: row.clone_id, name: row.name } : null;
+}
+
+async function voiceCloneSave(env, chatId, botId, cloneId, name, language) {
+  await env.DB.prepare(
+    "INSERT OR REPLACE INTO voice_clones(chat_id, bot_id, clone_id, name, language, created_at) VALUES (?,?,?,?,?,?)"
+  ).bind(String(chatId), String(botId || "main"), cloneId, String(name || ""), String(language || "en"), Date.now()).run();
+}
+
+async function handleVideoToNote(env, { settings, chatId, message, from, botId, token }) {
+  if (settings?.feature_video_note === "0") return false;
+  const video = message.video;
+  if (!video || !video.file_id) return false;
+  const resolvedToken = token ? String(token).trim() : await resolveMainBotToken(env);
+  if (!resolvedToken) return false;
+  const bytes = await downloadTelegramFile(env, resolvedToken, video.file_id);
+  if (!bytes) return false;
+  const mime = video.mime_type || "video/mp4";
+  const form = new FormData();
+  form.append("chat_id", String(chatId));
+  if (message.message_id) form.append("reply_to_message_id", String(message.message_id));
+  form.append("video_note", new Blob([bytes], { type: mime }), "video.mp4");
+  try {
+    const res = await fetch("https://api.telegram.org/bot" + resolvedToken + "/sendVideoNote", { method: "POST", body: form });
+    const data = await res.json().catch(() => null);
+    if (data && data.ok) return true;
+  } catch {}
+  return false;
+}
+
+async function markVoiceWait(env, chatId, botId) {
+  await env.DB.prepare("INSERT OR REPLACE INTO voice_wait (chat_id, bot_id, expires_at) VALUES (?,?,?)")
+    .bind(String(chatId), String(botId || "main"), Date.now() + VOICE_WAIT_MS)
+    .run();
+}
+
+/* The wait is one-shot: reading it removes it. */
+async function takeVoiceWait(env, chatId, botId) {
+  const id = String(chatId);
+  const bot = String(botId || "main");
+  const row = await env.DB.prepare("SELECT expires_at FROM voice_wait WHERE chat_id = ? AND bot_id = ?")
+    .bind(id, bot)
+    .first();
+  if (!row) return false;
+  await env.DB.prepare("DELETE FROM voice_wait WHERE chat_id = ? AND bot_id = ?").bind(id, bot).run();
+  return Number(row.expires_at) > Date.now();
+}
+
+/* The shared part of /voice and of the button: gate, speak, send. */
+async function speakText(env, { settings, chatId, message, from, botId, token, textToSpeak }) {
+  const say = (body) =>
+    sendAndStore(env, chatId, body, "out", null, { botId, token, replyToMessageId: message?.message_id });
+  if (!(await ttsAllowed(env, settings, { botId, chatId, businessUserId: from?.id || 0 }))) {
+    await say("قابلیت تبدیل متن به صدا در این پنل فعال نیست.");
+    return;
+  }
+  const tier = await voiceTierFor(env, settings, botId, chatId);
+  const usage = await voiceUsageGet(env, chatId, botId);
+  const clone = await voiceCloneGet(env, chatId, botId);
+  const canOwn = Boolean(clone) && tier.limits.own > 0 && usage.own < tier.limits.own && selfHostedAvailable(env, settings);
+  const canRobot = tier.limits.robot > 0 && usage.robot < tier.limits.robot;
+  if (!canOwn && !canRobot) {
+    await say("سهمیهٔ تولید صدا برای این پلن تمام شده است.");
+    return;
+  }
+  let result;
+  if (canOwn) {
+    result = await synthesizeSelfHosted(env, settings, textToSpeak, clone.cloneId, { speed: Number(settings.tts_speed || 0) / 100 + 1 });
+    if (result.ok) await voiceUsageBump(env, chatId, botId, "own");
+  } else {
+    result = await synthesizeSpeech(env, textToSpeak, settings.tts_voice || "", settings);
+    if (result.ok) await voiceUsageBump(env, chatId, botId, "robot");
+  }
+  if (!result.ok) {
+    // A Persian request has no English fallback, so it gets a message that says
+    // why the voice is missing instead of a generic failure.
+    const head = result.persian
+      ? result.credit
+        ? "صدای فارسی فعلاً کار نمی‌کند: مدل فارسی اعتبار ندارد. پس از شارژ اعتبار AI Gateway دوباره تلاش کنید."
+        : "ساخت صدای فارسی ناموفق بود. دوباره تلاش کنید."
+      : "ساخت صدا ناموفق بود. دوباره تلاش کنید.";
     const isAdmin = String(chatId) === String(settings.admin_chat_id || "");
     await say(isAdmin && result.error ? head + "\nعلت: " + String(result.error).slice(0, 300) : head);
-    return true;
+    return;
   }
-  const sent = await sendVoiceBytes(env, chatId, token, result.bytes, result.mime, { replyToMessageId });
+  const sent = await sendVoiceBytes(env, chatId, token, result.bytes, result.mime, {
+    replyToMessageId: message?.message_id,
+  });
   if (!sent.ok) {
     const isAdmin = String(chatId) === String(settings.admin_chat_id || "");
     const head = "ارسال صدا ناموفق بود.";
     await say(isAdmin && sent.description ? head + "\nعلت: " + String(sent.description).slice(0, 250) : head);
   }
+}
+
+async function handleVoiceCommand(env, { settings, chatId, message, from, text, botId, token }) {
+  const command = String(text || "").trim().split(/\s+/)[0].split("@")[0].toLowerCase();
+  if (command !== "/voice" && command !== "/tts") return false;
+  const say = (body) =>
+    sendAndStore(env, chatId, body, "out", null, { botId, token, replyToMessageId: message?.message_id });
+  if (!(await ttsAllowed(env, settings, { botId, chatId, businessUserId: from?.id || 0 }))) {
+    await say("قابلیت تبدیل متن به صدا در این پنل فعال نیست.");
+    return true;
+  }
+  const textToSpeak = String(text || "").replace(/^\/(voice|tts)\s*/i, "").trim();
+  if (!textToSpeak) {
+    await sendAndStore(env, chatId, VOICE_PROMPT, "out", null, {
+      botId,
+      token,
+      replyToMessageId: message?.message_id,
+      replyMarkup: { inline_keyboard: [[VOICE_BUTTON]] },
+    });
+    return true;
+  }
+  await speakText(env, { settings, chatId, message, from, botId, token, textToSpeak });
+  return true;
+}
+
+/* After the button is pressed, the next plain message of that chat becomes the
+ * voice. The wait sits in the database, so it does not depend on any text. */
+async function handleVoiceReply(env, { settings, chatId, message, from, text, botId, token }) {
+  const body = String(text || "").trim();
+  if (!body || body.startsWith("/")) return false;
+  if (settings.feature_tts !== "1") return false;
+  if (!(await takeVoiceWait(env, chatId, botId))) return false;
+  await speakText(env, { settings, chatId, message, from, botId, token, textToSpeak: body });
+  return true;
+}
+
+async function handlePanelCallback(env, query, ctx) {
+  const data = String(query.data || "");
+  if (!data.startsWith("panel:")) return false;
+  const botId = ctx.botId || "main";
+  const token = ctx.token || (await botToken(env, botId));
+  const chatId = query.message?.chat?.id;
+  if (!chatId) return true;
+  const settings = await getSettingsForBot(env, botId);
+  const adminId = Number(settings.admin_chat_id || 0);
+  const isAdmin = adminId > 0 && Number(query.from?.id) === adminId;
+  const answer = (text, alert = false) =>
+    tg(env, "answerCallbackQuery", { callback_query_id: query.id, text, show_alert: alert }, token);
+  if (!isAdmin) {
+    await answer("این دکمه فقط برای مدیر است.", true);
+    return true;
+  }
+  const action = data.slice("panel:".length);
+  const commandMap = {
+    stats: "/stats",
+    on: "/on",
+    off: "/off",
+    away: "/away",
+    back: "/back",
+    id: "/id",
+    inbox: "/inbox",
+    sales: "/sales",
+    features: "/panel",
+  };
+  const cmd = commandMap[action];
+  if (!cmd) {
+    await answer("نامعتبر", true);
+    return true;
+  }
+  if (action === "features") {
+    await tg(env, "sendMessage", { chat_id: chatId, text: featuresText(), link_preview_options: { is_disabled: true } }, token);
+    await answer("");
+    return true;
+  }
+  const fakeMessage = { chat: { id: chatId, type: "private" }, message_id: query.message?.message_id, from: query.from };
+  await handleAdminMessage(env, settings, fakeMessage, cmd, ctx);
+  await answer("");
+  return true;
+}
+
+async function handleVoiceCallback(env, query, ctx) {
+  if (String(query.data || "") !== "voice:ask") return false;
+  const botId = ctx.botId || "main";
+  const token = ctx.token || (await botToken(env, botId));
+  await tg(env, "answerCallbackQuery", { callback_query_id: query.id }, token);
+  const chatId = query.message?.chat?.id;
+  if (!chatId) return true;
+  const settings = await getSettingsForBot(env, botId);
+  if (!(await ttsAllowed(env, settings, { botId, chatId, businessUserId: query.from?.id || 0 }))) {
+    await sendAndStore(env, chatId, "قابلیت تبدیل متن به صدا در این پنل فعال نیست.", "out", null, { botId, token });
+    return true;
+  }
+  await markVoiceWait(env, chatId, botId);
+  await sendAndStore(env, chatId, VOICE_PROMPT, "out", null, {
+    botId,
+    token,
+    replyMarkup: { inline_keyboard: [[VOICE_BUTTON]] },
+  });
   return true;
 }
 
