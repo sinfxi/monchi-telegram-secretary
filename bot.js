@@ -15,6 +15,7 @@ import { ensureSelfBotSchema, handleSelfBotRequest } from "./selfbot.js";
 import { conciseText, isProtectedReply } from "./src/server/concise.js";
 import { synthesizeOffline } from "./src/offlineTts.js";
 import { cloneVoiceSelfHosted, synthesizeSelfHosted, selfHostedAvailable } from "./src/selfHostedClone.js";
+import { convertVideoSelfHosted, selfHostedVideoAvailable } from "./src/selfHostedVideo.js";
 import {
   CUSTOMER_PLANS,
   PLAN_MONTH_DAYS,
@@ -230,6 +231,8 @@ const DEFAULTS = {
   tts_gender: "female",
   voice_clone_url: "",
   voice_clone_key: "",
+  video_convert_url: "",
+  video_convert_key: "",
   tts_style: "friendly",
   // Chat hygiene: leave groups/channels the bot has not seen a message in for
   // a while. "preview" only reports, "auto" runs once a day from the jobs.
@@ -4754,6 +4757,14 @@ function sanitizeSettings(input) {
     out.voice_clone_key = String(input.voice_clone_key || "").trim();
   }
 
+  if (input.video_convert_url !== undefined) {
+    out.video_convert_url = String(input.video_convert_url || "").trim().replace(/\/+$/, "");
+  }
+
+  if (input.video_convert_key !== undefined) {
+    out.video_convert_key = String(input.video_convert_key || "").trim();
+  }
+
   if (out.ai_model !== undefined) {
     out.ai_model = out.ai_model.trim().replace(/[^A-Za-z0-9._:\/-]/g, "").slice(0, 64);
   }
@@ -8249,21 +8260,42 @@ async function handleVideoToNote(env, { settings, chatId, message, from, botId, 
   if (!video || !video.file_id) return false;
   const resolvedToken = token ? String(token).trim() : await resolveMainBotToken(env);
   if (!resolvedToken) return false;
-  // Telegram video notes require a square (1:1) video of at most 60 seconds.
-  // Check the metadata first so we do not pretend to convert an unsuitable file.
+
+  const bytes = await downloadTelegramFile(env, resolvedToken, video.file_id);
+  if (!bytes) return false;
+
+  // If a self-hosted converter is configured, use it to produce a real square note.
+  if (selfHostedVideoAvailable(env, settings)) {
+    const conv = await convertVideoSelfHosted(env, settings, bytes, video.mime_type || "video/mp4");
+    if (!conv.ok) {
+      await tg(env, "sendMessage", { chat_id: chatId, text: "تبدیل ویدئو ناموفق بود: " + conv.error }, resolvedToken);
+      return true;
+    }
+    const form = new FormData();
+    form.append("chat_id", String(chatId));
+    if (message.message_id) form.append("reply_to_message_id", String(message.message_id));
+    form.append("video_note", new Blob([conv.bytes], { type: conv.mime || "video/mp4" }), "video.mp4");
+    try {
+      const res = await fetch("https://api.telegram.org/bot" + resolvedToken + "/sendVideoNote", { method: "POST", body: form });
+      const data = await res.json().catch(() => null);
+      if (data && data.ok) return true;
+    } catch {}
+    return false;
+  }
+
+  // Otherwise, only re-send videos that are already suitable (square, <=60s).
   const w = Number(video.width || 0);
   const h = Number(video.height || 0);
   const dur = Number(video.duration || 0);
   if (!(w > 0 && h > 0 && w === h)) {
-    await tg(env, "sendMessage", { chat_id: chatId, text: "این ویدئو مربع نیست؛ برای پیام ویدیویی (دایره‌ای) ویدئو باید نسبت ۱:۱ داشته باشد." }, resolvedToken);
+    await tg(env, "sendMessage", { chat_id: chatId, text: "این ویدئو مربع نیست. برای تبدیل واقعی، یک سرویس self-hosted (video_convert_url) پیکربندی کنید." }, resolvedToken);
     return true;
   }
   if (dur > 0 && dur > 60) {
-    await tg(env, "sendMessage", { chat_id: chatId, text: "این ویدئو بیش از ۶۰ ثانیه است؛ پیام ویدیویی حداکثر ۶۰ ثانیه می‌تواند باشد." }, resolvedToken);
+    await tg(env, "sendMessage", { chat_id: chatId, text: "این ویدئو بیش از ۶۰ ثانیه است. برای تبدیل واقعی، یک سرویس self-hosted (video_convert_url) پیکربندی کنید." }, resolvedToken);
     return true;
   }
-  const bytes = await downloadTelegramFile(env, resolvedToken, video.file_id);
-  if (!bytes) return false;
+
   const mime = video.mime_type || "video/mp4";
   const form = new FormData();
   form.append("chat_id", String(chatId));

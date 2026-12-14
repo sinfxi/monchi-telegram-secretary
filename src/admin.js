@@ -1319,6 +1319,8 @@ function renderSettings() {
   if ($("#ttsVoice")) $("#ttsVoice").value = settings.tts_voice || "en-US-AvaMultilingualNeural";
   if ($("#voiceCloneUrl")) $("#voiceCloneUrl").value = settings.voice_clone_url || "";
   if ($("#voiceCloneKey")) $("#voiceCloneKey").value = settings.voice_clone_key || "";
+  if ($("#videoConvertUrl")) $("#videoConvertUrl").value = settings.video_convert_url || "";
+  if ($("#videoConvertKey")) $("#videoConvertKey").value = settings.video_convert_key || "";
   setSwitch($("#inboxForwardToggle"), settings.admin_inbox_forward === "1");
   $("#firstChatAdText").value = settings.first_chat_ad_text || "";
   $("#adminChatId").value = settings.admin_chat_id || "";
@@ -1820,6 +1822,8 @@ $("#settingsForm").addEventListener("submit", (event) => {
      tts_gender: $("#ttsGender")?.value || "female",
      voice_clone_url: $("#voiceCloneUrl")?.value || "",
      voice_clone_key: $("#voiceCloneKey")?.value || "",
+     video_convert_url: $("#videoConvertUrl")?.value || "",
+     video_convert_key: $("#videoConvertKey")?.value || "",
     tts_speed: $("#ttsSpeed")?.value || "0",
     tts_style: $("#ttsStyle")?.value || "friendly",
     admin_inbox_forward: $("#inboxForwardToggle").getAttribute("aria-pressed") === "true" ? "1" : "0",
