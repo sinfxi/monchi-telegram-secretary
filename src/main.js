@@ -212,10 +212,9 @@ async function refreshLiveConfig() {
   const status = $("#botStatus");
   try {
     const config = await fetchPublicConfig();
-    if (!siteConfigApplied) {
-      applySiteConfig(config.site);
-      siteConfigApplied = true;
-    }
+    const firstApply = !siteConfigApplied;
+    applySiteConfig(config.site, { trackVisit: firstApply });
+    siteConfigApplied = true;
     const username = String(config.botUsername || "").replace(/^@/, "").trim();
     const ready = Boolean(config.tokenConfigured);
     const setLive = (key, state, text) => {
@@ -842,7 +841,8 @@ function normalizeText(value) {
   return String(value || "").replace(/\s+/g, " ").trim();
 }
 
-function applySiteConfig(site) {
+function applySiteConfig(site, options = {}) {
+  const trackVisitNow = options.trackVisit !== false;
   if (!site) return;
   if (/^#[0-9a-f]{6}$/i.test(String(site.accent || ""))) {
     document.documentElement.style.setProperty("--sage", site.accent);
@@ -884,9 +884,216 @@ function applySiteConfig(site) {
   }
 
   renderAnnouncement(site.announcement);
+  renderSlider(site.slides);
   renderContactLinks(site.contact);
   bindLeadForm();
-  if (site.analytics !== false) trackVisit();
+  if (trackVisitNow && site.analytics !== false) trackVisit();
+}
+
+
+/* ---------- owner-managed homepage slider ---------- */
+const SLIDER_ICONS = {
+  announce:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11v2a1 1 0 0 0 1 1h2l4 4V6L6 10H4a1 1 0 0 0-1 1Z" /><path d="M14 8a5 5 0 0 1 0 8" /><path d="M17.5 5a9 9 0 0 1 0 14" /></svg>',
+  discount:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9V5a2 2 0 0 1 2-2h4l11 11a2 2 0 0 1 0 3l-3 3a2 2 0 0 1-3 0L3 9Z" /><circle cx="8" cy="8" r="1.6" fill="currentColor" stroke="none" /><path d="m10 15 5-5" /></svg>',
+  ad:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 2.4 5.4L20 9.2l-4.2 3.9 1.2 5.7L12 16l-5 2.8 1.2-5.7L4 9.2l5.6-.8L12 3Z" /></svg>',
+  intro:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H9l-5 4V5Z" /><path d="M8 9h8M8 12.5h5" /></svg>',
+};
+
+function renderSlider(slides) {
+  const root = $("#siteSlider");
+  if (!root) return;
+  const list = Array.isArray(slides) ? slides.filter((slide) => slide && slide.title) : [];
+  const sig = JSON.stringify(list.map((slide) => [slide.id, slide.kind, slide.tone, slide.badge, slide.title, slide.text, slide.ctaLabel, slide.ctaLink, slide.code, slide.active]));
+  if (sig === root.dataset.slidesSig) return;
+  root.dataset.slidesSig = sig;
+  if (!list.length) {
+    root.innerHTML = "";
+    return;
+  }
+  const fa = new Intl.NumberFormat("fa-IR");
+  const escHtml = (value) =>
+    String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
+  const slidesHtml = list
+    .map((slide, index) => {
+      const kind = SLIDER_ICONS[slide.kind] ? slide.kind : "announce";
+      const tone = ["mint", "violet", "amber", "rose", "sky"].includes(slide.tone) ? slide.tone : "mint";
+      const code = String(slide.code || "").trim();
+      const ctaLabel = String(slide.ctaLabel || "").trim();
+      const ctaLink = String(slide.ctaLink || "").trim();
+      let ctaHtml = "";
+      if (ctaLabel) {
+        if (ctaLink) {
+          const external = /^https?:\/\//i.test(ctaLink);
+          ctaHtml = `<a class="btn slider-cta" href="${escHtml(ctaLink)}"${external ? ' target="_blank" rel="noopener"' : ""}>${escHtml(ctaLabel)}</a>`;
+        } else {
+          ctaHtml = `<a class="btn slider-cta js-bot-link" href="#start">${escHtml(ctaLabel)}</a>`;
+        }
+      }
+      const codeHtml =
+        code && kind === "discount"
+          ? `<div class="slider-code"><span class="slider-code-label">کد تخفیف</span><bdi dir="ltr" class="slider-code-value">${escHtml(
+              code
+            )}</bdi><button class="slider-copy-btn" type="button" data-slider-copy="${escHtml(code)}">کپی کد</button></div>`
+          : "";
+      return `<article class="slider-slide" data-kind="${kind}" data-tone="${tone}" role="group" aria-roledescription="اسلاید" aria-label="${fa.format(
+        index + 1
+      )} از ${fa.format(list.length)}">
+        <div class="slider-copy">
+          ${slide.badge ? `<span class="slider-badge">${escHtml(slide.badge)}</span>` : ""}
+          <h2 class="slider-title">${escHtml(slide.title)}</h2>
+          ${slide.text ? `<p class="slider-text">${escHtml(slide.text)}</p>` : ""}
+          ${codeHtml}
+          ${ctaHtml ? `<div class="slider-actions">${ctaHtml}</div>` : ""}
+        </div>
+        <div class="slider-art" aria-hidden="true">
+          <i class="slider-orb slider-orb-a"></i>
+          <i class="slider-orb slider-orb-b"></i>
+          <span class="slider-medallion">${SLIDER_ICONS[kind]}</span>
+        </div>
+      </article>`;
+    })
+    .join("");
+  const dotsHtml = list
+    .map(
+      (slide, index) =>
+        `<button class="slider-dot" type="button" data-slider-dot="${index}" aria-label="رفتن به اسلاید ${fa.format(index + 1)}" title="${escHtml(slide.title)}"></button>`
+    )
+    .join("");
+  root.innerHTML = `<div class="slider-viewport">${slidesHtml}</div>
+    ${
+      list.length > 1
+        ? `<div class="slider-controls">
+            <button class="slider-arrow" type="button" data-slider-prev aria-label="اسلاید قبلی">›</button>
+            <div class="slider-dots" role="group" aria-label="انتخاب اسلاید">${dotsHtml}</div>
+            <button class="slider-arrow" type="button" data-slider-next aria-label="اسلاید بعدی">‹</button>
+          </div>
+          <div class="slider-progress" aria-hidden="true"><span></span></div>`
+        : ""
+    }`;
+
+  const items = [...root.querySelectorAll(".slider-slide")];
+  const dots = [...root.querySelectorAll("[data-slider-dot]")];
+  const bar = root.querySelector(".slider-progress span");
+  const INTERVAL = 6500;
+  let index = 0;
+  let timer = 0;
+  let paused = false;
+
+  const restartBar = () => {
+    if (!bar) return;
+    bar.style.animation = "none";
+    void bar.offsetWidth;
+    bar.style.animation = "";
+  };
+  const schedule = () => {
+    clearTimeout(timer);
+    if (paused || reduceMotion || list.length < 2 || document.hidden) return;
+    timer = setTimeout(() => show((index + 1) % list.length), INTERVAL);
+  };
+  function show(next) {
+    index = (next + list.length) % list.length;
+    items.forEach((item, i) => {
+      const on = i === index;
+      item.classList.toggle("is-active", on);
+      item.setAttribute("aria-hidden", on ? "false" : "true");
+      if (on) item.removeAttribute("inert");
+      else item.setAttribute("inert", "");
+    });
+    dots.forEach((dot, i) => {
+      dot.classList.toggle("is-active", i === index);
+      dot.setAttribute("aria-current", i === index ? "true" : "false");
+    });
+    // Pause glides to the selected slide instead of jumping on a click.
+    if (bar) {
+      bar.style.animationDuration = `${INTERVAL}ms`;
+      restartBar();
+    }
+    schedule();
+  }
+  const pause = () => {
+    paused = true;
+    clearTimeout(timer);
+    if (bar) bar.style.animationPlayState = "paused";
+  };
+  const resume = () => {
+    paused = false;
+    if (bar) bar.style.animationPlayState = "running";
+    schedule();
+  };
+
+  root.addEventListener("click", (event) => {
+    const dot = event.target.closest("[data-slider-dot]");
+    if (dot) return show(Number(dot.dataset.sliderDot) || 0);
+    if (event.target.closest("[data-slider-prev]")) return show(index - 1);
+    if (event.target.closest("[data-slider-next]")) return show(index + 1);
+    const copy = event.target.closest("[data-slider-copy]");
+    if (copy) {
+      const code = copy.dataset.sliderCopy || "";
+      const done = () => {
+        const original = copy.dataset.label || copy.textContent;
+        copy.dataset.label = original;
+        copy.textContent = "کپی شد ✓";
+        copy.classList.add("is-copied");
+        setTimeout(() => {
+          copy.textContent = original;
+          copy.classList.remove("is-copied");
+        }, 1600);
+      };
+      if (navigator.clipboard?.writeText) navigator.clipboard.writeText(code).then(done).catch(() => {});
+      return;
+    }
+    const giftLink = event.target.closest("[data-slider-code-gift]");
+    if (giftLink) {
+      const field = $("#giftCodeField");
+      if (field) field.value = giftLink.dataset.sliderCodeGift || "";
+    }
+  });
+  root.addEventListener("keydown", (event) => {
+    if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      show(index + 1);
+    } else if (event.key === "ArrowRight") {
+      event.preventDefault();
+      show(index - 1);
+    }
+  });
+  root.addEventListener("pointerenter", (event) => {
+    if (event.pointerType !== "touch") pause();
+  });
+  root.addEventListener("pointerleave", () => {
+    if (!paused) return;
+    resume();
+  });
+  root.addEventListener("focusin", pause);
+  root.addEventListener("focusout", (event) => {
+    if (!root.contains(event.relatedTarget)) resume();
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) clearTimeout(timer);
+    else schedule();
+  });
+  // Touch swipe: drag left for the next slide, right for the previous one.
+  let startX = null;
+  root.addEventListener("pointerdown", (event) => {
+    if (event.pointerType === "mouse") return;
+    startX = event.clientX;
+  });
+  root.addEventListener("pointerup", (event) => {
+    if (startX === null) return;
+    const dx = event.clientX - startX;
+    startX = null;
+    if (Math.abs(dx) < 42) return;
+    show(dx < 0 ? index + 1 : index - 1);
+  });
+  root.addEventListener("pointercancel", () => {
+    startX = null;
+  });
+
+  show(0);
 }
 
 function renderAnnouncement(announcement) {

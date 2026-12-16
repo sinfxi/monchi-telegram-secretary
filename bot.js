@@ -203,6 +203,9 @@ const DEFAULTS = {
   site_announcement_enabled: "0",
   site_maintenance: "0",
   site_maintenance_text: "سایت موقتاً در حال به‌روزرسانی است. لطفاً کمی بعد سر بزنید.",
+  // Homepage slider slides stored as a JSON array (owner panel → مدیریت سایت).
+  // Empty means "use the built-in starter slides".
+  site_slides: "",
   // Server control (admin panel → وضعیت سرور). Maintenance pauses message
   // processing and background jobs; outbound pause only stops the retry queue.
   server_maintenance: "0",
@@ -11931,6 +11934,109 @@ function dayKey(ms, timeZone = "Asia/Tehran") {
   }
 }
 
+const SITE_SLIDE_KINDS = ["announce", "discount", "ad", "intro"];
+const SITE_SLIDE_TONES = ["mint", "violet", "amber", "rose", "sky"];
+const SITE_SLIDE_LIMIT = 12;
+const DEFAULT_SITE_SLIDES = [
+  {
+    id: "welcome",
+    kind: "announce",
+    tone: "mint",
+    badge: "تازه",
+    title: "منشی حالا از حساب خودت جواب می‌دهد",
+    text: "پیام‌های تلگرام Business را می‌گیرد و با هویت خودت پاسخ می‌دهد؛ نه از یک ربات جدا.",
+    ctaLabel: "شروع در تلگرام",
+    ctaLink: "",
+    code: "",
+    active: true,
+  },
+  {
+    id: "intro",
+    kind: "intro",
+    tone: "violet",
+    badge: "معرفی",
+    title: "پاسخ خودکار، ساعات کاری و قواعد دلخواه",
+    text: "سوال‌های تکراری را خودکار جواب بده؛ بیرون از ساعت کاری پیام را نگه دار تا خودت برسی.",
+    ctaLabel: "امکانات را ببین",
+    ctaLink: "/#features",
+    code: "",
+    active: true,
+  },
+  {
+    id: "portal",
+    kind: "ad",
+    tone: "amber",
+    badge: "پنل مشتری",
+    title: "اشتراک و تمدید را از پنل خودت مدیریت کن",
+    text: "وضعیت اشتراک، مصرف ماه و تمدید با کد تخفیف، همه در یک صفحهٔ ساده.",
+    ctaLabel: "ورود به پنل",
+    ctaLink: "/#login",
+    code: "",
+    active: true,
+  },
+];
+
+function cleanSlideText(value, max) {
+  return String(value ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+}
+
+function sanitizeSlide(raw, index, strict = false) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    if (strict) throw new ApiError(400, `اسلاید شمارهٔ ${index + 1} نامعتبر است.`);
+    return null;
+  }
+  const kind = SITE_SLIDE_KINDS.includes(raw.kind) ? raw.kind : "announce";
+  const tone = SITE_SLIDE_TONES.includes(raw.tone) ? raw.tone : "mint";
+  const title = cleanSlideText(raw.title, 90);
+  if (!title) {
+    if (strict) throw new ApiError(400, `عنوان اسلاید شمارهٔ ${index + 1} را بنویسید.`);
+    return null;
+  }
+  const ctaLink = String(raw.ctaLink ?? "").trim().slice(0, 300);
+  if (ctaLink && !validSiteLink(ctaLink)) {
+    if (strict) throw new ApiError(400, "لینک دکمهٔ اسلاید باید با https:// یا / شروع شود.");
+    return {
+      id: String(raw.id ?? "").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 24) || `slide-${index + 1}`,
+      kind,
+      tone,
+      badge: cleanSlideText(raw.badge, 24),
+      title,
+      text: cleanSlideText(raw.text, 260),
+      ctaLabel: cleanSlideText(raw.ctaLabel, 24),
+      ctaLink: "",
+      code: kind === "discount" ? cleanSlideText(raw.code, 24).toUpperCase().replace(/[^A-Z0-9_-]/g, "") : "",
+      active: raw.active === undefined ? true : raw.active === true || raw.active === "1" || raw.active === 1,
+    };
+  }
+  return {
+    id: String(raw.id ?? "").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 24) || `slide-${index + 1}`,
+    kind,
+    tone,
+    badge: cleanSlideText(raw.badge, 24),
+    title,
+    text: cleanSlideText(raw.text, 260),
+    ctaLabel: cleanSlideText(raw.ctaLabel, 24),
+    ctaLink,
+    code: kind === "discount" ? cleanSlideText(raw.code, 24).toUpperCase().replace(/[^A-Z0-9_-]/g, "") : "",
+    active: raw.active === undefined ? true : raw.active === true || raw.active === "1" || raw.active === 1,
+  };
+}
+
+function parseSiteSlides(value) {
+  const text = String(value ?? "").trim();
+  if (!text) return DEFAULT_SITE_SLIDES.map((slide, index) => sanitizeSlide(slide, index)).filter(Boolean);
+  try {
+    const list = JSON.parse(text);
+    if (!Array.isArray(list)) return [];
+    return list
+      .slice(0, SITE_SLIDE_LIMIT)
+      .map((slide, index) => sanitizeSlide(slide, index))
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
 function sitePublicSettings(settings) {
   const announcementEnabled =
     settings.site_announcement_enabled === "1" && Boolean(String(settings.site_announcement || "").trim());
@@ -11952,6 +12058,9 @@ function sitePublicSettings(settings) {
     maintenance: settings.site_maintenance === "1",
     maintenanceText: settings.site_maintenance_text,
     analytics: settings.site_analytics === "1",
+    slides: parseSiteSlides(settings.site_slides)
+      .filter((slide) => slide.active)
+      .map(({ active, ...slide }) => slide),
   };
 }
 
@@ -11991,6 +12100,15 @@ function sanitizeSiteSettings(input) {
   }
   if (out.site_contact_email && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(out.site_contact_email)) {
     throw new ApiError(400, "ایمیل تماس معتبر نیست.");
+  }
+  if (input.site_slides !== undefined) {
+    if (!Array.isArray(input.site_slides)) throw new ApiError(400, "فهرست اسلایدها نامعتبر است.");
+    if (input.site_slides.length > SITE_SLIDE_LIMIT) {
+      throw new ApiError(400, `حداکثر ${SITE_SLIDE_LIMIT} اسلاید مجاز است.`);
+    }
+    out.site_slides = JSON.stringify(
+      input.site_slides.map((slide, index) => sanitizeSlide(slide, index, true))
+    );
   }
   return out;
 }
@@ -12044,6 +12162,7 @@ async function adminSite(env) {
   for (const key of [...Object.keys(SITE_TEXT_LIMITS), ...SITE_LINK_KEYS, ...SITE_TOGGLES, "site_accent"]) {
     site[key] = settings[key] || "";
   }
+  site.slides = parseSiteSlides(settings.site_slides);
   const totalVisits = await env.DB.prepare("SELECT SUM(hits) AS c FROM site_visits").first();
   return {
     site,
@@ -12070,6 +12189,9 @@ async function adminSaveSite(request, env) {
   const body = await readJson(request);
   const patch = sanitizeSiteSettings(body?.site ?? body);
   if (!Object.keys(patch).length) throw new ApiError(400, "تغییری برای ذخیره پیدا نشد.");
+  // Bump the cache epoch so the new site content (including slides) reaches
+  // visitors on every isolate without waiting for the 30s public cache TTL.
+  patch.cache_epoch = randomHex(16);
   await saveSettings(env, patch);
   await logAudit(env, "site.update", Object.keys(patch).join(", "), clientIp(request));
   return { ok: true, ...(await adminSite(env)) };

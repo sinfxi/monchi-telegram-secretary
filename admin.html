@@ -1172,6 +1172,25 @@
             </article>
 
             <article class="card" style="margin-top:1rem">
+              <div class="card-head"><div><h2>کدهای تخفیف</h2><p>مشتری کد را در مرحلهٔ تمدید یا پرداخت وارد می‌کند و درصد تخفیف روی مبلغ اعمال می‌شود. هر کد فقط تا سقف استفادهٔ تعیین‌شده کار می‌کند.</p></div><span class="badge" id="discountBadge">۰ کد</span></div>
+              <form id="discountForm" class="stack-sm" autocomplete="off">
+                <div class="form-grid">
+                  <label class="field"><span>کد تخفیف</span><input id="discountCode" type="text" maxlength="24" dir="ltr" placeholder="OFF10" required /></label>
+                  <label class="field"><span>درصد تخفیف</span><input id="discountPercent" type="number" min="1" max="100" step="1" value="10" required /></label>
+                  <label class="field"><span>سقف استفاده (۰ = نامحدود)</span><input id="discountMaxUses" type="number" min="0" max="10000" step="1" value="0" /></label>
+                  <button class="btn btn-primary" type="submit" id="discountSaveBtn" style="align-self:end">ذخیرهٔ کد</button>
+                </div>
+              </form>
+              <div class="table-wrap">
+                <table class="table">
+                  <thead><tr><th>کد</th><th>تخفیف</th><th>استفاده</th><th>وضعیت</th><th></th></tr></thead>
+                  <tbody id="discountList"></tbody>
+                </table>
+                <div class="empty hidden" id="discountsEmpty"><strong>کدی ساخته نشده</strong><span>اولین کد تخفیف را از فرم بالا بسازید.</span></div>
+              </div>
+            </article>
+
+            <article class="card" style="margin-top:1rem">
               <div class="card-head"><div><h2>درخواست‌های اشتراک (از ربات)</h2><p>رسیدهایی که از ربات آمده‌اند؛ تأیید یعنی ساخت یا تمدید خودکار حساب و ارسال پنل به مشتری.</p></div><span class="badge" id="salesBadge">۰</span></div>
               <div class="table-wrap">
                 <table class="table"><thead><tr><th>مشتری</th><th>پلن</th><th>مبلغ</th><th>وضعیت</th><th></th></tr></thead><tbody id="salesBody"></tbody></table>
@@ -1457,6 +1476,58 @@
                 <div><span class="stat-label">نرخ تبدیل</span><strong id="siteConversion">۰٪</strong><small>سرنخ هفته ÷ بازدید هفته</small></div>
               </article>
             </div>
+
+            <article class="card" style="margin-bottom:1rem">
+              <div class="card-head">
+                <div><h2>اسلایدر صفحهٔ اصلی</h2><p>اطلاعیه‌ها، کدهای تخفیف، تبلیغات و معرفی‌ها. این اسلایدها بالای صفحهٔ اصلی زیر هدر نمایش داده می‌شوند و خودکار عوض می‌شوند.</p></div>
+                <span class="badge" id="slideCount">۰ اسلاید</span>
+              </div>
+              <div class="table-wrap">
+                <table class="table">
+                  <thead><tr><th>عنوان</th><th>نوع</th><th>رنگ</th><th>وضعیت</th><th></th></tr></thead>
+                  <tbody id="slideList"></tbody>
+                </table>
+                <div class="empty hidden" id="slidesEmpty"><strong>اسلایدی ساخته نشده</strong><span>با فرم پایین اولین اسلاید را بسازید.</span></div>
+              </div>
+              <form id="slideForm" class="stack-sm" autocomplete="off" style="margin-top:1rem">
+                <input id="slideId" type="hidden" />
+                <div class="form-grid">
+                  <label class="field"><span>عنوان اسلاید</span><input id="slideTitle" type="text" maxlength="90" placeholder="مثلاً: جشنوارهٔ تخفیف تابستان" required /></label>
+                  <label class="field"><span>برچسب کوچک (اختیاری)</span><input id="slideBadge" type="text" maxlength="24" placeholder="تازه، پیشنهاد ویژه…" /></label>
+                </div>
+                <label class="field"><span>متن اسلاید</span><textarea id="slideText" rows="2" maxlength="260" placeholder="یک یا دو جملهٔ کوتاه دربارهٔ اطلاعیه، تخفیف یا معرفی."></textarea></label>
+                <div class="form-grid">
+                  <label class="field"><span>نوع اسلاید</span>
+                    <select id="slideKind">
+                      <option value="announce">اطلاعیه</option>
+                      <option value="discount">کد تخفیف</option>
+                      <option value="ad">تبلیغ</option>
+                      <option value="intro">معرفی</option>
+                    </select>
+                  </label>
+                  <label class="field"><span>رنگ اسلاید</span>
+                    <select id="slideTone">
+                      <option value="mint">سبز</option>
+                      <option value="violet">بنفش</option>
+                      <option value="amber">کهربایی</option>
+                      <option value="rose">صورتی</option>
+                      <option value="sky">آبی</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="form-grid">
+                  <label class="field"><span>کد تخفیف (برای نوع «کد تخفیف»)</span><input id="slideCode" type="text" maxlength="24" dir="ltr" placeholder="SUMMER20" /></label>
+                  <label class="field"><span>متن دکمه (اختیاری)</span><input id="slideCtaLabel" type="text" maxlength="24" placeholder="مثلاً: همین حالا استفاده کن" /></label>
+                </div>
+                <label class="field"><span>لینک دکمه (اختیاری)</span><input id="slideCtaLink" type="text" maxlength="300" dir="ltr" placeholder="/#gift یا https://…" /><small>لینک باید با / یا https:// شروع شود. خالی بگذارید تا دکمه به گفتگوی ربات وصل باشد.</small></label>
+                <label class="check-row"><input id="slideActive" type="checkbox" checked /> <span>در سایت نمایش داده شود</span></label>
+                <footer class="form-actions">
+                  <button class="btn btn-primary" type="submit" id="slideSaveBtn">ذخیرهٔ اسلاید</button>
+                  <button class="btn btn-ghost" type="button" id="slideResetBtn">فرم خالی</button>
+                  <span class="form-hint" id="slideFormResult" role="status"></span>
+                </footer>
+              </form>
+            </article>
 
             <div class="grid-2">
               <article class="card">

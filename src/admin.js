@@ -114,6 +114,8 @@ const state = {
   analyticsFrom: "",
   analyticsTo: "",
   site: null,
+  siteSlides: [],
+  discounts: [],
   leads: [],
   leadCounts: null,
   leadQuery: "",
@@ -4533,12 +4535,87 @@ function renderBillingSettings() {
   $("#billingSettingsBadge").className = `badge ${data.gatewayReady ? "ok" : ""}`;
 }
 
+
+/* ---------- discount codes (customers page) ---------- */
+function renderDiscounts() {
+  const rows = state.discounts || [];
+  const badge = $("#discountBadge");
+  if (badge) badge.textContent = `${formatNumber(rows.length)} کد`;
+  const empty = $("#discountsEmpty");
+  if (empty) empty.classList.toggle("hidden", rows.length > 0);
+  const body = $("#discountList");
+  if (!body) return;
+  body.innerHTML = rows
+    .map(
+      (item) => `<tr>
+        <td><bdi dir="ltr">${esc(item.code)}</bdi></td>
+        <td>${formatNumber(item.percent)}٪</td>
+        <td>${formatNumber(item.uses)}${item.maxUses ? ` از ${formatNumber(item.maxUses)}` : ""}</td>
+        <td><span class="badge ${item.active ? "ok" : ""}">${item.active ? "فعال" : "غیرفعال"}</span></td>
+        <td><div class="row-actions">
+          <button class="icon-btn" type="button" data-discount-delete="${esc(item.code)}" title="حذف کد" aria-label="حذف کد">🗑</button>
+        </div></td>
+      </tr>`
+    )
+    .join("");
+}
+
+$("#discountForm")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = $("#discountSaveBtn");
+  if (button.disabled) return;
+  const code = $("#discountCode").value.trim().toUpperCase();
+  const percent = Number($("#discountPercent").value) || 0;
+  const maxUses = Number($("#discountMaxUses").value) || 0;
+  if (code.length < 3) {
+    toast("کد تخفیف حداقل ۳ نویسه باشد.", "error");
+    return;
+  }
+  if (percent < 1 || percent > 100) {
+    toast("درصد تخفیف باید بین ۱ تا ۱۰۰ باشد.", "error");
+    return;
+  }
+  button.disabled = true;
+  try {
+    const data = await api("/api/admin/discounts", { method: "POST", body: { code, percent, maxUses } });
+    state.discounts = data.discounts || [];
+    renderDiscounts();
+    $("#discountCode").value = "";
+    $("#discountPercent").value = "10";
+    $("#discountMaxUses").value = "0";
+    toast("کد تخفیف ذخیره شد.");
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    button.disabled = false;
+  }
+});
+
+$("#discountList")?.addEventListener("click", async (event) => {
+  const button = event.target.closest("[data-discount-delete]");
+  if (!button) return;
+  const code = button.dataset.discountDelete || "";
+  if (!window.confirm(`کد تخفیف «${code}» حذف شود؟`)) return;
+  try {
+    const data = await api(`/api/admin/discounts/${encodeURIComponent(code)}`, { method: "DELETE" });
+    state.discounts = data.discounts || [];
+    renderDiscounts();
+    toast("کد تخفیف حذف شد.");
+  } catch (error) {
+    toast(error.message, "error");
+  }
+});
+
 async function loadCustomers() {
   const data = await api("/api/admin/customers");
   state.customers = data.customers || [];
   state.sales = await api("/api/admin/sales").then((result) => result.sales || []).catch(() => []);
   state.billing = await api("/api/admin/billing").catch(() => null);
+  state.discounts = await api("/api/admin/discounts")
+    .then((result) => result.discounts || [])
+    .catch(() => []);
   renderBillingSettings();
+  renderDiscounts();
   renderCustomers();
   renderSales();
   const link = $("#customerPortalLink");
@@ -5194,8 +5271,10 @@ async function loadLeadsData() {
 async function loadSitePage() {
   if (!isSiteAdmin()) return;
   state.site = await api("/api/admin/site");
+  state.siteSlides = (state.site.site?.slides || []).map((item) => ({ ...item }));
   await loadLeadsData();
   renderSiteSettings();
+  renderSlides();
   renderSiteStats();
   renderLeads();
 }
@@ -5228,7 +5307,9 @@ async function saveSite(event) {
       payload[key] = $(selector).getAttribute("aria-pressed") === "true" ? "1" : "0";
     }
     state.site = await api("/api/admin/site", { method: "PUT", body: payload });
+    state.siteSlides = (state.site.site?.slides || []).map((item) => ({ ...item }));
     renderSiteStats();
+    renderSlides();
     $("#siteFormResult").textContent = "ذخیره شد ✓";
     toast("تنظیمات سایت ذخیره شد.");
     setTimeout(() => {
@@ -5310,8 +5391,176 @@ function refreshLeads() {
     .catch((error) => toast(error.message, "error"));
 }
 
+
+/* ---------- homepage slider editor ---------- */
+const SLIDE_KIND_LABELS = { announce: "اطلاعیه", discount: "کد تخفیف", ad: "تبلیغ", intro: "معرفی" };
+const SLIDE_TONE_LABELS = { mint: "سبز", violet: "بنفش", amber: "کهربایی", rose: "صورتی", sky: "آبی" };
+
+function renderSlides() {
+  const slides = state.siteSlides || [];
+  const count = $("#slideCount");
+  if (count) count.textContent = `${formatNumber(slides.length)} اسلاید`;
+  const empty = $("#slidesEmpty");
+  if (empty) empty.classList.toggle("hidden", slides.length > 0);
+  const body = $("#slideList");
+  if (!body) return;
+  body.innerHTML = slides
+    .map(
+      (slide, index) => `<tr>
+        <td>
+          <div class="cell-title">${esc(slide.title)}</div>
+          <div class="cell-sub">${esc(slide.badge || "")}${slide.code ? ` · <bdi dir="ltr">${esc(slide.code)}</bdi>` : ""}</div>
+        </td>
+        <td>${esc(SLIDE_KIND_LABELS[slide.kind] || slide.kind)}</td>
+        <td>${esc(SLIDE_TONE_LABELS[slide.tone] || slide.tone)}</td>
+        <td><span class="badge ${slide.active ? "ok" : ""}">${slide.active ? "فعال" : "پنهان"}</span></td>
+        <td><div class="row-actions">
+          <button class="icon-btn" type="button" data-slide-up="${index}" title="بالاتر" aria-label="بالاتر"${index === 0 ? " disabled" : ""}>↑</button>
+          <button class="icon-btn" type="button" data-slide-down="${index}" title="پایین‌تر" aria-label="پایین‌تر"${index === slides.length - 1 ? " disabled" : ""}>↓</button>
+          <button class="icon-btn" type="button" data-slide-edit="${index}" title="ویرایش" aria-label="ویرایش">✎</button>
+          <button class="icon-btn" type="button" data-slide-toggle="${index}" title="نمایش یا پنهان" aria-label="نمایش یا پنهان">${slide.active ? "◉" : "○"}</button>
+          <button class="icon-btn" type="button" data-slide-delete="${index}" title="حذف" aria-label="حذف">🗑</button>
+        </div></td>
+      </tr>`
+    )
+    .join("");
+}
+
+function resetSlideForm() {
+  $("#slideForm")?.reset();
+  const id = $("#slideId");
+  if (id) id.value = "";
+  const kind = $("#slideKind");
+  if (kind) kind.value = "announce";
+  const tone = $("#slideTone");
+  if (tone) tone.value = "mint";
+  const active = $("#slideActive");
+  if (active) active.checked = true;
+  const result = $("#slideFormResult");
+  if (result) result.textContent = "";
+  const button = $("#slideSaveBtn");
+  if (button) button.textContent = "ذخیرهٔ اسلاید";
+}
+
+function editSlide(index) {
+  const slide = state.siteSlides[index];
+  if (!slide) return;
+  $("#slideId").value = String(index);
+  $("#slideTitle").value = slide.title || "";
+  $("#slideBadge").value = slide.badge || "";
+  $("#slideText").value = slide.text || "";
+  $("#slideKind").value = slide.kind || "announce";
+  $("#slideTone").value = slide.tone || "mint";
+  $("#slideCode").value = slide.code || "";
+  $("#slideCtaLabel").value = slide.ctaLabel || "";
+  $("#slideCtaLink").value = slide.ctaLink || "";
+  $("#slideActive").checked = slide.active !== false;
+  $("#slideSaveBtn").textContent = "به‌روزرسانی اسلاید";
+  $("#slideFormResult").textContent = `در حال ویرایش اسلاید ${formatNumber(index + 1)}`;
+  $("#slideForm")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  $("#slideTitle")?.focus();
+}
+
+async function persistSlides(next, message) {
+  const data = await api("/api/admin/site", { method: "PUT", body: { site_slides: next } });
+  state.site = data;
+  state.siteSlides = (data.site?.slides || []).map((item) => ({ ...item }));
+  renderSlides();
+  if (message) toast(message);
+}
+
+async function saveSlide(event) {
+  event.preventDefault();
+  const button = $("#slideSaveBtn");
+  if (button.disabled) return;
+  const title = $("#slideTitle").value.trim();
+  if (!title) {
+    toast("عنوان اسلاید را بنویسید.", "error");
+    return;
+  }
+  const rawIndex = $("#slideId").value;
+  const editIndex = Number(rawIndex);
+  const isEdit = rawIndex !== "" && Number.isInteger(editIndex) && editIndex >= 0;
+  if (!isEdit && state.siteSlides.length >= 12) {
+    toast("حداکثر ۱۲ اسلاید می‌توانید بسازید.", "error");
+    return;
+  }
+  const existing = isEdit ? state.siteSlides[editIndex] || {} : {};
+  const slide = {
+    id: existing.id || `slide-${Date.now().toString(36)}`,
+    kind: $("#slideKind").value,
+    tone: $("#slideTone").value,
+    badge: $("#slideBadge").value.trim(),
+    title,
+    text: $("#slideText").value.trim(),
+    ctaLabel: $("#slideCtaLabel").value.trim(),
+    ctaLink: $("#slideCtaLink").value.trim(),
+    code: $("#slideCode").value.trim().toUpperCase(),
+    active: $("#slideActive").checked,
+  };
+  const next = state.siteSlides.map((item) => ({ ...item }));
+  if (isEdit) next[editIndex] = slide;
+  else next.push(slide);
+  button.disabled = true;
+  const result = $("#slideFormResult");
+  if (result) result.textContent = "ذخیره…";
+  try {
+    await persistSlides(next, isEdit ? "اسلاید به‌روزرسانی شد." : "اسلاید تازه ساخته شد.");
+    resetSlideForm();
+  } catch (error) {
+    if (result) result.textContent = error.message;
+    toast(error.message, "error");
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function handleSlideListClick(event) {
+  const button = event.target.closest("button");
+  if (!button) return;
+  const next = state.siteSlides.map((item) => ({ ...item }));
+  try {
+    if (button.dataset.slideEdit !== undefined) {
+      editSlide(Number(button.dataset.slideEdit));
+      return;
+    }
+    if (button.dataset.slideUp !== undefined) {
+      const i = Number(button.dataset.slideUp);
+      if (i <= 0) return;
+      [next[i - 1], next[i]] = [next[i], next[i - 1]];
+      await persistSlides(next, "ترتیب اسلایدها عوض شد.");
+      return;
+    }
+    if (button.dataset.slideDown !== undefined) {
+      const i = Number(button.dataset.slideDown);
+      if (i >= next.length - 1) return;
+      [next[i + 1], next[i]] = [next[i], next[i + 1]];
+      await persistSlides(next, "ترتیب اسلایدها عوض شد.");
+      return;
+    }
+    if (button.dataset.slideToggle !== undefined) {
+      const i = Number(button.dataset.slideToggle);
+      next[i].active = !next[i].active;
+      await persistSlides(next, next[i].active ? "اسلاید در سایت نمایش داده می‌شود." : "اسلاید از سایت پنهان شد.");
+      return;
+    }
+    if (button.dataset.slideDelete !== undefined) {
+      const i = Number(button.dataset.slideDelete);
+      if (!window.confirm("این اسلاید حذف شود؟")) return;
+      next.splice(i, 1);
+      await persistSlides(next, "اسلاید حذف شد.");
+      resetSlideForm();
+    }
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
 function bindSitePanel() {
   $("#siteForm")?.addEventListener("submit", saveSite);
+  $("#slideForm")?.addEventListener("submit", saveSlide);
+  $("#slideResetBtn")?.addEventListener("click", resetSlideForm);
+  $("#slideList")?.addEventListener("click", handleSlideListClick);
   $("#siteAnnouncementToggle")?.addEventListener("click", (event) => {
     const button = event.currentTarget;
     button.setAttribute("aria-pressed", button.getAttribute("aria-pressed") === "true" ? "false" : "true");
