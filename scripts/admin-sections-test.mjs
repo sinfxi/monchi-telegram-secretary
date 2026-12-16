@@ -128,6 +128,7 @@ check("ورود مدیر برقرار است", login.status === 200 && Boolean(c
 const range = { from: new Date(Date.now() - 7 * 86400000).toISOString().slice(0, 10), to: new Date().toISOString().slice(0, 10) };
 const SECTIONS = [
   { view: "dashboard", title: "داشبورد", paths: ["/api/admin/overview", "/api/admin/audit"] },
+  { view: "server", title: "وضعیت سرور", paths: ["/api/admin/server"] },
   { view: "analytics", title: "تحلیل", paths: [`/api/admin/analytics?from=${range.from}&to=${range.to}`] },
   {
     view: "secretary",

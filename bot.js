@@ -203,6 +203,13 @@ const DEFAULTS = {
   site_announcement_enabled: "0",
   site_maintenance: "0",
   site_maintenance_text: "سایت موقتاً در حال به‌روزرسانی است. لطفاً کمی بعد سر بزنید.",
+  // Server control (admin panel → وضعیت سرور). Maintenance pauses message
+  // processing and background jobs; outbound pause only stops the retry queue.
+  server_maintenance: "0",
+  server_pause_outbound: "0",
+  server_cron_at: "0",
+  server_cron_last_ms: "0",
+  server_cron_error: "",
   site_analytics: "1",
   // Billing and subscription lifecycle. The owner edits these from the panel;
   // they are never exposed as secrets because they are meant to be paid to.
@@ -346,7 +353,9 @@ const SCHEMA = [
     last_away_at INTEGER NOT NULL DEFAULT 0,
     last_ack_at INTEGER NOT NULL DEFAULT 0,
     first_seen INTEGER NOT NULL,
-    last_seen INTEGER NOT NULL
+    last_seen INTEGER NOT NULL,
+    avatar_file_id TEXT NOT NULL DEFAULT '',
+    avatar_at INTEGER NOT NULL DEFAULT 0
   )`,
   `CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -657,6 +666,10 @@ const SCHEMA = [
   `CREATE INDEX IF NOT EXISTS idx_messages_created ON messages(created_at)`,
   `CREATE INDEX IF NOT EXISTS idx_contacts_seen ON contacts(last_seen)`,
   `CREATE INDEX IF NOT EXISTS idx_audit_created ON audit(created_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_messages_dir_created ON messages(direction, created_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_messages_bot_created ON messages(bot_id, created_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_audit_action ON audit(action, id)`,
+  `CREATE INDEX IF NOT EXISTS idx_processed_created ON processed_updates(created_at)`,
   `CREATE TABLE IF NOT EXISTS outbound_retry (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     bot_id TEXT NOT NULL DEFAULT 'main',
@@ -689,6 +702,16 @@ const SCHEMA = [
     updated_at INTEGER NOT NULL,
     PRIMARY KEY (chat_id, bot_id)
   )`,
+  `CREATE TABLE IF NOT EXISTS conversions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    status TEXT NOT NULL,
+    chat_id TEXT NOT NULL DEFAULT '',
+    bot_id TEXT NOT NULL DEFAULT 'main',
+    detail TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_conversions_created ON conversions(created_at)`,
 ];
 
 let schemaReady = null;
@@ -703,41 +726,57 @@ async function ensureSchema(env) {
       await ensureGiftCodeShape(env);
       await ensureCoinBalanceShape(env);
       await ensureWelcomeMessageShape(env);
-      await ensureColumn(env, "contacts", "business_connection_id", "TEXT");
-      await ensureColumn(env, "messages", "business_connection_id", "TEXT");
-      await ensureColumn(env, "messages", "media_type", "TEXT NOT NULL DEFAULT 'text'");
-      await ensureColumn(env, "contacts", "last_media_at", "INTEGER");
-      await ensureColumn(env, "messages", "media_file_id", "TEXT");
-      await ensureColumn(env, "messages", "media_mime", "TEXT");
-      await ensureColumn(env, "messages", "media_name", "TEXT");
-      await ensureColumn(env, "messages", "tg_message_id", "INTEGER");
-      await ensureColumn(env, "messages", "deleted_by_bot", "INTEGER NOT NULL DEFAULT 0");
-      await ensureColumn(env, "contacts", "bot_id", "TEXT NOT NULL DEFAULT 'main'");
-      await ensureColumn(env, "messages", "bot_id", "TEXT NOT NULL DEFAULT 'main'");
-      await ensureColumn(env, "business_connections", "bot_id", "TEXT NOT NULL DEFAULT 'main'");
-      await ensureColumn(env, "business_connections", "last_checked_at", "INTEGER NOT NULL DEFAULT 0");
-      await ensureColumn(env, "business_connections", "check_error", "TEXT NOT NULL DEFAULT ''");
-      await ensureColumn(env, "contacts", "tags", "TEXT NOT NULL DEFAULT ''");
-      await ensureColumn(env, "contacts", "note", "TEXT NOT NULL DEFAULT ''");
-      await ensureColumn(env, "bots", "customer_id", "INTEGER NOT NULL DEFAULT 0");
-      await ensureColumn(env, "bots", "health_alerted_at", "INTEGER NOT NULL DEFAULT 0");
-      await ensureColumn(env, "customers", "telegram_chat_id", "TEXT NOT NULL DEFAULT ''");
-      await ensureColumn(env, "customers", "reset_code", "TEXT NOT NULL DEFAULT ''");
-      await ensureColumn(env, "customers", "reset_expires", "INTEGER NOT NULL DEFAULT 0");
-      await ensureColumn(env, "customers", "notify_telegram", "INTEGER NOT NULL DEFAULT 0");
-      await ensureColumn(env, "customers", "referral_code", "TEXT NOT NULL DEFAULT ''");
-      await ensureColumn(env, "customers", "referred_by", "INTEGER NOT NULL DEFAULT 0");
-      await ensureColumn(env, "customers", "referral_rewarded", "INTEGER NOT NULL DEFAULT 0");
-      await ensureColumn(env, "customers", "message_limit", "INTEGER NOT NULL DEFAULT 0");
-      await ensureColumn(env, "customers", "parent_id", "INTEGER NOT NULL DEFAULT 0");
-      await ensureColumn(env, "customer_users", "session_epoch", "INTEGER NOT NULL DEFAULT 0");
-      await ensureColumn(env, "rules", "bot_id", "TEXT NOT NULL DEFAULT 'main'");
-      await ensureColumn(env, "rules", "window_from", "TEXT NOT NULL DEFAULT ''");
-      await ensureColumn(env, "rules", "window_to", "TEXT NOT NULL DEFAULT ''");
-      await ensureColumn(env, "rules", "regex_flags", "TEXT NOT NULL DEFAULT 'i'");
-      await ensureColumn(env, "audit", "admin_user", "TEXT NOT NULL DEFAULT 'admin'");
-      await ensureColumn(env, "contacts", "last_followup_at", "INTEGER NOT NULL DEFAULT 0");
-      await ensureColumn(env, "broadcasts", "attempts", "INTEGER NOT NULL DEFAULT 0");
+      // One PRAGMA per table instead of one per column: a cold isolate repairs
+      // the schema in a couple of round-trips, not thirty.
+      await ensureColumns(env, {
+        contacts: [
+          ["business_connection_id", "TEXT"],
+          ["last_media_at", "INTEGER"],
+          ["bot_id", "TEXT NOT NULL DEFAULT 'main'"],
+          ["tags", "TEXT NOT NULL DEFAULT ''"],
+          ["note", "TEXT NOT NULL DEFAULT ''"],
+          ["last_followup_at", "INTEGER NOT NULL DEFAULT 0"],
+        ],
+        messages: [
+          ["business_connection_id", "TEXT"],
+          ["media_type", "TEXT NOT NULL DEFAULT 'text'"],
+          ["media_file_id", "TEXT"],
+          ["media_mime", "TEXT"],
+          ["media_name", "TEXT"],
+          ["tg_message_id", "INTEGER"],
+          ["deleted_by_bot", "INTEGER NOT NULL DEFAULT 0"],
+          ["bot_id", "TEXT NOT NULL DEFAULT 'main'"],
+        ],
+        business_connections: [
+          ["bot_id", "TEXT NOT NULL DEFAULT 'main'"],
+          ["last_checked_at", "INTEGER NOT NULL DEFAULT 0"],
+          ["check_error", "TEXT NOT NULL DEFAULT ''"],
+        ],
+        bots: [
+          ["customer_id", "INTEGER NOT NULL DEFAULT 0"],
+          ["health_alerted_at", "INTEGER NOT NULL DEFAULT 0"],
+        ],
+        customers: [
+          ["telegram_chat_id", "TEXT NOT NULL DEFAULT ''"],
+          ["reset_code", "TEXT NOT NULL DEFAULT ''"],
+          ["reset_expires", "INTEGER NOT NULL DEFAULT 0"],
+          ["notify_telegram", "INTEGER NOT NULL DEFAULT 0"],
+          ["referral_code", "TEXT NOT NULL DEFAULT ''"],
+          ["referred_by", "INTEGER NOT NULL DEFAULT 0"],
+          ["referral_rewarded", "INTEGER NOT NULL DEFAULT 0"],
+          ["message_limit", "INTEGER NOT NULL DEFAULT 0"],
+          ["parent_id", "INTEGER NOT NULL DEFAULT 0"],
+        ],
+        customer_users: [["session_epoch", "INTEGER NOT NULL DEFAULT 0"]],
+        rules: [
+          ["bot_id", "TEXT NOT NULL DEFAULT 'main'"],
+          ["window_from", "TEXT NOT NULL DEFAULT ''"],
+          ["window_to", "TEXT NOT NULL DEFAULT ''"],
+          ["regex_flags", "TEXT NOT NULL DEFAULT 'i'"],
+        ],
+        audit: [["admin_user", "TEXT NOT NULL DEFAULT 'admin'"]],
+        broadcasts: [["attempts", "INTEGER NOT NULL DEFAULT 0"]],
+      });
       await env.DB.batch([
         env.DB.prepare(
           "CREATE INDEX IF NOT EXISTS idx_contacts_business ON contacts(business_connection_id)"
@@ -764,15 +803,22 @@ async function ensureSchema(env) {
         ).bind(key, value, Date.now())
       );
       await env.DB.batch(seed);
-      // Who may be answered is stored on the contact itself.
-      await ensureColumn(env, "contacts", "approved", "INTEGER NOT NULL DEFAULT 0");
-      // Set while a Telegram profile fetch is still in flight, so the panel can
-      // show a placeholder name as "pending" instead of a real one.
-      await ensureColumn(env, "contacts", "profile_pending", "INTEGER NOT NULL DEFAULT 0");
-      // A gift code may carry subscription days (and the plan they land on)
-      // instead of, or in addition to, F-coin.
-      await ensureColumn(env, "gift_codes", "days", "INTEGER NOT NULL DEFAULT 0");
-      await ensureColumn(env, "gift_codes", "plan", "TEXT NOT NULL DEFAULT 'pro'");
+      // Who may be answered is stored on the contact itself. Set while a
+      // Telegram profile fetch is still in flight, so the panel can show a
+      // placeholder name as "pending" instead of a real one. A gift code may
+      // carry subscription days (and the plan they land on) instead of F-coin.
+      await ensureColumns(env, {
+        contacts: [
+          ["approved", "INTEGER NOT NULL DEFAULT 0"],
+          ["profile_pending", "INTEGER NOT NULL DEFAULT 0"],
+          ["avatar_file_id", "TEXT NOT NULL DEFAULT ''"],
+          ["avatar_at", "INTEGER NOT NULL DEFAULT 0"],
+        ],
+        gift_codes: [
+          ["days", "INTEGER NOT NULL DEFAULT 0"],
+          ["plan", "TEXT NOT NULL DEFAULT 'pro'"],
+        ],
+      });
       // The free signup used to be 7 days; it is one month now. A stored
       // shorter value is raised once, then the panel keeps control (1–30 days).
       const migrated = await env.DB.prepare(
@@ -802,6 +848,28 @@ async function ensureColumn(env, table, column, type) {
   const { results } = await env.DB.prepare(`PRAGMA table_info(${table})`).all();
   if ((results || []).some((row) => row.name === column)) return;
   await env.DB.prepare(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`).run();
+}
+
+// Same check for a group of columns: every table's PRAGMA runs in parallel and
+// all missing columns are added in one batch. Used by ensureSchema on cold start.
+async function ensureColumns(env, specs) {
+  const tables = Object.keys(specs);
+  const infos = await Promise.all(
+    tables.map((table) => env.DB.prepare(`PRAGMA table_info(${table})`).all())
+  );
+  const alters = [];
+  tables.forEach((table, index) => {
+    const existing = new Set((infos[index]?.results || []).map((row) => row.name));
+    for (const [column, type] of specs[table]) {
+      // Table and column names come only from the fixed maps above, never input.
+      if (!/^[a-z_]+$/.test(table) || !/^[a-z_]+$/.test(column)) continue;
+      if (!/^(TEXT|INTEGER|REAL)(\s+(NOT NULL\s+)?DEFAULT\s+('([^']*)'|-?\d+))?$/.test(type)) continue;
+      if (!existing.has(column)) {
+        alters.push(env.DB.prepare(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`));
+      }
+    }
+  });
+  if (alters.length) await env.DB.batch(alters);
 }
 
 async function ensureGiftCodeShape(env) {
@@ -1236,6 +1304,8 @@ let botTokenCache = null;
 // clear reaches every isolate without a D1 read on every cached request.
 const CACHE_EPOCH_TTL_MS = 3000;
 let cacheEpoch = null;
+// The admin server page reports how long this worker isolate has been alive.
+const BOOTED_AT = Date.now();
 
 async function getCacheEpoch(env) {
   const now = Date.now();
@@ -2116,8 +2186,10 @@ async function aiCanAnswer(env, settings, text) {
   if (String(settings.feature_auto_reply) !== "1") return false;
   const body = String(text || "").trim();
   if (!body || body.startsWith("/")) return false;
-  if (aiApiKey(env)) return true;
-  return (await aiEnabledTokenCount(env)) > 0;
+  // aiAnswer() reads the key list once and returns "" when none of them work
+  // (the caller then falls back to the secretary wording), so no separate
+  // COUNT round-trip is needed here.
+  return true;
 }
 
 async function aiChatHistory(env, chatId, botId, limit) {
@@ -2159,11 +2231,14 @@ function aiSystemMessage(settings, contact, business) {
 // moves on to the next one. Returns "" only when every key failed, so the
 // caller can fall back to the secretary's own message instead of going silent.
 async function aiAnswer(env, settings, { text, contact, chatId, botId, business = null }) {
-  const candidates = await aiTokenCandidates(env, settings);
-  if (!candidates.length) return "";
   const limit = Math.min(3800, Math.max(50, Number(settings.ai_max_chars) || 600));
   const historyLimit = Math.min(20, Math.max(0, Number(settings.ai_history) || 0));
-  const history = await aiChatHistory(env, chatId, botId, historyLimit);
+  // Key list and chat history are independent reads: fetch them together.
+  const [candidates, history] = await Promise.all([
+    aiTokenCandidates(env, settings),
+    aiChatHistory(env, chatId, botId, historyLimit),
+  ]);
+  if (!candidates.length) return "";
   const mark = async (id, ok, detail = "") => {
     if (!id) return;
     const now = Date.now();
@@ -2324,11 +2399,21 @@ async function autoRespond(
   // Every automated answer passes the subscription gate first. An account with
   // no customer row is locked as well, so connecting the bot to Telegram
   // Business / Chat Automation does not grant free replies.
-  const gate = await subscriptionGate(env, settings, {
-    botId,
-    chatId,
-    businessUserId: business?.user_id || business?.user_chat_id || 0,
-  });
+  // The subscription gate and the rule list do not depend on each other, so
+  // both D1 reads start together instead of back to back.
+  const rulesQuery = env.DB.prepare(
+    "SELECT id, keywords, match_type, reply, window_from, window_to FROM rules WHERE enabled = 1 AND bot_id = ? ORDER BY priority ASC, id ASC"
+  )
+    .bind(botId)
+    .all();
+  const [gate, initialRules] = await Promise.all([
+    subscriptionGate(env, settings, {
+      botId,
+      chatId,
+      businessUserId: business?.user_id || business?.user_chat_id || 0,
+    }),
+    rulesQuery,
+  ]);
   if (gate.locked) {
     await notifyLocked(env, settings, gate, { chatId, botId, token, businessConnectionId, message });
     await notifyAdmin(env, settings, from, chatId, text, { business, message, botId, token });
@@ -2350,11 +2435,7 @@ async function autoRespond(
       return;
     }
   }
-  let rules = await env.DB.prepare(
-    "SELECT id, keywords, match_type, reply, window_from, window_to FROM rules WHERE enabled = 1 AND bot_id = ? ORDER BY priority ASC, id ASC"
-  )
-    .bind(botId)
-    .all();
+  let rules = initialRules;
   if (!(rules.results || []).length && botId !== "main") {
     // Owner-owned helper bots inherit the owner's main rules until they get
     // their own. Customer bots never read another tenant's rules.
@@ -2441,22 +2522,29 @@ async function autoRespond(
   const mediaReply = mediaReplyPlan(settings, message, contact, now);
   if (mediaReply) {
     await send(mediaReply, "auto");
-    await env.DB.prepare("UPDATE contacts SET last_media_at = ? WHERE chat_id = ?").bind(now, chatId).run();
-    await notifyAdmin(env, settings, from, chatId, text, { business, message, botId, token });
+    await Promise.all([
+      env.DB.prepare("UPDATE contacts SET last_media_at = ? WHERE chat_id = ?").bind(now, chatId).run(),
+      notifyAdmin(env, settings, from, chatId, text, { business, message, botId, token }),
+    ]);
     return;
   }
 
+  // Bookkeeping writes do not need to finish before the admin notice; they
+  // share one parallel round-trip at the end.
+  const followUps = [];
   if (hit) {
     const sent = await send(hit.reply, "auto", hit.id);
     if (sent.ok) {
-      await env.DB.prepare("UPDATE rules SET hits = hits + 1 WHERE id = ?").bind(hit.id).run();
+      followUps.push(env.DB.prepare("UPDATE rules SET hits = hits + 1 WHERE id = ?").bind(hit.id).run());
     }
   } else if (await aiCanAnswer(env, settings, text)) {
     // Every conversation the rules do not cover is answered by the model.
     const answer = await aiAnswer(env, settings, { text, contact, chatId, botId, business });
     const sent = answer ? await send(answer, "auto") : { ok: false };
     if (sent.ok) {
-      await logAudit(env, "ai.reply", `chat=${chatId} model=${settings.ai_model || "default"}`, "ai");
+      followUps.push(
+        logAudit(env, "ai.reply", `chat=${chatId} model=${settings.ai_model || "default"}`, "ai")
+      );
     } else {
       await secretaryFallback();
     }
@@ -2464,7 +2552,10 @@ async function autoRespond(
     await secretaryFallback();
   }
 
-  await notifyAdmin(env, settings, from, chatId, text, { business, message, botId, token });
+  await Promise.all([
+    notifyAdmin(env, settings, from, chatId, text, { business, message, botId, token }),
+    ...followUps,
+  ]);
 }
 
 async function handleBusinessMessage(env, message, settings, { botId = "main", token = null } = {}) {
@@ -2494,30 +2585,27 @@ async function handleBusinessMessage(env, message, settings, { botId = "main", t
   const text = extractText(message);
   const profile = outgoing ? message.chat : from;
 
-  const contact = await upsertContact(env, chatId, profile, !outgoing, connectionId, botId);
   const media = extractMedia(message);
-  if (outgoing) {
-    await insertMessage(env, chatId, "out", text, "received", {
-      businessConnectionId: connectionId,
-      botId,
-      mediaType: media.type,
-      mediaFileId: media.fileId,
-      mediaMime: media.mime,
-      mediaName: media.name,
-      tgMessageId: message.message_id,
-    });
-    return;
-  }
-
-  await insertMessage(env, chatId, "in", text, "received", {
+  const storedFields = {
     businessConnectionId: connectionId,
     botId,
     mediaType: media.type,
     mediaFileId: media.fileId,
     mediaMime: media.mime,
     mediaName: media.name,
-    tgMessageId: message.message_id,
-  });
+  };
+  // Contact upsert and message insert are independent: one parallel round-trip
+  // instead of two before the reply can start.
+  const [contact] = await Promise.all([
+    upsertContact(env, chatId, profile, !outgoing, connectionId, botId),
+    outgoing
+      ? insertMessage(env, chatId, "out", text, "received", {
+          ...storedFields,
+          tgMessageId: message.message_id,
+        })
+      : insertMessage(env, chatId, "in", text, "received", storedFields),
+  ]);
+  if (outgoing) return;
   if (!repliesAllowed(settings, contact)) return;
 
   // A keyword match removes the client's message on the owner's behalf, even
@@ -4849,7 +4937,7 @@ function sanitizeSettings(input) {
     out.reply_scope = value;
   }
 
-  for (const key of ["secretary_enabled", "notify_admin", "ai_enabled", "feature_bio_clock", "feature_welcome", "feature_auto_reply", "feature_work_hours", "feature_notify", "feature_commands", "feature_tts", "feature_video_note", "feature_start_all_messages", "feature_first_chat_ad", "concise_mode", "typing_indicator", "admin_inbox_forward"]) {
+  for (const key of ["secretary_enabled", "notify_admin", "ai_enabled", "server_maintenance", "server_pause_outbound", "feature_bio_clock", "feature_welcome", "feature_auto_reply", "feature_work_hours", "feature_notify", "feature_commands", "feature_tts", "feature_video_note", "feature_start_all_messages", "feature_first_chat_ad", "concise_mode", "typing_indicator", "admin_inbox_forward"]) {
     if (input[key] === undefined) continue;
     out[key] = input[key] === "1" || input[key] === 1 || input[key] === true ? "1" : "0";
   }
@@ -5596,6 +5684,151 @@ async function adminOverview(env, origin = "") {
   };
 }
 
+// Live server dashboard: one timed D1 batch plus a Telegram probe run in
+// parallel, so the panel shows measured latency instead of estimates.
+async function adminServerStatus(env, request = null) {
+  const settings = await getSettings(env);
+  const now = Date.now();
+  const token = await resolveMainBotToken(env);
+  const dbProbe = (async () => {
+    const started = performance.now();
+    const results = await env.DB.batch([
+      env.DB.prepare("SELECT COUNT(*) AS c FROM contacts"),
+      env.DB.prepare("SELECT COUNT(*) AS c FROM messages"),
+      env.DB.prepare("SELECT COUNT(*) AS c FROM rules"),
+      env.DB.prepare("SELECT COUNT(*) AS c FROM audit"),
+      env.DB.prepare("SELECT COUNT(*) AS c FROM customers"),
+      env.DB.prepare("SELECT COUNT(*) AS c FROM bots"),
+      env.DB.prepare("SELECT COUNT(*) AS c FROM outbound_retry WHERE state = 'pending'"),
+      env.DB.prepare("SELECT COUNT(*) AS c FROM outbound_retry WHERE state = 'dead'"),
+      env.DB.prepare("SELECT COUNT(*) AS c FROM processed_updates"),
+      env.DB.prepare("SELECT COUNT(*) AS c FROM sqlite_master WHERE type = 'index'"),
+      env.DB.prepare(
+        `SELECT action, detail, created_at FROM audit
+         WHERE action IN ('webhook.error', 'bot.health_failed', 'bot.customer_health_failed', 'outbound.dead', 'business.check_failed')
+         ORDER BY id DESC LIMIT 6`
+      ),
+    ]);
+    return { results, ms: Math.round((performance.now() - started) * 10) / 10 };
+  })();
+  const [dbBatch, pageCount, pageSize, meProbe, hookProbe] = await Promise.all([
+    dbProbe,
+    (async () => {
+      try {
+        return await env.DB.prepare("PRAGMA page_count").first();
+      } catch {
+        return null;
+      }
+    })(),
+    (async () => {
+      try {
+        return await env.DB.prepare("PRAGMA page_size").first();
+      } catch {
+        return null;
+      }
+    })(),
+    token
+      ? (async () => {
+          const started = performance.now();
+          let result;
+          try {
+            result = await tg(env, "getMe", {}, token, 5000);
+          } catch (error) {
+            result = { ok: false, description: String(error?.message || error) };
+          }
+          return { result, ms: Math.round((performance.now() - started) * 10) / 10 };
+        })()
+      : Promise.resolve(null),
+    token ? webhookHealth(env, token, settings.webhook_secret).catch(() => null) : Promise.resolve(null),
+  ]);
+  const rows = dbBatch.results || [];
+  const countAt = (index) => Number(rows[index]?.results?.[0]?.c || 0);
+  const pages = Number(Object.values(pageCount || {})[0] || 0);
+  const pageBytes = Number(Object.values(pageSize || {})[0] || 0);
+  const meResult = meProbe?.result || null;
+  const hook = hookProbe || null;
+  const telegram = {
+    configured: Boolean(token),
+    ok: Boolean(meResult?.ok),
+    latencyMs: meProbe ? meProbe.ms : null,
+    username: String(meResult?.result?.username || settings.bot_username || ""),
+    error: meResult && !meResult.ok ? String(meResult.description || "خطای تلگرام").slice(0, 200) : "",
+    webhook: hook
+      ? {
+          checked: Boolean(hook.checked),
+          configured: Boolean(hook.configured),
+          pending: Number(hook.pending || 0),
+          issue: String(hook.issue || ""),
+          lastError: String(hook.lastError || hook.error || "").slice(0, 200),
+          stale: Boolean(hook.stale),
+        }
+      : null,
+  };
+  const health = healthSnapshot(settings, { d1Ok: true, tokenConfigured: Boolean(token) });
+  const recentErrors = (rows[10]?.results || []).map((row) => ({
+    action: String(row.action || ""),
+    detail: String(row.detail || "").slice(0, 200),
+    at: Number(row.created_at || 0),
+  }));
+  return {
+    ok: true,
+    generatedAt: now,
+    runtime: {
+      now,
+      bootedAt: BOOTED_AT,
+      uptimeMs: Math.max(0, now - BOOTED_AT),
+      colo: String(request?.cf?.colo || ""),
+      country: String(request?.cf?.country || ""),
+      runtime:
+        typeof navigator !== "undefined" && navigator?.userAgent
+          ? String(navigator.userAgent)
+          : "node",
+    },
+    database: {
+      ok: true,
+      latencyMs: dbBatch.ms,
+      sizeBytes: pages && pageBytes ? pages * pageBytes : null,
+      pages: pages || null,
+      pageSize: pageBytes || null,
+      indexes: countAt(9),
+      tables: {
+        contacts: countAt(0),
+        messages: countAt(1),
+        rules: countAt(2),
+        audit: countAt(3),
+        customers: countAt(4),
+        bots: countAt(5),
+        outboundPending: countAt(6),
+        outboundDead: countAt(7),
+        processedUpdates: countAt(8),
+        indexes: countAt(9),
+      },
+      recentErrors,
+    },
+    telegram,
+    cron: {
+      lastRunAt: Number(settings.server_cron_at || 0) || null,
+      lastMs: Number(settings.server_cron_last_ms || 0) || null,
+      lastError: String(settings.server_cron_error || "").slice(0, 300),
+      healthCheckedAt: health.checkedAt,
+      paused: String(settings.server_maintenance || "0") === "1",
+    },
+    cache: runtimeCacheStats(),
+    flags: {
+      server_maintenance: String(settings.server_maintenance || "0") === "1",
+      server_pause_outbound: String(settings.server_pause_outbound || "0") === "1",
+      secretary_enabled: settings.secretary_enabled === "1",
+      notify_admin: settings.notify_admin === "1",
+      feature_auto_reply: settings.feature_auto_reply === "1",
+      ai_enabled: settings.ai_enabled === "1",
+      feature_tts: settings.feature_tts === "1",
+      feature_video_note: settings.feature_video_note === "1",
+      feature_commands: settings.feature_commands === "1",
+    },
+    health,
+  };
+}
+
 async function adminSettings(env) {
   const settings = await getSettings(env);
   const { webhook_secret, session_epoch, main_bot_token, ...safe } = settings;
@@ -6202,6 +6435,133 @@ function tagsOf(value) {
     .map((tag) => tag.trim())
     .filter(Boolean);
 }
+
+/* ---- contact profile photos ---------------------------------------- */
+
+// File paths and avatar bytes are cached so opening a conversation many times
+// does not ask Telegram again. The DB stores the newest profile photo file_id
+// per contact; a missing photo is re-checked after a short while, not per view.
+const AVATAR_PHOTO_TTL_MS = 6 * 3600_000;
+const AVATAR_MISS_TTL_MS = 30 * 60_000;
+const avatarPathCache = new Map();
+
+async function contactTokenString(env, botId) {
+  if (botId && botId !== "main") return (await botToken(env, botId)) || "";
+  return (await resolveMainBotToken(env)) || "";
+}
+
+function pickProfilePhotoFileId(photos) {
+  const sizes = Array.isArray(photos?.[0]) ? photos[0] : [];
+  if (!sizes.length) return "";
+  const medium = sizes.find((size) => Number(size.width || 0) >= 200);
+  return String((medium || sizes[sizes.length - 1])?.file_id || "");
+}
+
+// Telegram answers getUserProfilePhotos with an empty list when the user has
+// no photo or hides it from bots. A Business-connected chat still only exposes
+// what Telegram lets the bot see, so the user's privacy choice is respected;
+// the panel keeps the initial-letter avatar in that case.
+async function contactAvatarFileId(env, contact, { force = false } = {}) {
+  const chatId = Number(contact?.chat_id);
+  if (!Number.isFinite(chatId) || chatId <= 0) return "";
+  const now = Date.now();
+  const stored = String(contact.avatar_file_id || "");
+  const checkedAt = Number(contact.avatar_at || 0);
+  if (!force) {
+    if (stored && now - checkedAt < AVATAR_PHOTO_TTL_MS) return stored;
+    if (!stored && checkedAt && now - checkedAt < AVATAR_MISS_TTL_MS) return "";
+  }
+  const token = await contactTokenString(env, contact.bot_id || "main");
+  if (!token) return stored;
+  let fileId = "";
+  try {
+    const photos = await tg(env, "getUserProfilePhotos", { user_id: chatId, limit: 1 }, token, 8000);
+    if (photos.ok && !photos.simulated) fileId = pickProfilePhotoFileId(photos.result?.photos);
+    if (!fileId && photos.ok && !photos.simulated) {
+      // Channels, groups and some Business chats expose the photo on getChat.
+      const chat = await tg(env, "getChat", { chat_id: chatId }, token, 8000);
+      fileId = String(chat.result?.photo?.small_file_id || chat.result?.photo?.big_file_id || "");
+    }
+  } catch {
+    return stored;
+  }
+  try {
+    await env.DB.prepare("UPDATE contacts SET avatar_file_id = ?, avatar_at = ? WHERE chat_id = ?")
+      .bind(fileId, now, chatId)
+      .run();
+  } catch {
+    /* an older schema must not fail the avatar request */
+  }
+  return fileId;
+}
+
+async function telegramFilePath(env, fileId, token) {
+  const cached = avatarPathCache.get(fileId);
+  if (cached && Date.now() - cached.at < 30 * 60_000) return cached.path;
+  const file = await tg(env, "getFile", { file_id: fileId }, token, 8000);
+  const path = file.ok && file.result?.file_path ? String(file.result.file_path) : "";
+  if (!path) return "";
+  if (avatarPathCache.size > 400) avatarPathCache.clear();
+  avatarPathCache.set(fileId, { at: Date.now(), path });
+  return path;
+}
+
+async function contactAvatarResponse(env, contact, { force = false } = {}) {
+  const fileId = await contactAvatarFileId(env, contact, { force });
+  if (!fileId) throw new ApiError(404, "تصویر پروفایل برای این مخاطب در دسترس نیست.");
+  const token = await contactTokenString(env, contact.bot_id || "main");
+  if (!token) throw new ApiError(404, "توکن ربات تنظیم نشده است.");
+  const path = await telegramFilePath(env, fileId, token);
+  if (!path) throw new ApiError(404, "فایل تصویر پیدا نشد.");
+  let cache = null;
+  try {
+    cache = typeof caches !== "undefined" && caches.default ? caches.default : null;
+  } catch {
+    cache = null;
+  }
+  const cacheKey = cache
+    ? new Request(
+        `https://avatar.monchi.internal/${encodeURIComponent(contact.bot_id || "main")}/${encodeURIComponent(fileId)}`
+      )
+    : null;
+  if (cache && cacheKey) {
+    try {
+      const hit = await cache.match(cacheKey);
+      if (hit) return hit;
+    } catch {
+      /* the edge cache is optional */
+    }
+  }
+  let response;
+  try {
+    response = await fetch(`https://api.telegram.org/file/bot${token}/${path}`);
+  } catch {
+    throw new ApiError(502, "دریافت تصویر از تلگرام ناموفق بود.");
+  }
+  if (!response.ok) throw new ApiError(404, "تصویر پروفایل از تلگرام دریافت نشد.");
+  const buffer = await response.arrayBuffer();
+  let contentType = response.headers.get("content-type") || "";
+  if (!contentType || contentType === "application/octet-stream") {
+    const ext = String(path).toLowerCase().split(".").pop();
+    contentType = ext === "png" ? "image/png" : ext === "webp" ? "image/webp" : "image/jpeg";
+  }
+  const headers = { "content-type": contentType, "cache-control": "private, max-age=3600" };
+  if (cache && cacheKey) {
+    try {
+      await cache.put(
+        cacheKey,
+        new Response(buffer, {
+          status: 200,
+          headers: { ...headers, "cache-control": "public, max-age=21600" },
+        })
+      );
+    } catch {
+      /* caching the bytes is a bonus */
+    }
+  }
+  return new Response(buffer, { status: 200, headers });
+}
+
 
 async function adminContacts(env, url) {
   const tag = String(url?.searchParams.get("tag") || "").trim().slice(0, 24);
@@ -8400,6 +8760,17 @@ async function voiceUsageBump(env, chatId, botId, kind) {
     .bind(Date.now(), id, b).run();
 }
 
+// One log row per conversion for the panel. A failure here never breaks a reply.
+async function logConversion(env, { kind, status, chatId = "", botId = "main", detail = "" }) {
+  try {
+    await env.DB.prepare(
+      "INSERT INTO conversions(kind, status, chat_id, bot_id, detail, created_at) VALUES (?,?,?,?,?,?)"
+    )
+      .bind(String(kind), String(status), String(chatId), String(botId || "main"), String(detail || "").slice(0, 300), Date.now())
+      .run();
+  } catch {}
+}
+
 async function downloadTelegramFile(env, token, fileId) {
   if (!token) return null;
   try {
@@ -8433,9 +8804,11 @@ async function tryCloneVoiceSample(env, settings, message, botId, token) {
   const lang = String(settings?.timezone || "").startsWith("Asia/Tehran") ? "fa" : "en";
   const result = await cloneVoiceSelfHosted(env, settings, bytes, mime, `voice_${chatId}`, lang);
   if (!result.ok) {
+    await logConversion(env, { kind: "clone", status: "failed", chatId, botId, detail: result.error });
     await tg(env, "sendMessage", { chat_id: chatId, text: "کلون صدا ناموفق بود: " + result.error }, resolvedToken);
     return true;
   }
+  await logConversion(env, { kind: "clone", status: "ok", chatId, botId, detail: lang });
   await voiceCloneSave(env, chatId, botId, result.cloneId, `voice_${chatId}`, lang);
   await tg(env, "sendMessage", { chat_id: chatId, text: "✅ صدای شما کلون شد. حالا با /voice می‌توانید با صدای خودتان صدا بسازید." }, resolvedToken);
   return true;
@@ -8467,6 +8840,7 @@ async function handleVideoToNote(env, { settings, chatId, message, from, botId, 
   if (selfHostedVideoAvailable(env, settings)) {
     const conv = await convertVideoSelfHosted(env, settings, bytes, video.mime_type || "video/mp4");
     if (!conv.ok) {
+      await logConversion(env, { kind: "video", status: "failed", chatId, botId, detail: conv.error || "" });
       await tg(env, "sendMessage", { chat_id: chatId, text: "تبدیل ویدئو ناموفق بود: " + conv.error }, resolvedToken);
       return true;
     }
@@ -8477,8 +8851,14 @@ async function handleVideoToNote(env, { settings, chatId, message, from, botId, 
     try {
       const res = await fetch("https://api.telegram.org/bot" + resolvedToken + "/sendVideoNote", { method: "POST", body: form });
       const data = await res.json().catch(() => null);
-      if (data && data.ok) return true;
-    } catch {}
+      if (data && data.ok) {
+        await logConversion(env, { kind: "video", status: "ok", chatId, botId, detail: "سرویس تبدیل" });
+        return true;
+      }
+      await logConversion(env, { kind: "video", status: "failed", chatId, botId, detail: data?.description || "send failed" });
+    } catch (e) {
+      await logConversion(env, { kind: "video", status: "failed", chatId, botId, detail: String(e?.message || e) });
+    }
     return false;
   }
 
@@ -8487,10 +8867,12 @@ async function handleVideoToNote(env, { settings, chatId, message, from, botId, 
   const h = Number(video.height || 0);
   const dur = Number(video.duration || 0);
   if (!(w > 0 && h > 0 && w === h)) {
+    await logConversion(env, { kind: "video", status: "failed", chatId, botId, detail: "مربع نیست" });
     await tg(env, "sendMessage", { chat_id: chatId, text: "این ویدئو مربع نیست. برای تبدیل واقعی، یک سرویس self-hosted (video_convert_url) پیکربندی کنید." }, resolvedToken);
     return true;
   }
   if (dur > 0 && dur > 60) {
+    await logConversion(env, { kind: "video", status: "failed", chatId, botId, detail: "بیش از ۶۰ ثانیه" });
     await tg(env, "sendMessage", { chat_id: chatId, text: "این ویدئو بیش از ۶۰ ثانیه است. برای تبدیل واقعی، یک سرویس self-hosted (video_convert_url) پیکربندی کنید." }, resolvedToken);
     return true;
   }
@@ -8503,8 +8885,14 @@ async function handleVideoToNote(env, { settings, chatId, message, from, botId, 
   try {
     const res = await fetch("https://api.telegram.org/bot" + resolvedToken + "/sendVideoNote", { method: "POST", body: form });
     const data = await res.json().catch(() => null);
-    if (data && data.ok) return true;
-  } catch {}
+    if (data && data.ok) {
+      await logConversion(env, { kind: "video", status: "ok", chatId, botId, detail: "ویدئوی مربع" });
+      return true;
+    }
+    await logConversion(env, { kind: "video", status: "failed", chatId, botId, detail: data?.description || "send failed" });
+  } catch (e) {
+    await logConversion(env, { kind: "video", status: "failed", chatId, botId, detail: String(e?.message || e) });
+  }
   return false;
 }
 
@@ -8544,10 +8932,13 @@ async function speakText(env, { settings, chatId, message, from, botId, token, t
     return;
   }
   let result;
+  let voiceSource = "robot";
   if (canOwn) {
     result = await synthesizeSelfHosted(env, settings, textToSpeak, clone.cloneId, { speed: Number(settings.tts_speed || 0) / 100 + 1 });
-    if (result.ok) await voiceUsageBump(env, chatId, botId, "own");
-    else if (canRobot) {
+    if (result.ok) {
+      voiceSource = "own";
+      await voiceUsageBump(env, chatId, botId, "own");
+    } else if (canRobot) {
       result = await synthesizeSpeech(env, textToSpeak, settings.tts_voice || "", settings);
       if (result.ok) await voiceUsageBump(env, chatId, botId, "robot");
     }
@@ -8555,6 +8946,13 @@ async function speakText(env, { settings, chatId, message, from, botId, token, t
     result = await synthesizeSpeech(env, textToSpeak, settings.tts_voice || "", settings);
     if (result.ok) await voiceUsageBump(env, chatId, botId, "robot");
   }
+  await logConversion(env, {
+    kind: "tts",
+    status: result.ok ? "ok" : "failed",
+    chatId,
+    botId,
+    detail: result.ok ? (voiceSource === "own" ? "صدای کلون‌شده" : "صدای ربات") : (result.error || ""),
+  });
   if (!result.ok) {
     // A Persian request has no English fallback, so it gets a message that says
     // why the voice is missing instead of a generic failure.
@@ -8851,13 +9249,18 @@ function parseTagRules(raw) {
     .filter((item) => item.keyword && item.tag);
 }
 
-async function autoTagContact(env, settings, { chatId, botId, text }) {
+async function autoTagContact(env, settings, { chatId, botId, text, contact = null }) {
   if (String(settings.feature_auto_tag || "1") !== "1") return "";
   const rules = parseTagRules(settings.auto_tag_rules);
   if (!rules.length) return "";
-  const row = await env.DB.prepare("SELECT tags FROM contacts WHERE chat_id = ? AND bot_id = ?")
-    .bind(chatId, botId)
-    .first();
+  // The caller just upserted the contact row, so its fresh tags are already
+  // in hand; only fall back to a SELECT when they are not.
+  const row =
+    contact && typeof contact.tags === "string"
+      ? contact
+      : await env.DB.prepare("SELECT tags FROM contacts WHERE chat_id = ? AND bot_id = ?")
+          .bind(chatId, botId)
+          .first();
   if (!row) return "";
   const tags = String(row.tags || "")
     .split(",")
@@ -8943,7 +9346,7 @@ async function engageContact(env, settings, { chatId, from, text, botId, contact
   // Independent follow-ups (tag, lead, escalation) run together; the tag pass
   // happens here once, so escalation must not redo it.
   await Promise.all([
-    autoTagContact(env, settings, { chatId, botId, text }),
+    autoTagContact(env, settings, { chatId, botId, text, contact }),
     captureLead(env, settings, { from, text, botId }),
     escalateUrgent(env, settings, { chatId, from, text, botId, skipTag: true }),
   ]);
@@ -10752,6 +11155,55 @@ async function adminUsageStats(env) {
   return { ok: true, totals, users: list };
 }
 
+async function adminConversions(env) {
+  const since = Date.now() - 24 * 3600 * 1000;
+  const results = await env.DB.batch([
+    env.DB.prepare("SELECT kind, status, COUNT(*) AS c FROM conversions GROUP BY kind, status"),
+    env.DB.prepare(
+      `SELECT v.id, v.kind, v.status, v.chat_id, v.bot_id, v.detail, v.created_at, c.first_name, c.username
+       FROM conversions v LEFT JOIN contacts c ON c.chat_id = v.chat_id
+       ORDER BY v.created_at DESC, v.id DESC LIMIT 20`
+    ),
+    env.DB.prepare("SELECT COUNT(*) AS c FROM conversions WHERE status = 'ok' AND created_at >= ?").bind(since),
+    env.DB.prepare("SELECT COUNT(*) AS c FROM conversions WHERE status = 'failed' AND created_at >= ?").bind(since),
+  ]);
+  const kinds = {
+    tts: { ok: 0, failed: 0, total: 0 },
+    clone: { ok: 0, failed: 0, total: 0 },
+    video: { ok: 0, failed: 0, total: 0 },
+  };
+  for (const row of (results[0]?.results || [])) {
+    const entry = kinds[row.kind];
+    if (!entry) continue;
+    const count = Number(row.c || 0);
+    if (row.status === "ok") entry.ok += count;
+    else entry.failed += count;
+    entry.total += count;
+  }
+  const totals = { ok: 0, failed: 0, total: 0 };
+  for (const entry of Object.values(kinds)) {
+    totals.ok += entry.ok;
+    totals.failed += entry.failed;
+    totals.total += entry.total;
+  }
+  const latest = (results[1]?.results || []).map((r) => ({
+    id: r.id,
+    kind: r.kind,
+    status: r.status,
+    chatId: r.chat_id,
+    botId: r.bot_id,
+    name: r.first_name || r.username || (r.chat_id ? String(r.chat_id) : ""),
+    detail: r.detail || "",
+    createdAt: Number(r.created_at || 0),
+  }));
+  return {
+    ok: true,
+    totals: { ...totals, todayOk: Number(results[2]?.results?.[0]?.c || 0), todayFailed: Number(results[3]?.results?.[0]?.c || 0) },
+    kinds,
+    latest,
+  };
+}
+
 async function adminAnalytics(env, url) {
   const { from, to } = analyticsRange(url);
   const gapMinutes = Number(url?.searchParams?.get("gap") || url?.searchParams?.get("gapMinutes") || 30);
@@ -11940,8 +12392,19 @@ async function handleAdminApi(request, env, url, session = null, ctx = null) {
   if (path === "/api/admin/overview" && method === "GET") return json(await adminOverview(env, url.origin));
   if (path === "/api/admin/analytics" && method === "GET") return json(await adminAnalytics(env, url));
   if (path === "/api/admin/usage-stats" && method === "GET") return json(await adminUsageStats(env));
+  if (path === "/api/admin/conversions" && method === "GET") return json(await adminConversions(env));
   if (path === "/api/admin/analytics/export" && method === "GET") {
     return adminAnalyticsExport(request, env, url);
+  }
+  if (path === "/api/admin/server" && method === "GET") {
+    if (!isAdmin) throw new ApiError(403, "وضعیت سرور فقط برای نقش مدیر مجاز است.");
+    return json(await adminServerStatus(env, request));
+  }
+  if (path === "/api/admin/server/check" && method === "POST") {
+    if (!isAdmin) throw new ApiError(403, "بررسی سرور فقط برای نقش مدیر مجاز است.");
+    await checkBotHealth(env).catch(() => {});
+    await logAudit(env, "server.check", "manual health check", clientIp(request));
+    return json(await adminServerStatus(env, request));
   }
   if (path === "/api/admin/cache" && method === "GET") return json({ ok: true, ...runtimeCacheStats() });
   if (path === "/api/admin/backup/run" && method === "POST") return json(await runDailyBackup(env));
@@ -11985,6 +12448,16 @@ async function handleAdminApi(request, env, url, session = null, ctx = null) {
   if ((match = path.match(/^\/api\/admin\/conversations\/(-?\d+)\/read$/)) && method === "POST") {
     await env.DB.prepare("UPDATE contacts SET unread = 0 WHERE chat_id = ?").bind(Number(match[1])).run();
     return json({ ok: true });
+  }
+  if ((match = path.match(/^\/api\/admin\/contacts\/(-?\d+)\/avatar$/)) && method === "GET") {
+    const avatarChatId = Number(match[1]);
+    const avatarContact = await env.DB.prepare("SELECT * FROM contacts WHERE chat_id = ?")
+      .bind(avatarChatId)
+      .first();
+    if (!avatarContact) throw new ApiError(404, "مخاطب پیدا نشد.");
+    return contactAvatarResponse(env, avatarContact, {
+      force: url.searchParams.get("refresh") === "1",
+    });
   }
   if ((match = path.match(/^\/api\/admin\/contacts\/(-?\d+)\/block$/)) && method === "POST") {
     return json(await adminBlock(request, env, Number(match[1])));
@@ -12285,6 +12758,18 @@ async function handlePortalApi(request, env, url, session) {
     if (method === "PUT") return json(await portalRuleSave(request, env, session, Number(match[1])));
     if (method === "DELETE") return json(await portalRuleDelete(request, env, session, Number(match[1])));
   }
+  if ((match = path.match(/^\/api\/portal\/conversations\/(-?\d+)\/avatar$/)) && method === "GET") {
+    const avatarChatId = Number(match[1]);
+    const avatarBotId = String(url.searchParams.get("botId") || "").trim();
+    const avatarContact = await env.DB.prepare(
+      `SELECT * FROM contacts WHERE chat_id = ? AND bot_id IN (SELECT id FROM bots WHERE customer_id = ?)
+       ${avatarBotId ? "AND bot_id = ?" : ""} LIMIT 1`
+    )
+      .bind(...(avatarBotId ? [avatarChatId, session.customerId, avatarBotId] : [avatarChatId, session.customerId]))
+      .first();
+    if (!avatarContact) throw new ApiError(404, "گفتگو پیدا نشد.");
+    return contactAvatarResponse(env, avatarContact);
+  }
   if (path === "/api/portal/chat-sessions" && method === "GET") {
     return json(await portalChatSessions(env, session, url));
   }
@@ -12305,9 +12790,22 @@ async function handlePortalApi(request, env, url, session) {
 /* ------------------------------------------------------------------ */
 
 async function handleWebhook(request, env, secret, ctx = null) {
-  const settings = await getSettings(env);
+  // Telegram always echoes setWebhook's secret_token in this header, so a
+  // request without it cannot be a real update: reject before touching D1.
+  const headerSecret = request.headers.get("x-telegram-bot-api-secret-token");
+  if (!headerSecret || !safeEqual(headerSecret, secret)) {
+    return new Response("Unauthorized", { status: 401 });
+  }
+  // Settings are memoised per isolate (with an epoch stamp), so a burst of
+  // updates does not scan the settings table once per message.
+  const settings = await getSettingsCached(env);
+  // Maintenance stops processing without unregistering the webhook: Telegram
+  // gets a fast 200, so no update piles up as pending and nothing is lost in a
+  // retry loop while the owner is working on the bot.
+  if (String(settings.server_maintenance || "0") === "1") return json({ ok: true, paused: true });
   let botId = "main";
   let token = null;
+  let touchBot = null;
   const isMain = Boolean(settings.webhook_secret) && safeEqual(secret, settings.webhook_secret);
   if (!isMain) {
     const row = await env.DB.prepare("SELECT id, token_enc FROM bots WHERE hook_secret = ?")
@@ -12317,15 +12815,12 @@ async function handleWebhook(request, env, secret, ctx = null) {
     token = await openToken(env, row.token_enc);
     if (!token) return new Response("Not found", { status: 404 });
     botId = row.id;
-    await env.DB.prepare("UPDATE bots SET updated_at = ? WHERE id = ?")
+    // Last-seen bookkeeping is not needed to route the update; it runs next
+    // to the handler instead of delaying the reply to Telegram.
+    touchBot = env.DB.prepare("UPDATE bots SET updated_at = ? WHERE id = ?")
       .bind(Date.now(), botId)
-      .run();
-  }
-  // Telegram always echoes setWebhook's secret_token in this header, so a request
-  // without it cannot be a real update: reject instead of accepting silently.
-  const headerSecret = request.headers.get("x-telegram-bot-api-secret-token");
-  if (!headerSecret || !safeEqual(headerSecret, secret)) {
-    return new Response("Unauthorized", { status: 401 });
+      .run()
+      .catch(() => {});
   }
   let update;
   try {
@@ -12335,7 +12830,10 @@ async function handleWebhook(request, env, secret, ctx = null) {
   }
   const processUpdate = async () => {
     try {
-      await handleTelegramUpdate(env, update, { botId, token, origin: new URL(request.url).origin });
+      await Promise.all([
+        handleTelegramUpdate(env, update, { botId, token, origin: new URL(request.url).origin }),
+        touchBot || Promise.resolve(),
+      ]);
     } catch (error) {
       // Telegram retries an update only when the webhook itself fails, but the
       // duplicate guard would then drop it. Freeing the id lets the retry do
@@ -13015,25 +13513,45 @@ export default {
   // Cloudflare Cron Trigger (see wrangler.jsonc). Freebuff Sites has no cron, so
   // the dashboard also refreshes a stale connection lazily in adminOverview.
   async scheduled(event, env) {
+    const startedAt = Date.now();
     try {
       await ensureSchema(env);
-      await processPendingBroadcasts(env);
+      const settings = await getSettings(env);
+      const maintenance = String(settings.server_maintenance || "0") === "1";
+      const outboundPaused = maintenance || String(settings.server_pause_outbound || "0") === "1";
+      if (!maintenance) {
+        await processPendingBroadcasts(env);
+        await runBillingJobs(env);
+        await runFeatureJobs(env);
+        await refreshBusinessConnections(env, { notify: true });
+        await updateBioClock(env).catch(() => {});
+      }
       // Replay outbound messages Telegram rejected transiently on an earlier tick.
-      await processOutboundRetries(env);
+      if (!outboundPaused) await processOutboundRetries(env);
       await runDailyBackup(env);
-      await runBillingJobs(env);
-      await runFeatureJobs(env);
-      await refreshBusinessConnections(env, { notify: true });
-      await updateBioClock(env).catch(() => {});
+      // Health stays on in maintenance so the panel keeps reporting live state.
       await checkBotHealth(env).catch((error) =>
         logAudit(env, "bot.health_failed", String(error?.message || error), "cron")
       );
       await checkCustomerBotsHealth(env).catch((error) =>
         logAudit(env, "bot.customer_health_failed", String(error?.message || error), "cron")
       );
-      await saveSettings(env, { business_checked_at: String(Date.now()) });
+      const doneAt = Date.now();
+      await saveSettings(env, {
+        business_checked_at: String(doneAt),
+        server_cron_at: String(doneAt),
+        server_cron_last_ms: String(doneAt - startedAt),
+        server_cron_error: "",
+      });
     } catch (error) {
-      await logAudit(env, "business.check_failed", String(error?.message || error), "cron");
+      const message = String(error?.message || error).slice(0, 300);
+      await logAudit(env, "business.check_failed", message, "cron");
+      const failedAt = Date.now();
+      await saveSettings(env, {
+        server_cron_at: String(failedAt),
+        server_cron_last_ms: String(failedAt - startedAt),
+        server_cron_error: message,
+      }).catch(() => {});
     }
   },
 

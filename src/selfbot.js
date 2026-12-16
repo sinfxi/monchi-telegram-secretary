@@ -1,4 +1,8 @@
+import "./squish.css";
 import "./selfbot.css";
+import { initSquish } from "./squish.js";
+
+initSquish();
 
 /* ------------------------------------------------------------------ */
 /* helpers                                                             */
@@ -135,6 +139,90 @@ async function loadOverview() {
     : "—";
   renderLogs(data.logs || []);
 }
+
+/* ------------------------------------------------------------------ */
+/* one-time pairing code                                               */
+/* ------------------------------------------------------------------ */
+
+let pairTimer = 0;
+
+function stopPairCountdown() {
+  clearInterval(pairTimer);
+  pairTimer = 0;
+}
+
+function renderPairCountdown(expiresAt) {
+  const box = $("#sbPairBox");
+  const code = $("#sbPairCode");
+  const timer = $("#sbPairCountdown");
+  const tick = () => {
+    const remaining = Math.ceil((expiresAt - Date.now()) / 1000);
+    if (remaining <= 0) {
+      stopPairCountdown();
+      code.textContent = "";
+      timer.textContent = "رمز پاک شد؛ رمز تازه بسازید.";
+      return;
+    }
+    const minutes = Math.floor(remaining / 60);
+    const seconds = String(remaining % 60).padStart(2, "0");
+    timer.textContent = `اعتبار: ${minutes}:${seconds}`;
+  };
+  box.classList.remove("hidden");
+  tick();
+  stopPairCountdown();
+  pairTimer = setInterval(tick, 1000);
+}
+
+async function loadPairedEngines() {
+  const data = await api("/api/selfbot/engine-tokens");
+  const tokens = data.tokens || [];
+  const list = $("#sbPairedList");
+  if (!tokens.length) {
+    list.innerHTML = '<li class="sb-empty">هنوز موتوری با رمز یکبارمصرف وصل نشده است.</li>';
+    return;
+  }
+  list.innerHTML = tokens
+    .map(
+      (token) => `<li>
+        <div>
+          <p class="sb-item-title">موتور متصل №${faNum.format(token.id)}</p>
+          <p class="sb-item-meta">وصل‌شده: ${escapeHtml(when(token.createdAt))} · آخرین استفاده: ${escapeHtml(
+            when(token.lastUsedAt)
+          )}</p>
+        </div>
+        <div class="sb-item-actions">
+          <button class="sb-btn sb-btn-danger" type="button" data-token-revoke="${token.id}">قطع اتصال</button>
+        </div>
+      </li>`
+    )
+    .join("");
+}
+
+$("#sbPairBtn").addEventListener("click", async () => {
+  try {
+    const data = await api("/api/selfbot/pair-code", { method: "POST" });
+    $("#sbPairCode").textContent = data.code || "";
+    renderPairCountdown(Number(data.expiresAt || 0));
+    toast("رمز اتصال ساخته شد؛ ۲ دقیقه اعتبار دارد.");
+    await loadOverview();
+  } catch (error) {
+    toast(error.message);
+  }
+});
+
+$("#sbPairedList").addEventListener("click", async (event) => {
+  const revoke = event.target.closest("[data-token-revoke]");
+  if (!revoke) return;
+  try {
+    await api(`/api/selfbot/engine-tokens/${Number(revoke.dataset.tokenRevoke)}`, {
+      method: "DELETE",
+    });
+    toast("اتصال موتور قطع شد.");
+    await Promise.all([loadPairedEngines(), loadOverview()]);
+  } catch (error) {
+    toast(error.message);
+  }
+});
 
 function renderLogs(logs) {
   const body = $("#sbLogs");
@@ -387,7 +475,7 @@ $("#sbBack").href = backMatch && backMatch[1] ? backMatch[1] : "/";
 
 async function load() {
   $("#sbSendAt").min = toLocalInput(Date.now() + 60_000);
-  await Promise.all([loadOverview(), loadRules(), loadTemplates()]);
+  await Promise.all([loadOverview(), loadRules(), loadTemplates(), loadPairedEngines()]);
   state.loaded = true;
 }
 

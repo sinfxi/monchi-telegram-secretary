@@ -1,4 +1,6 @@
 import "./style.css";
+import "./squish.css";
+import { initSquish } from "./squish.js";
 
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => [...document.querySelectorAll(selector)];
@@ -69,16 +71,35 @@ const heroPanel = $(".link-panel");
 const aurora = $(".aurora");
 
 if (!reduceMotion && !isTouch) {
-  // Mouse tilt on hero visual
+  // Pointer tilt on the hero visual + connection panel (CSS reads the vars).
   if (heroPanel) {
-    heroPanel.addEventListener("mousemove", (event) => {
+    heroPanel.addEventListener("pointermove", (event) => {
       const rect = heroPanel.getBoundingClientRect();
       const x = (event.clientX - rect.left) / rect.width - 0.5;
       const y = (event.clientY - rect.top) / rect.height - 0.5;
-      heroPanel.style.transform = `perspective(900px) rotateY(${x * 12}deg) rotateX(${-y * 10}deg) translateZ(8px)`;
+      heroPanel.style.setProperty("--ry", `${x * 10}deg`);
+      heroPanel.style.setProperty("--rx", `${-y * 8}deg`);
+      heroPanel.style.setProperty("--mx", `${(x + 0.5) * 100}%`);
+      heroPanel.style.setProperty("--my", `${(y + 0.5) * 100}%`);
     });
-    heroPanel.addEventListener("mouseleave", () => {
-      heroPanel.style.transform = "";
+    heroPanel.addEventListener("pointerleave", () => {
+      heroPanel.style.setProperty("--ry", "0deg");
+      heroPanel.style.setProperty("--rx", "0deg");
+      heroPanel.style.setProperty("--mx", "50%");
+      heroPanel.style.setProperty("--my", "50%");
+    });
+  }
+  if (heroVisual) {
+    heroVisual.addEventListener("pointermove", (event) => {
+      const rect = heroVisual.getBoundingClientRect();
+      const x = (event.clientX - rect.left) / rect.width - 0.5;
+      const y = (event.clientY - rect.top) / rect.height - 0.5;
+      heroVisual.style.setProperty("--hx", x.toFixed(3));
+      heroVisual.style.setProperty("--hy", y.toFixed(3));
+    });
+    heroVisual.addEventListener("pointerleave", () => {
+      heroVisual.style.setProperty("--hx", "0");
+      heroVisual.style.setProperty("--hy", "0");
     });
   }
 
@@ -110,6 +131,47 @@ if (!reduceMotion && !isTouch) {
   );
   onParallax();
 }
+
+/* ---------- 3D tilt on cards ---------- */
+const finePointer = window.matchMedia("(hover: hover) and (pointer: fine)").matches;
+const tiltBound = new WeakSet();
+function attachTilt(element) {
+  if (reduceMotion || !finePointer || !element || tiltBound.has(element)) return;
+  tiltBound.add(element);
+  element.classList.add("tilt");
+  let frame = 0;
+  let pointer = null;
+  const apply = () => {
+    frame = 0;
+    if (!pointer) return;
+    const rect = element.getBoundingClientRect();
+    const px = Math.min(1, Math.max(0, (pointer.x - rect.left) / rect.width));
+    const py = Math.min(1, Math.max(0, (pointer.y - rect.top) / rect.height));
+    element.style.setProperty("--ry", `${(px - 0.5) * 9}deg`);
+    element.style.setProperty("--rx", `${(0.5 - py) * 7}deg`);
+    element.style.setProperty("--mx", `${px * 100}%`);
+    element.style.setProperty("--my", `${py * 100}%`);
+  };
+  const reset = () => {
+    if (frame) cancelAnimationFrame(frame);
+    frame = 0;
+    pointer = null;
+    element.classList.remove("is-tilting");
+    element.style.setProperty("--rx", "0deg");
+    element.style.setProperty("--ry", "0deg");
+    element.style.setProperty("--mx", "50%");
+    element.style.setProperty("--my", "50%");
+  };
+  element.addEventListener("pointermove", (event) => {
+    if (event.pointerType && event.pointerType !== "mouse") return;
+    element.classList.add("is-tilting");
+    pointer = { x: event.clientX, y: event.clientY };
+    if (!frame) frame = requestAnimationFrame(apply);
+  });
+  element.addEventListener("pointerleave", reset);
+  element.addEventListener("pointercancel", reset);
+}
+$$(".reason, .step, .panel-lock, .timeline").forEach(attachTilt);
 
 /* ---------- footer year ---------- */
 try {
@@ -551,6 +613,7 @@ function renderCapabilities() {
   grid.querySelectorAll(".feature-card").forEach((card, index) => {
     card.classList.add("reveal", "is-visible");
     card.style.animationDelay = `${Math.min(index * 30, 300)}ms`;
+    attachTilt(card);
   });
   grid.querySelector("[data-cap-reset]")?.addEventListener("click", () => {
     capState.group = "all";
@@ -1007,3 +1070,9 @@ function bindGiftForm() {
 
 bindLeadForm();
 bindGiftForm();
+
+/* ---------- clay widgets ---------- */
+initSquish();
+document.addEventListener("squish:refresh", () => {
+  refreshLiveConfig();
+});

@@ -1,4 +1,8 @@
 import "./admin.css";
+import "./squish.css";
+import { initSquish } from "./squish.js";
+
+initSquish();
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
@@ -512,7 +516,7 @@ function renderOverview() {
 
   const recent = data.recent || [];
   $("#recentMessages").innerHTML = recent.length
-    ? recent.map((item) => `<div class="feed-row"><span class="feed-avatar">${esc((item.first_name || "؟").slice(0, 1))}</span><div><strong>${esc(item.first_name || item.username || "کاربر")}</strong><span>${esc(item.text || "")}</span></div><time>${clock(item.created_at)}</time></div>`).join("")
+    ? recent.map((item) => `<div class="feed-row">${contactAvatar(item.chat_id, item.bot_id, item.first_name, "feed-avatar")}<div><strong>${esc(item.first_name || item.username || "کاربر")}</strong><span>${esc(item.text || "")}</span></div><time>${clock(item.created_at)}</time></div>`).join("")
     : `<div class="empty"><strong>پیامی ثبت نشده</strong><span>پس از دریافت پیام، اینجا نمایش داده می‌شود.</span></div>`;
 }
 
@@ -906,6 +910,29 @@ $("#botsList").addEventListener("click", async (event) => {
   }
 });
 
+// Contact avatars: the initial letter stays as a fallback and is covered by
+// the Telegram profile photo when the worker can fetch one.
+const failedAvatars = new Set();
+function contactAvatar(chatId, botId, name, cls = "avatar") {
+  const id = Number(chatId);
+  const letter = esc((name || "؟").slice(0, 1));
+  const fallback = `<span class="${cls}">${letter}</span>`;
+  const key = `${botId || ""}:${id}`;
+  if (!Number.isFinite(id) || failedAvatars.has(key)) return fallback;
+  const src = `/api/portal/conversations/${id}/avatar${botId ? `?botId=${encodeURIComponent(botId)}` : ""}`;
+  return `<span class="${cls} avatar-photo"><span class="avatar-txt">${letter}</span><img src="${src}" alt="" loading="lazy" decoding="async" data-contact-avatar="${esc(key)}" /></span>`;
+}
+document.addEventListener(
+  "error",
+  (event) => {
+    const img = event.target;
+    if (!img || img.tagName !== "IMG" || !img.dataset.contactAvatar) return;
+    failedAvatars.add(img.dataset.contactAvatar);
+    img.remove();
+  },
+  true
+);
+
 async function loadInbox() {
   const params = new URLSearchParams();
   if (state.activeBotId) params.set("botId", state.activeBotId);
@@ -917,7 +944,7 @@ async function loadInbox() {
   $("#navUnread").classList.toggle("hidden", !state.conversations.some((item) => item.unread > 0));
   $("#convList").innerHTML = state.conversations.length
     ? state.conversations.map((item) => `<button class="conv-item ${state.activeConversation?.chatId === item.chatId ? "is-active" : ""}" type="button" data-chat="${item.chatId}" data-bot="${esc(item.botId)}">
-        <span class="feed-avatar">${esc((item.name || "؟").slice(0, 1))}</span>
+        ${contactAvatar(item.chatId, item.botId, item.name, "feed-avatar")}
         <span class="conv-body"><span class="conv-top"><strong>${esc(item.name)}</strong><time>${clock(item.lastAt)}</time></span><span class="conv-preview">${esc(item.lastText || "—")}</span></span>
         ${item.unread > 0 ? `<span class="unread">${num(item.unread)}</span>` : ""}
       </button>`).join("")
@@ -951,7 +978,7 @@ async function openConversation(chatId, botId) {
   $$(".conv-item").forEach((item) => item.classList.toggle("is-active", Number(item.dataset.chat) === chatId));
   $("#threadPane").innerHTML = `<div class="thread-wrap">
     <header class="thread-head">
-      <span class="avatar">${esc((data.contact.name || "؟").slice(0, 1))}</span>
+      ${contactAvatar(chatId, botId, data.contact.name, "avatar")}
       <div class="thread-meta"><strong>${esc(data.contact.name)}</strong><span dir="ltr">${data.contact.username ? `@${esc(data.contact.username)}` : data.contact.chatId}</span></div>
       <span class="badge">${data.contact.business ? "Business" : "ربات"}</span>
     </header>

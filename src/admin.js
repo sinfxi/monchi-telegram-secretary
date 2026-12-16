@@ -1,4 +1,8 @@
 import "./admin.css";
+import "./squish.css";
+import { initSquish } from "./squish.js";
+
+initSquish();
 
 /* ------------------------------------------------------------------ */
 /* helpers                                                             */
@@ -10,6 +14,7 @@ const faNum = new Intl.NumberFormat("fa-IR");
 const DAY_NAMES = ["یکشنبه", "دوشنبه", "سه‌شنبه", "چهارشنبه", "پنجشنبه", "جمعه", "شنبه"];
 const VIEW_TITLES = {
   dashboard: ["داشبورد", "نمای کلی ربات منشی"],
+  server: ["وضعیت سرور", "پایش زنده و مدیریت سرور"],
   analytics: ["تحلیل", "آمار پیام‌ها، قواعد و خطاها در بازهٔ انتخابی"],
   secretary: ["حالت منشی", "ساعات کاری، سکوت و متن پاسخ‌ها"],
   rules: ["خودکارسازی", "قواعد پاسخ کلیدی"],
@@ -66,6 +71,8 @@ const AUDIT_LABELS = {
   "site.lead_update": "به‌روزرسانی سرنخ",
   "site.lead_delete": "حذف سرنخ",
   "site.leads_export": "خروجی سرنخ‌ها",
+  "server.check": "بررسی دستی سرور",
+  "cache.clear": "پاک‌کردن کش",
 };
 const ROLE_LABELS = { admin: "مدیر", operator: "اپراتور", viewer: "فقط‌خواندنی" };
 
@@ -74,6 +81,7 @@ const state = {
   settings: null,
   aiTokens: null,
   overview: null,
+  server: null,
   rules: [],
   conversations: [],
   contacts: [],
@@ -178,6 +186,27 @@ function weekdayLabel(date) {
 function initials(name) {
   return esc(String(name || "؟").trim().charAt(0) || "؟");
 }
+
+// Contact avatars: the initial letter stays as a fallback and is covered by
+// the Telegram profile photo when the worker can fetch one. A failed load is
+// remembered so the same missing photo is not requested again this session.
+const failedAvatars = new Set();
+function contactAvatar(chatId, name) {
+  const id = Number(chatId);
+  const fallback = `<span class="avatar">${initials(name)}</span>`;
+  if (!Number.isFinite(id) || failedAvatars.has(id)) return fallback;
+  return `<span class="avatar avatar-photo"><span class="avatar-txt">${initials(name)}</span><img src="/api/admin/contacts/${id}/avatar" alt="" loading="lazy" decoding="async" data-contact-avatar="${id}" /></span>`;
+}
+document.addEventListener(
+  "error",
+  (event) => {
+    const img = event.target;
+    if (!img || img.tagName !== "IMG" || !img.dataset.contactAvatar) return;
+    failedAvatars.add(Number(img.dataset.contactAvatar));
+    img.remove();
+  },
+  true
+);
 
 function setSwitch(element, on) {
   if (!element) return;
@@ -324,13 +353,15 @@ function applyRole() {
   $("#navReceipts")?.classList.toggle("hidden", !admin);
   $("#navBotUsers")?.classList.toggle("hidden", !admin);
   $("#navSite")?.classList.toggle("hidden", !admin);
+  $("#navServer")?.classList.toggle("hidden", !admin);
   $$("[data-page='users']").forEach((page) => page.classList.toggle("hidden", !admin));
   $$("[data-page='customers']").forEach((page) => page.classList.toggle("hidden", !admin));
   $$("[data-page='receipts']").forEach((page) => page.classList.toggle("hidden", !admin));
   $$("[data-page='botusers']").forEach((page) => page.classList.toggle("hidden", !admin));
-  $$("[data-page='site']").forEach((page) => page.classList.toggle("hidden", !admin));
+  $("[data-page='site']").forEach((page) => page.classList.toggle("hidden", !admin));
+  $("[data-page='server']").forEach((page) => page.classList.toggle("hidden", !admin));
   $("#mainUsersCard")?.classList.toggle("hidden", !admin);
-  if (!admin && ["site", "customers", "receipts", "botusers"].includes(state.view)) switchView("dashboard");
+  if (!admin && ["site", "customers", "receipts", "botusers", "server"].includes(state.view)) switchView("dashboard");
 }
 
 async function startPanel() {
@@ -549,6 +580,7 @@ const SKELETON_VIEWS = {
   bot: () => skCard(skSettings(4) + skFields(2)) + skCard(skTable(4, 3)),
   bots: () => skCard(skFields(2)) + skCard(skTable(4, 3)),
   site: () => skCard(skSettings(3) + skFields(3)) + skCard(skTable(4, 4)),
+  server: () => skCard(skSettings(6)) + skCard(skTable(4, 4)),
 };
 
 function showPageSkeleton(page, view) {
@@ -569,6 +601,7 @@ function hidePageSkeleton(page) {
 
 async function switchView(view) {
   state.view = view;
+  if (view !== "server") stopServerAuto();
   $$(".nav-item").forEach((item) => item.classList.toggle("is-active", item.dataset.view === view));
   $$(".page").forEach((page) => page.classList.toggle("is-active", page.dataset.page === view));
   document.body.classList.remove("nav-open");
@@ -583,7 +616,10 @@ async function switchView(view) {
 
   try {
     if (view === "dashboard") {
-      await Promise.all([loadOverview(), loadAudit(), loadUsageStats(), loadTwofaStatus()]);
+      await Promise.all([loadOverview(), loadAudit(), loadUsageStats(), loadConversions(), loadTwofaStatus()]);
+    } else if (view === "server") {
+      await loadServerPage();
+      startServerAuto();
     } else if (view === "analytics") {
       await loadAnalytics();
     } else if (view === "secretary") {
@@ -1006,7 +1042,7 @@ function renderDashboard() {
         const name = message.first_name || (message.username ? `@${message.username}` : `کاربر ${chatId}`);
         const direction = message.direction === "in" ? "دریافتی" : message.direction === "auto" ? "خودکار" : "ارسالی";
         return `<button class="feed-item" type="button" data-action="open-chat" data-chat="${chatId}" style="background:none;border:0;border-bottom:1px solid var(--line);width:100%;text-align:start;color:inherit">
-          <span class="avatar">${initials(name)}</span>
+          ${contactAvatar(chatId, name)}
           <span class="feed-body">
             <span class="feed-top"><strong>${esc(name)}</strong><span class="kw">${direction}</span><time>${relativeTime(message.created_at)}</time></span>
             <span class="feed-text">${esc(message.text || "")}</span>
@@ -1036,6 +1072,309 @@ async function loadOverview() {
   renderDashboard();
 }
 
+let serverRefreshTimer = null;
+
+function stopServerAuto() {
+  if (serverRefreshTimer) clearInterval(serverRefreshTimer);
+  serverRefreshTimer = null;
+}
+
+function startServerAuto() {
+  stopServerAuto();
+  serverRefreshTimer = setInterval(() => {
+    if (state.view === "server" && !document.hidden) loadServer(false).catch(() => {});
+  }, 15000);
+}
+
+function formatBytes(bytes) {
+  const value = Number(bytes) || 0;
+  if (!value) return "—";
+  if (value < 1024) return `${formatNumber(value)} بایت`;
+  if (value < 1024 * 1024) return `${formatNumber(Math.round(value / 1024))} کیلوبایت`;
+  return `${formatNumber(Math.round(value / (1024 * 1024)))} مگابایت`;
+}
+
+function formatMs(ms) {
+  if (ms === null || ms === undefined) return "—";
+  const value = Number(ms);
+  if (!Number.isFinite(value)) return "—";
+  return value < 1 ? "زیر ۱ میلی‌ثانیه" : `${formatNumber(Math.round(value))} میلی‌ثانیه`;
+}
+
+function formatDuration(ms) {
+  const total = Math.max(0, Math.floor(Number(ms || 0) / 1000));
+  const days = Math.floor(total / 86400);
+  const hours = Math.floor((total % 86400) / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  if (days) return `${formatNumber(days)} روز و ${formatNumber(hours)} ساعت`;
+  if (hours) return `${formatNumber(hours)} ساعت و ${formatNumber(minutes)} دقیقه`;
+  return `${formatNumber(minutes)} دقیقه`;
+}
+
+const SERVER_FLAGS = [
+  ["server_maintenance", "#serverMaintenanceToggle"],
+  ["server_pause_outbound", "#serverOutboundToggle"],
+  ["feature_auto_reply", "#serverAutoReplyToggle"],
+  ["secretary_enabled", "#serverSecretaryToggle"],
+  ["notify_admin", "#serverNotifyToggle"],
+  ["ai_enabled", "#serverAiToggle"],
+  ["feature_tts", "#serverTtsToggle"],
+  ["feature_commands", "#serverCommandsToggle"],
+];
+
+function renderServerPage(data) {
+  if (!data) return;
+  state.server = data;
+  const health = data.health || {};
+  const db = data.database || {};
+  const runtime = data.runtime || {};
+  const telegram = data.telegram || {};
+  const cron = data.cron || {};
+  const flags = data.flags || {};
+  const tables = db.tables || {};
+
+  const badge = $("#serverBadge");
+  if (badge) {
+    const label = healthLabel(health);
+    badge.className = `badge ${label.tone}`;
+    badge.textContent = label.text;
+  }
+
+  const tiles = [
+    { label: "تأخیر D1", value: formatMs(db.latencyMs), hint: "یک دسته پرس‌وجوی هم‌زمان" },
+    {
+      label: "تأخیر تلگرام",
+      value: telegram.configured ? formatMs(telegram.latencyMs) : "—",
+      hint: telegram.username ? `@${telegram.username}` : telegram.error || "توکن تنظیم نشده",
+    },
+    { label: "حجم دیتابیس", value: formatBytes(db.sizeBytes), hint: db.pages ? `${formatNumber(db.pages)} صفحه` : "در دسترس نیست" },
+    {
+      label: "آپ‌تایم ورکر",
+      value: formatDuration(runtime.uptimeMs),
+      hint: runtime.colo ? `موقعیت ${runtime.colo}` : "این نسخه",
+    },
+    {
+      label: "آخرین کرون",
+      value: cron.lastRunAt ? relativeTime(cron.lastRunAt) : "اجرا نشده",
+      hint: cron.lastError
+        ? `خطا: ${cron.lastError}`
+        : cron.lastMs
+          ? `مدت ${formatNumber(cron.lastMs)} میلی‌ثانیه`
+          : "در انتظار",
+    },
+    { label: "پیام‌ها", value: formatNumber(tables.messages), hint: `${formatNumber(tables.contacts)} مخاطب` },
+    {
+      label: "صف بازپخش",
+      value: formatNumber(Number(tables.outboundPending || 0) + Number(tables.outboundDead || 0)),
+      hint: `dead-letter: ${formatNumber(tables.outboundDead)}`,
+    },
+    {
+      label: "کش زنده",
+      value: formatNumber(Number(data.cache?.publicJson || 0) + Number(data.cache?.botSettings || 0)),
+      hint: data.cache?.epoch ? `نسخه ${String(data.cache.epoch).slice(0, 8)}` : "خالی",
+    },
+  ];
+  const tilesBox = $("#serverTiles");
+  if (tilesBox)
+    tilesBox.innerHTML = tiles
+      .map(
+        (tile) => `<div class="health-tile"><span>${esc(tile.label)}</span><strong dir="auto">${esc(tile.value)}</strong><small>${esc(tile.hint)}</small></div>`
+      )
+      .join("");
+
+  const statusRows = [
+    ["وضعیت کلی", health.status === "ok" ? "سالم" : health.status === "unknown" ? "در انتظار بررسی" : "نیازمند بررسی"],
+    ["ورکر", runtime.runtime || "—"],
+    ["مکان اجرا", runtime.colo ? `${runtime.colo}${runtime.country ? ` · ${runtime.country}` : ""}` : "—"],
+    ["آخرین بررسی سلامت", health.checkedAt ? relativeTime(health.checkedAt) : "انجام نشده"],
+    ["حالت تعمیر ربات", flags.server_maintenance ? "روشن" : "خاموش"],
+    ["توقف صف بازپخش", flags.server_pause_outbound ? "روشن" : "خاموش"],
+  ];
+  const statusBox = $("#serverStatus");
+  if (statusBox)
+    statusBox.innerHTML = statusRows
+      .map(([label, value]) => `<div class="status-row"><span>${esc(label)}</span><strong dir="auto">${esc(value)}</strong></div>`)
+      .join("");
+
+  const dbBadge = $("#serverDbBadge");
+  if (dbBadge) {
+    dbBadge.className = `badge ${db.ok ? "ok" : "warn"}`;
+    dbBadge.textContent = formatMs(db.latencyMs);
+  }
+  const dbBox = $("#serverDb");
+  if (dbBox)
+    dbBox.innerHTML = [
+      ["وضعیت D1", db.ok ? "در دسترس" : "خطا"],
+      ["تأخیر خواندن", formatMs(db.latencyMs)],
+      ["حجم", formatBytes(db.sizeBytes)],
+      ["ایندکس‌ها", formatNumber(tables.indexes)],
+      ["آپدیت‌های پردازش‌شده", formatNumber(tables.processedUpdates)],
+    ]
+      .map(([label, value]) => `<div class="status-row"><span>${label}</span><strong>${esc(String(value))}</strong></div>`)
+      .join("");
+  const dbTables = $("#serverTables");
+  if (dbTables)
+    dbTables.innerHTML = [
+      ["مخاطبین", tables.contacts],
+      ["پیام‌ها", tables.messages],
+      ["قواعد", tables.rules],
+      ["رویدادها", tables.audit],
+      ["مشتریان", tables.customers],
+      ["ربات‌ها", tables.bots],
+    ]
+      .map(([label, value]) => `<div class="health-tile"><span>${label}</span><strong>${formatNumber(value)}</strong></div>`)
+      .join("");
+
+  const tgBadge = $("#serverTelegramBadge");
+  if (tgBadge) {
+    const ok = telegram.configured && telegram.ok;
+    tgBadge.className = `badge ${ok ? "ok" : "warn"}`;
+    tgBadge.textContent = telegram.configured ? (ok ? "متصل" : "خطا") : "تنظیم نشده";
+  }
+  const hook = telegram.webhook || {};
+  const tgBox = $("#serverTelegram");
+  if (tgBox)
+    tgBox.innerHTML = [
+      ["توکن ربات", telegram.configured ? (telegram.ok ? "معتبر" : "نامعتبر") : "تنظیم نشده"],
+      ["نام ربات", telegram.username ? `@${telegram.username}` : "—"],
+      ["تأخیر پاسخ", telegram.configured ? formatMs(telegram.latencyMs) : "—"],
+      ["وب‌هوک", hook.configured ? "ثبت شده" : "ثبت نشده"],
+      ["آپدیت‌های در انتظار", formatNumber(hook.pending)],
+      ["خطای وب‌هوک", hook.lastError || telegram.error || "—"],
+    ]
+      .map(([label, value]) => `<div class="status-row"><span>${label}</span><strong dir="auto">${esc(String(value))}</strong></div>`)
+      .join("");
+
+  const errorsBox = $("#serverErrors");
+  if (errorsBox) {
+    const rows = db.recentErrors || [];
+    errorsBox.innerHTML = rows.length
+      ? rows
+          .map(
+            (row) => `<div class="audit-item">
+              <span class="audit-action">${esc(AUDIT_LABELS[row.action] || row.action)}</span>
+              <span class="audit-detail">${esc(row.detail || "")}</span>
+              <time>${relativeTime(row.at)}</time>
+            </div>`
+          )
+          .join("")
+      : `<div class="empty"><strong>خطایی ثبت نشده</strong><span>خطاهای وب‌هوک، صف بازپخش و نگهبان سلامت اینجا دیده می‌شوند.</span></div>`;
+  }
+
+  for (const [key, selector] of SERVER_FLAGS) {
+    const button = $(selector);
+    if (button) setSwitch(button, Boolean(flags[key]));
+  }
+}
+
+async function loadServer(showToast = false) {
+  const data = await api("/api/admin/server", { cacheTtl: 0 });
+  renderServerPage(data);
+  if (showToast) toast("وضعیت سرور به‌روزرسانی شد.");
+  return data;
+}
+
+async function loadServerPage() {
+  await loadServer(false);
+}
+
+function showServerResult(ok, text) {
+  const box = $("#serverResult");
+  if (!box) {
+    toast(text, ok ? "success" : "error");
+    return;
+  }
+  box.className = `notice ${ok ? "notice-ok" : ""}`;
+  box.textContent = text;
+  box.classList.remove("hidden");
+}
+
+async function saveServerFlag(key, on, button, revert) {
+  if (button) button.disabled = true;
+  try {
+    const data = await api("/api/admin/settings", { method: "PUT", body: { settings: { [key]: on ? "1" : "0" } } });
+    state.settings = data.settings;
+    __adminApiCache.clear();
+    await loadServer(false);
+    await loadOverview().catch(() => {});
+    toast("تنظیم سرور ذخیره شد.");
+  } catch (error) {
+    if (button) setSwitch(button, revert);
+    toast(error.message, "error");
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+function toggleServerFlag(selector, key) {
+  const button = $(selector);
+  if (!button || button.disabled) return;
+  const next = button.getAttribute("aria-pressed") !== "true";
+  setSwitch(button, next);
+  saveServerFlag(key, next, button, !next);
+}
+
+$("#serverMaintenanceToggle")?.addEventListener("click", () => toggleServerFlag("#serverMaintenanceToggle", "server_maintenance"));
+$("#serverOutboundToggle")?.addEventListener("click", () => toggleServerFlag("#serverOutboundToggle", "server_pause_outbound"));
+$("#serverAutoReplyToggle")?.addEventListener("click", () => toggleServerFlag("#serverAutoReplyToggle", "feature_auto_reply"));
+$("#serverSecretaryToggle")?.addEventListener("click", () => toggleServerFlag("#serverSecretaryToggle", "secretary_enabled"));
+$("#serverNotifyToggle")?.addEventListener("click", () => toggleServerFlag("#serverNotifyToggle", "notify_admin"));
+$("#serverAiToggle")?.addEventListener("click", () => toggleServerFlag("#serverAiToggle", "ai_enabled"));
+$("#serverTtsToggle")?.addEventListener("click", () => toggleServerFlag("#serverTtsToggle", "feature_tts"));
+$("#serverCommandsToggle")?.addEventListener("click", () => toggleServerFlag("#serverCommandsToggle", "feature_commands"));
+
+async function runServerAction(action, button) {
+  if (button) button.disabled = true;
+  try {
+    if (action === "server-check") {
+      await api("/api/admin/server/check", { method: "POST" });
+      await loadServer(false);
+      showServerResult(true, "بررسی سلامت انجام شد و وضعیت تازه ثبت شد.");
+      toast("بررسی سلامت انجام شد.");
+    } else if (action === "server-cache-clear") {
+      const data = await api("/api/admin/cache/clear", { method: "POST" });
+      await loadServer(false);
+      showServerResult(true, `کش پاک شد (نسخهٔ ${String(data.epoch || "").slice(0, 8)}).`);
+      toast("کش پاک شد.");
+    } else if (action === "server-repair-webhook") {
+      const data = await renewWebhook();
+      await loadServer(false);
+      showServerResult(true, data.message || "وب‌هوک دوباره ثبت شد.");
+      toast("وب‌هوک دوباره ثبت شد.");
+    } else if (action === "server-requeue" || action === "server-clear-dead") {
+      const clear = action === "server-clear-dead";
+      if (
+        clear &&
+        !window.confirm("همهٔ dead-letterها پاک شوند؟ متن خطا در رویدادها می‌ماند، ولی دیگر در صف بازپخش نیستند.")
+      )
+        return;
+      const data = await api(`/api/admin/outbound/${clear ? "clear" : "requeue"}`, { method: "POST" });
+      await loadServer(false);
+      const count = clear ? Number(data.cleared || 0) : Number(data.requeued || 0);
+      showServerResult(
+        true,
+        clear
+          ? `${formatNumber(count)} dead-letter پاک شد.`
+          : `${formatNumber(count)} پیام دوباره در صف بازپخش قرار گرفت.`
+      );
+      toast(clear ? "dead-letterها پاک شدند." : "پیام‌ها دوباره در صف قرار گرفتند.");
+    } else if (action === "server-backup") {
+      const data = await api("/api/admin/backup/run", { method: "POST" });
+      const text = data.skipped
+        ? "امروز قبلاً پشتیبان‌گیری شده."
+        : `پشتیبان‌گیری انجام شد: ${formatNumber(data.tables)} جدول · ${formatNumber(data.rows)} ردیف · ${formatBytes(data.bytes)}`;
+      await loadServer(false);
+      showServerResult(true, text);
+      toast("پشتیبان‌گیری انجام شد.");
+    }
+  } catch (error) {
+    showServerResult(false, error.message || String(error));
+    toast(error.message || String(error), "error");
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
 async function loadUsageStats() {
   try {
     const data = await api("/api/admin/usage-stats", { cacheTtl: 30000 });
@@ -1055,6 +1394,44 @@ async function loadUsageStats() {
 
 const _refreshUsageBtn = $("#refreshUsageStats");
 if (_refreshUsageBtn) _refreshUsageBtn.addEventListener("click", () => loadUsageStats());
+
+const CONVERSION_LABELS = { tts: "تبدیل متن به صدا", clone: "کلون صدا", video: "تبدیل ویدئو" };
+
+async function loadConversions() {
+  const stats = $("#conversionsStats");
+  const list = $("#conversionsList");
+  if (!stats || !list) return;
+  try {
+    const data = await api("/api/admin/conversions", { cacheTtl: 30000 });
+    const kinds = data.kinds || {};
+    stats.innerHTML = Object.keys(CONVERSION_LABELS)
+      .map((key) => {
+        const item = kinds[key] || { ok: 0, failed: 0, total: 0 };
+        return `<div class="glass-stat-row">
+          <div><strong>${CONVERSION_LABELS[key]}</strong><br><span class="muted">موفق: ${formatNumber(item.ok)} · ناموفق: ${formatNumber(item.failed)}</span></div>
+          <span class="muted">${formatNumber(item.total)}</span>
+        </div>`;
+      })
+      .join("");
+    const rows = (data.latest || []).map((row) => {
+      const label = CONVERSION_LABELS[row.kind] || row.kind;
+      const status = row.status === "ok" ? "✅ موفق" : "⚠️ ناموفق";
+      const who = row.name ? `${esc(row.name)} — ` : "";
+      const detail = row.detail ? ` · ${esc(row.detail)}` : "";
+      return `<div class="glass-stat-row">
+        <div><strong>${label}</strong><br><span class="muted">${who}${status}${detail}</span></div>
+        <span class="muted">${relativeTime(row.createdAt)}</span>
+      </div>`;
+    }).join("");
+    list.innerHTML = rows || `<span class="muted">تبدیلی ثبت نشده.</span>`;
+    const head = $("#conversionsCard")?.querySelector("h2");
+    const totals = data.totals || { ok: 0, failed: 0, total: 0, todayOk: 0 };
+    if (head) head.textContent = `تبدیل‌ها — کل: ${formatNumber(totals.total)} · موفق: ${formatNumber(totals.ok)} · ناموفق: ${formatNumber(totals.failed)}`;
+  } catch (e) { /* ignore */ }
+}
+
+const _refreshConversionsBtn = $("#refreshConversions");
+if (_refreshConversionsBtn) _refreshConversionsBtn.addEventListener("click", () => loadConversions());
 
 const _runBackupBtn = $("#runBackupBtn");
 if (_runBackupBtn) _runBackupBtn.addEventListener("click", async () => {
@@ -1313,7 +1690,7 @@ $("#analyticsApply")?.addEventListener("click", async () => {
 $("#chatSessionsApply")?.addEventListener("click", async () => {
   try { await loadAnalytics(); } catch (error) { toast(error.message, "error"); }
 });
-$("[data-analytics-range]").forEach((button) =>
+$$("[data-analytics-range]").forEach((button) =>
   button.addEventListener("click", async () => {
     analyticsRangeDays(Number(button.dataset.analyticsRange) || ANALYTICS_DEFAULT_DAYS);
     try {
@@ -2279,7 +2656,7 @@ function renderConversations() {
       const active = state.activeContact?.chatId === conversation.chatId;
       const prefix = conversation.lastDirection === "in" ? "" : "شما: ";
       return `<button class="conv-item ${active ? "is-active" : ""}" type="button" data-action="open-chat" data-chat="${conversation.chatId}">
-        <span class="avatar">${initials(conversation.name)}</span>
+        ${contactAvatar(conversation.chatId, conversation.name)}
         <span class="conv-body">
           <span class="conv-top">
             <strong>${esc(conversation.name)}</strong>
@@ -2314,7 +2691,7 @@ function renderThread(messages) {
   const contact = state.activeContact;
   const header = $("#threadHeader");
   header.innerHTML = `
-    <span class="avatar">${initials(contact.name)}</span>
+    ${contactAvatar(contact.chatId, contact.name)}
     <div class="thread-meta">
       <strong>${esc(contact.name)}</strong>
       <span>${contact.username ? `@${esc(contact.username)}` : `ID ${contact.chatId}`} · ${formatNumber(contact.msgCount)} پیام دریافتی</span>
@@ -2521,7 +2898,7 @@ function renderContacts() {
       (contact) => `<tr>
         <td style="width:32px"><input type="checkbox" class="contact-select" data-chat="${contact.chatId}" ${state.selectedContacts.has(String(contact.chatId)) ? "checked" : ""} /></td>
         <td>
-          <div class="cell-title"><span class="avatar">${initials(contact.name)}</span>${esc(contact.name)}${contact.blocked ? ' <span class="contact-pill danger">مسدود</span>' : ""}${!contact.blocked && state.settings?.reply_scope === "approved" && !contact.approved ? ' <span class="contact-pill">تأییدنشده</span>' : ""}${contact.namePending ? ' <span class="contact-pill pending" title="نام و نام کاربری هنوز از تلگرام دریافت نشده">در حال دریافت…</span>' : ""}</div>
+          <div class="cell-title">${contactAvatar(contact.chatId, contact.name)}${esc(contact.name)}${contact.blocked ? ' <span class="contact-pill danger">مسدود</span>' : ""}${!contact.blocked && state.settings?.reply_scope === "approved" && !contact.approved ? ' <span class="contact-pill">تأییدنشده</span>' : ""}${contact.namePending ? ' <span class="contact-pill pending" title="نام و نام کاربری هنوز از تلگرام دریافت نشده">در حال دریافت…</span>' : ""}</div>
           ${contact.note ? `<div class="cell-sub">${esc(contact.note)}</div>` : ""}
         </td>
         <td style="direction:ltr;text-align:right">${contact.chatId}</td>
@@ -4384,6 +4761,10 @@ document.addEventListener("click", async (event) => {
   const chatId = Number(target.dataset.chat);
 
   try {
+    if (action === "server-check" || action === "server-cache-clear" || action === "server-repair-webhook" || action === "server-requeue" || action === "server-clear-dead" || action === "server-backup") {
+      await runServerAction(action, target);
+      return;
+    }
     if (action === "approve-receipt" || action === "reject-receipt") {
       if (action === "reject-receipt" && !confirm("این رسید رد شود؟")) return;
       await api(`/api/admin/receipts/${target.dataset.id}/${action === "approve-receipt" ? "approve" : "reject"}`, {

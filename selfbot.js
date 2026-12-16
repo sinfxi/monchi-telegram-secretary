@@ -9,13 +9,19 @@
  *   - a small signed job queue the engine polls from the owner's machine,
  *   - the engine heartbeat so the panel can show "connected / offline".
  *
- * Engine requests are authenticated with the `x-engine-token` header and the
- * `ENGINE_TOKEN` secret. No customer, tenant or multi-account paths exist:
- * every write here is the owner's own account.
+ * Engine requests are authenticated with the `x-engine-token` header. The token
+ * is either the static `ENGINE_TOKEN` secret or a per-engine token issued when
+ * the engine pairs with a two-minute one-time code from the panel. No customer,
+ * tenant or multi-account paths exist: every write here is the owner's account.
  */
 
 const ENGINE_HEADER = "x-engine-token";
 const ENGINE_OFFLINE_AFTER_MS = 90_000;
+// A pairing code is valid for two minutes. It is deleted on the first request
+// after it expires, or immediately after it is used once.
+const PAIR_CODE_TTL_MS = 120_000;
+const PAIR_CODE_LENGTH = 8;
+const PAIR_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 // A job claimed by an engine that then disappears is returned to the queue.
 const STALE_JOB_MS = 120_000;
 const MAX_JOB_ATTEMPTS = 3;
@@ -99,6 +105,33 @@ async function readJson(request) {
   }
 }
 
+function randomHex(bytes = 32) {
+  const buffer = new Uint8Array(bytes);
+  crypto.getRandomValues(buffer);
+  return [...buffer].map((item) => item.toString(16).padStart(2, "0")).join("");
+}
+
+function randomPairCode() {
+  const buffer = new Uint8Array(PAIR_CODE_LENGTH);
+  crypto.getRandomValues(buffer);
+  return [...buffer].map((item) => PAIR_CODE_ALPHABET[item % PAIR_CODE_ALPHABET.length]).join("");
+}
+
+function normalizePairCode(value) {
+  return String(value ?? "")
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, "");
+}
+
+async function sha256Hex(value) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return [...new Uint8Array(digest)].map((item) => item.toString(16).padStart(2, "0")).join("");
+}
+
+async function purgeExpiredPairCodes(env, now = Date.now()) {
+  await env.DB.prepare("DELETE FROM selfbot_pair_codes WHERE expires_at <= ?").bind(now).run();
+}
+
 /* Constant-time-ish compare: length first, then a fixed number of XOR steps. */
 function constantTimeEqual(left, right) {
   const a = new TextEncoder().encode(left);
@@ -116,10 +149,25 @@ function engineReady(env) {
 }
 
 async function engineAuthorized(request, env) {
-  const expected = String(env.ENGINE_TOKEN || "").trim();
   const provided = String(request.headers.get(ENGINE_HEADER) || "").trim();
-  if (!expected || !provided) return false;
-  return constantTimeEqual(provided, expected);
+  if (!provided) return false;
+  const expected = String(env.ENGINE_TOKEN || "").trim();
+  if (expected && constantTimeEqual(provided, expected)) return true;
+  const tokenHash = await sha256Hex(provided);
+  const row = await env.DB.prepare(
+    "SELECT id, last_used_at FROM selfbot_engine_tokens WHERE token_hash = ?"
+  )
+    .bind(tokenHash)
+    .first();
+  if (!row) return false;
+  const now = Date.now();
+  // The engine polls every few seconds; one write per minute is enough here.
+  if (now - Number(row.last_used_at || 0) > 60_000) {
+    await env.DB.prepare("UPDATE selfbot_engine_tokens SET last_used_at = ? WHERE id = ?")
+      .bind(now, row.id)
+      .run();
+  }
+  return true;
 }
 
 export async function ensureSelfBotSchema(env) {
@@ -180,6 +228,26 @@ export async function ensureSelfBotSchema(env) {
         created_at INTEGER NOT NULL
       )`
     ),
+    env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS selfbot_pair_codes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        code_hash TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+      )`
+    ),
+    env.DB.prepare(
+      "CREATE INDEX IF NOT EXISTS idx_selfbot_pair_codes_expires ON selfbot_pair_codes(expires_at)"
+    ),
+    env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS selfbot_engine_tokens (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        token_hash TEXT NOT NULL UNIQUE,
+        label TEXT NOT NULL DEFAULT 'pair',
+        created_at INTEGER NOT NULL,
+        last_used_at INTEGER NOT NULL DEFAULT 0
+      )`
+    ),
   ]);
   // Databases created before the forward action existed get the column added.
   const columns = await env.DB.prepare("PRAGMA table_info(selfbot_rules)").all();
@@ -218,15 +286,12 @@ export async function handleSelfBotRequest(request, env, url, { isOwner = false 
   const method = request.method.toUpperCase();
   const path = url.pathname;
   try {
+    // The engine polls every few seconds, so an expired code is removed from
+    // the database on the first request after its two minutes are over.
+    await purgeExpiredPairCodes(env, Date.now());
     if (path.startsWith("/api/selfbot/engine/")) {
-      if (!engineReady(env)) {
-        return reply(
-          {
-            error: "engine_disabled",
-            message: "ENGINE_TOKEN روی سرور تنظیم نشده است؛ موتور نمی‌تواند وصل شود.",
-          },
-          503
-        );
+      if (path === "/api/selfbot/engine/pair" && method === "POST") {
+        return await handleEnginePair(request, env);
       }
       if (!(await engineAuthorized(request, env))) {
         return reply({ error: "unauthorized", message: "توکن موتور نامعتبر است." }, 401);
@@ -360,6 +425,32 @@ async function handleEngine(request, env, url, method) {
   return reply({ error: "not_found" }, 404);
 }
 
+async function handleEnginePair(request, env) {
+  const now = Date.now();
+  const body = await readJson(request);
+  const code = normalizePairCode(body?.code);
+  if (!code) throw new SelfBotError(400, "رمز اتصال را وارد کنید.");
+  const codeHash = await sha256Hex(code);
+  const row = await env.DB.prepare(
+    "SELECT id FROM selfbot_pair_codes WHERE code_hash = ? AND expires_at > ?"
+  )
+    .bind(codeHash, now)
+    .first();
+  if (!row) throw new SelfBotError(400, "رمز اتصال نامعتبر یا منقضی است.");
+  // One-time: remove every pending code on the first successful pairing.
+  await env.DB.prepare("DELETE FROM selfbot_pair_codes").run();
+  // The engine keeps this random token; only its hash is stored in the database.
+  const token = randomHex(32);
+  const tokenHash = await sha256Hex(token);
+  await env.DB.prepare(
+    "INSERT INTO selfbot_engine_tokens(token_hash, label, created_at, last_used_at) VALUES (?, ?, ?, 0)"
+  )
+    .bind(tokenHash, "pair", now)
+    .run();
+  await selfBotLog(env, "info", "engine.paired", "موتور با رمز یکبارمصرف به سایت وصل شد.");
+  return reply({ ok: true, token, createdAt: now });
+}
+
 /* ------------------------------------------------------------------ */
 /* owner API                                                           */
 /* ------------------------------------------------------------------ */
@@ -384,6 +475,50 @@ async function handleOwner(request, env, url, method) {
   const now = Date.now();
   const path = url.pathname;
 
+  if (path === "/api/selfbot/pair-code" && method === "POST") {
+    // Only one code is active at a time; making a new one cancels the old one.
+    const code = randomPairCode();
+    const codeHash = await sha256Hex(code);
+    const expiresAt = now + PAIR_CODE_TTL_MS;
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM selfbot_pair_codes"),
+      env.DB.prepare(
+        "INSERT INTO selfbot_pair_codes(code_hash, expires_at, created_at) VALUES (?, ?, ?)"
+      ).bind(codeHash, expiresAt, now),
+    ]);
+    await selfBotLog(env, "info", "engine.pair.code", "رمز اتصال یکبارمصرف ساخته شد (۲ دقیقه اعتبار).");
+    return reply({
+      ok: true,
+      code: `${code.slice(0, 4)}-${code.slice(4)}`,
+      expiresAt,
+      ttlSeconds: Math.round(PAIR_CODE_TTL_MS / 1000),
+    });
+  }
+
+  if (path === "/api/selfbot/engine-tokens" && method === "GET") {
+    const rows = await env.DB.prepare(
+      "SELECT id, label, created_at, last_used_at FROM selfbot_engine_tokens ORDER BY id DESC"
+    ).all();
+    return reply({
+      ok: true,
+      tokens: (rows.results || []).map((row) => ({
+        id: Number(row.id),
+        label: row.label || "",
+        createdAt: Number(row.created_at),
+        lastUsedAt: Number(row.last_used_at || 0),
+      })),
+    });
+  }
+
+  const tokenMatch = path.match(/^\/api\/selfbot\/engine-tokens\/(\d+)$/);
+  if (tokenMatch && method === "DELETE") {
+    await env.DB.prepare("DELETE FROM selfbot_engine_tokens WHERE id = ?")
+      .bind(Number(tokenMatch[1]))
+      .run();
+    await selfBotLog(env, "info", "engine.token.revoked", `اتصال موتور №${tokenMatch[1]} قطع شد.`);
+    return reply({ ok: true });
+  }
+
   if (path === "/api/selfbot/overview" && method === "GET") {
     const state = {};
     const rows = await env.DB.prepare("SELECT key, value FROM selfbot_state").all();
@@ -397,6 +532,8 @@ async function handleOwner(request, env, url, method) {
       .bind(now)
       .first();
     const lastSeen = Number(state.engine_last_seen || 0);
+    const paired = await env.DB.prepare("SELECT COUNT(*) AS c FROM selfbot_engine_tokens").first();
+    const pairedCount = Number(paired?.c || 0);
     const logs = await env.DB.prepare(
       "SELECT id, level, event, detail, created_at FROM selfbot_logs ORDER BY id DESC LIMIT 20"
     ).all();
@@ -412,7 +549,8 @@ async function handleOwner(request, env, url, method) {
         },
         version: state.engine_version || "",
       },
-      tokenConfigured: engineReady(env),
+      tokenConfigured: engineReady(env) || pairedCount > 0,
+      pairedCount,
       counts: {
         rules: await count("SELECT COUNT(*) AS c FROM selfbot_rules"),
         rulesEnabled: await count("SELECT COUNT(*) AS c FROM selfbot_rules WHERE enabled = 1"),

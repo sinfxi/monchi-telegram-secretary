@@ -14,7 +14,8 @@
 | صف کار و ضربان موتور | D1، از طریق API با `ENGINE_TOKEN` | `/api/selfbot/engine/*` |
 
 مسیر پنل: `https://<دامنه>/p/<PANEL_SECRET>/selfbot` — فقط برای مالک.
-موتور با همان `ENGINE_TOKEN` که در Secrets کلودفلر ست شده به صف وصل می‌شود.
+موتور یا با `ENGINE_TOKEN` که در Secrets کلودفلر ست شده به صف وصل می‌شود، یا با
+رمز یکبارمصرف ۲ دقیقه‌ای که از پنل ساخته می‌شود (`python -m selfbot_engine pair`).
 
 ## راه‌اندازی روی Cloudflare
 

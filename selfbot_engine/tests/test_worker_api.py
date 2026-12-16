@@ -3,7 +3,7 @@ import json
 import httpx
 import pytest
 
-from selfbot_engine.worker_api import WorkerApi, WorkerError
+from selfbot_engine.worker_api import WorkerApi, WorkerError, pair_engine
 
 
 def api_with(handler, **kwargs):
@@ -99,3 +99,28 @@ def test_retries_are_bounded():
 def test_engine_token_is_required_up_front():
     with pytest.raises(WorkerError):
         WorkerApi("https://panel.test", "")
+
+
+def test_pair_exchanges_the_one_time_code_for_a_token():
+    seen = {}
+
+    def handler(request):
+        seen["path"] = request.url.path
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={"ok": True, "token": "t" * 64})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    data = pair_engine("https://panel.test/", "ABCD-EFGH", client=client)
+    assert seen["path"] == "/api/selfbot/engine/pair"
+    assert seen["body"]["code"] == "ABCD-EFGH"
+    assert data["token"] == "t" * 64
+
+
+def test_pair_reports_an_expired_or_wrong_code():
+    def handler(request):
+        return httpx.Response(400, json={"message": "رمز اتصال نامعتبر یا منقضی است."})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    with pytest.raises(WorkerError) as error:
+        pair_engine("https://panel.test", "WRONG", client=client)
+    assert "نامعتبر" in str(error.value)

@@ -87,7 +87,17 @@
           </div>
 
           <div class="hero-visual">
-            <img class="hero-shot" src="/images/secretary-hero.jpg" alt="منشی — پنل تلگرام روی موبایل و داشبورد" loading="lazy" width="640" height="360" />
+            <div class="hero-frame">
+              <img class="hero-shot" src="/images/secretary-hero.jpg" alt="منشی — پنل تلگرام روی موبایل و داشبورد" loading="lazy" width="640" height="360" />
+              <span class="frame-badge frame-badge-a">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m13 2-9 12h6l-1 8 9-12h-6l1-8Z" /></svg>
+                پاسخ خودکار
+              </span>
+              <span class="frame-badge frame-badge-b">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H9l-5 4V5Z" /><path d="M8 9h8M8 12h5" /></svg>
+                با هویت خودت
+              </span>
+            </div>
             <div class="link-panel">
               <div class="link-row">
                 <span class="link-avatar">شما</span>
@@ -133,6 +143,122 @@
               <p>همه گفتگوها با نام و تاریخ در یک صندوق مرتب جمع می‌شوند. هر وقت رسیدی، از پنل جواب می‌دهی.</p>
             </article>
           </div>
+        </div>
+      </section>
+
+      <!-- lab: soft clay playground -->
+      <section class="section" id="lab">
+        <div class="container">
+          <div class="section-head">
+            <span class="kicker">آزمایشگاه لمسی</span>
+            <h2>منشی را لمس کن، خودت امتحان کن</h2>
+            <p>چند نمایش کوچک و تعاملی از رفتار منشی: لحن جواب، حالت پاسخ خودکار و کارهایی که انجام می‌دهد. همه‌چیز فقط در همین مرورگر اجرا می‌شود.</p>
+          </div>
+
+          <div class="sq-lab-grid">
+            <article class="sq-card" data-sq-card>
+              <div>
+                <h3 class="sq-card-title">حال منشی چطور است؟</h3>
+                <p class="sq-card-sub">یکی از چهار حالت را انتخاب کن.</p>
+              </div>
+              <div class="sq-rating" role="group" aria-label="حال منشی" data-sq-store="monchi_sq_mood" data-sq-prefix="ثبت شد:">
+                <button class="sq-face" type="button" data-sq-rate="meh" data-sq-label="بی‌حوصله" aria-pressed="false">
+                  <span class="sq-disc" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="13" r="1.6" fill="currentColor" stroke="none" /><circle cx="21" cy="13" r="1.6" fill="currentColor" stroke="none" /><path d="M11 22h10" /></svg></span>
+                  <span>بی‌حوصله</span>
+                </button>
+                <button class="sq-face" type="button" data-sq-rate="okay" data-sq-label="معمولی" aria-pressed="false">
+                  <span class="sq-disc" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="13" r="1.6" fill="currentColor" stroke="none" /><circle cx="21" cy="13" r="1.6" fill="currentColor" stroke="none" /><path d="M12 21c1.4 1.2 2.7 1.8 4 1.8s2.6-.6 4-1.8" /></svg></span>
+                  <span>معمولی</span>
+                </button>
+                <button class="sq-face" type="button" data-sq-rate="good" data-sq-label="خوب" aria-pressed="false">
+                  <span class="sq-disc" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="13" r="1.6" fill="currentColor" stroke="none" /><circle cx="21" cy="13" r="1.6" fill="currentColor" stroke="none" /><path d="M10.5 20c1.6 2.8 3.6 4.2 5.5 4.2s3.9-1.4 5.5-4.2" /></svg></span>
+                  <span>خوب</span>
+                </button>
+                <button class="sq-face" type="button" data-sq-rate="love" data-sq-label="عالی" aria-pressed="false">
+                  <span class="sq-disc" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="13" r="1.6" fill="currentColor" stroke="none" /><circle cx="21" cy="13" r="1.6" fill="currentColor" stroke="none" /><path d="M9.5 18.5c1.8 4 4.1 6 6.5 6s4.7-2 6.5-6" /></svg></span>
+                  <span>عالی</span>
+                </button>
+              </div>
+              <p class="sq-card-sub sq-note" data-sq-msg aria-live="polite">هنوز حالتی انتخاب نشده.</p>
+            </article>
+
+            <article class="sq-card" data-sq-card>
+              <div>
+                <h3 class="sq-card-title">پاسخ خودکار</h3>
+                <p class="sq-card-sub">روشن و خاموشش کن تا جواب منشی را ببینی.</p>
+              </div>
+              <div class="sq-toggle-row">
+                <button class="sq-toggle" type="button" role="switch" aria-checked="true" aria-pressed="true" aria-label="پاسخ خودکار" data-sq-store="monchi_sq_autoreply" data-sq-on-text="روشن" data-sq-off-text="خاموش"></button>
+                <span class="sq-toggle-label">روشن</span>
+              </div>
+              <div class="sq-chat" aria-live="polite">
+                <span class="sq-bubble sq-bubble-user">سلام، قیمت چنده؟</span>
+                <span class="sq-bubble sq-bubble-bot" data-sq-show-on>سلام! منشی اینجاست؛ همین حالا جواب می‌دم.</span>
+                <span class="sq-bubble sq-bubble-bot is-muted" data-sq-show-off>پیامت ثبت شد؛ خودم که رسیدم جواب می‌دم.</span>
+              </div>
+            </article>
+
+            <article class="sq-card" data-sq-card>
+              <div>
+                <h3 class="sq-card-title">گرمای پاسخ</h3>
+                <p class="sq-card-sub">نوار را بکش تا لحن جواب عوض شود.</p>
+              </div>
+              <div class="sq-slider">
+                <div class="sq-slider-head"><span class="sq-card-sub">از رسمی تا دوستانه</span><span class="sq-badge" data-sq-slider-out>۷۰٪</span></div>
+                <input class="sq-range" type="range" min="0" max="100" value="70" dir="ltr" aria-label="گرمای پاسخ" data-sq-slider data-sq-zones='["رسمی و کوتاه: «بله، در خدمتم.»","معمولی: «سلام! بله، در خدمتم.»","گرم و دوستانه: «سلام دوست عزیز! خوشحالم پیام دادی، در خدمتم.»"]' />
+                <div class="sq-scale"><span>۰</span><span>۵۰</span><span>۱۰۰</span></div>
+                <p class="sq-bubble sq-bubble-bot" data-sq-zone-text>گرم و دوستانه: «سلام دوست عزیز! خوشحالم پیام دادی، در خدمتم.»</p>
+              </div>
+            </article>
+
+            <article class="sq-card" data-sq-card>
+              <div>
+                <h3 class="sq-card-title">منشی چه کارهایی بلد باشد؟</h3>
+                <p class="sq-card-sub">چند مورد را انتخاب کن.</p>
+              </div>
+              <div class="sq-tray" role="group" aria-label="انتخاب کارها">
+                <button class="sq-chip" type="button" aria-pressed="true" data-tone="mint">پاسخ خودکار</button>
+                <button class="sq-chip" type="button" aria-pressed="false" data-tone="peach">ساعات کاری</button>
+                <button class="sq-chip" type="button" aria-pressed="true" data-tone="lav">حالت سکوت</button>
+                <button class="sq-chip" type="button" aria-pressed="false" data-tone="butter">پیگیری خودکار</button>
+                <button class="sq-chip" type="button" aria-pressed="false" data-tone="sky">فاکتور و رسید</button>
+                <button class="sq-chip" type="button" aria-pressed="false" data-tone="coral">سلف‌بات</button>
+              </div>
+              <p class="sq-card-sub sq-note is-on" data-sq-count aria-live="polite"></p>
+            </article>
+
+            <article class="sq-card" data-sq-card>
+              <div>
+                <h3 class="sq-card-title">وضعیت زندهٔ سرویس</h3>
+                <p class="sq-card-sub">دکمه را فشار بده تا دوباره بررسی شود.</p>
+              </div>
+              <div class="sq-refresh-wrap">
+                <button class="sq-refresh" type="button" data-sq-wait="900" data-sq-busy-text="در حال بررسی دوباره…" data-sq-done-text="همین حالا به‌روز شد">
+                  <i class="sq-ant sq-ant-a" aria-hidden="true"></i>
+                  <i class="sq-ant sq-ant-b" aria-hidden="true"></i>
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6" /></svg>
+                  بروزرسانی
+                </button>
+              </div>
+              <p class="sq-card-sub sq-note" data-sq-refresh-status aria-live="polite">آخرین بررسی: لحظه‌ای پیش</p>
+            </article>
+
+            <article class="sq-card" data-sq-card>
+              <div>
+                <h3 class="sq-card-title">حذف با امکان برگشت</h3>
+                <p class="sq-card-sub">پیام پاک می‌شود و می‌توانی همان لحظه برگردانی.</p>
+              </div>
+              <div class="sq-msg" data-sq-undo-item>سلام! این یک پیام آزمایشی برای حذف است.</div>
+              <div class="sq-actions">
+                <button class="sq-btn sq-undo" type="button" data-sq-undo data-label-idle="حذف پیام" data-label-done="حذف شد · برگردان">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" width="16" height="16"><path d="M9 14 4 9l5-5" /><path d="M4 9h10a6 6 0 0 1 0 12h-3" /></svg>
+                  <span class="sq-undo-text">حذف پیام</span>
+                </button>
+              </div>
+            </article>
+          </div>
+
+          <p class="sq-card-sub sq-lab-foot">این نمایش‌ها فقط برای دیدن حس پنل است؛ در پنل واقعی همه‌چیز روی داده‌های خودت اجرا می‌شود.</p>
         </div>
       </section>
 
@@ -256,6 +382,176 @@
               <li><span>۰۴</span> گزارش رویدادها و وضعیت اتصال</li>
             </ul>
             <p class="panel-lock-note">هیچ داده‌ی نمونه‌ای نمایش داده نمی‌شود؛ بعد از ورود فقط اطلاعات واقعی حساب خودتان را می‌بینید.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- workspace: rose glass preview -->
+      <section class="section section-alt" id="workspace">
+        <div class="container">
+          <div class="section-head">
+            <span class="kicker">کارگاه شیشه‌ای</span>
+            <h2>همه‌چیز روی یک صفحهٔ شیشه‌ای</h2>
+            <p>نمونه‌ای از داشبورد: نوار کناری، فضای ذخیره‌سازی، بخش‌های اصلی، فایل‌های اخیر، نمودار پیام‌ها و رخدادهای اخیر. یک فایل را داخل کادر رها کن تا به فهرست اضافه شود؛ این نمایش فقط در همین مرورگر است.</p>
+          </div>
+
+          <div class="gw" data-sq-card>
+            <aside class="gw-rail" aria-hidden="true">
+              <span class="gw-brand" dir="ltr">fxi</span>
+              <span class="gw-rail-sep"></span>
+              <span class="gw-rail-btn is-on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="2" /><rect x="14" y="3" width="7" height="7" rx="2" /><rect x="3" y="14" width="7" height="7" rx="2" /><rect x="14" y="14" width="7" height="7" rx="2" /></svg></span>
+              <span class="gw-rail-btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></svg></span>
+              <span class="gw-rail-btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-11.4 7.2L4 20l1-4.6A8 8 0 1 1 21 12z" /></svg></span>
+              <span class="gw-rail-btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 20v-6M12 20V6M19 20v-10" /></svg></span>
+              <span class="gw-rail-btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 9a6 6 0 1 0-12 0c0 6-2 7-2 7h16s-2-1-2-7" /><path d="M10 20a2.2 2.2 0 0 0 4 0" /></svg></span>
+              <span class="gw-rail-btn gw-rail-foot"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1" /><circle cx="15" cy="6" r="2" /><circle cx="9" cy="12" r="2" /><circle cx="17" cy="18" r="2" /></svg></span>
+            </aside>
+            <div class="gw-main">
+              <header class="gw-bar">
+                <div class="gw-title"><strong>فایل‌ها</strong><small>گفتگو، قواعد و پشتیبان‌های منشی</small></div>
+                <span class="gw-crumbs" aria-hidden="true"><span>فضای کاری</span><i>/</i><b>فایل‌ها</b></span>
+                <span class="gw-search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.6-3.6" /></svg><span>جستجو در فایل‌ها…</span><kbd>⌘ K</kbd></span>
+                <span class="gw-upload" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>بارگذاری</span>
+                <span class="gw-bell" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 9a6 6 0 1 0-12 0c0 6-2 7-2 7h16s-2-1-2-7" /><path d="M10 20a2.2 2.2 0 0 0 4 0" /></svg><i>۳</i></span>
+                <span class="gw-avatar" dir="ltr">fxi<i></i></span>
+              </header>
+              <div class="gw-grid">
+                <section class="gw-panel gw-storage">
+                  <div class="gw-panel-head">
+                    <div><strong>فضای ذخیره‌سازی</strong><small>از ۵۰ مگابایت اشتراک</small></div>
+                    <span class="gw-pill">۸۴٪ پر</span>
+                  </div>
+                  <div class="gw-storage-body">
+                    <div class="gw-donut" style="--p: 84%">
+                      <span><b>۸۴٪</b><small>۴۲ از ۵۰ مگ</small></span>
+                    </div>
+                    <ul class="gw-legend">
+                      <li><i style="--dot: #d94f86"></i><span>گفتگوها</span><b>۲۴ مگ</b></li>
+                      <li><i style="--dot: #8b5cf6"></i><span>قواعد پاسخ</span><b>۶ مگ</b></li>
+                      <li><i style="--dot: #f59e0b"></i><span>پشتیبان‌ها</span><b>۱۲ مگ</b></li>
+                      <li><i style="--dot: #e3cdd8"></i><span>فضای آزاد</span><b>۸ مگ</b></li>
+                    </ul>
+                  </div>
+                  <div class="gw-meter" aria-hidden="true">
+                    <i style="--w: 48; --c: linear-gradient(90deg, #f7a7c6, #d94f86)"></i>
+                    <i style="--w: 12; --c: linear-gradient(90deg, #cbb8fb, #8b5cf6)"></i>
+                    <i style="--w: 24; --c: linear-gradient(90deg, #f8dd93, #e2a53a)"></i>
+                    <i style="--w: 16; --c: #e3cdd8"></i>
+                  </div>
+                </section>
+                <div class="gw-tiles">
+                  <article class="gw-tile">
+                    <div class="gw-tile-top"><span class="gw-tile-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-11.4 7.2L4 20l1-4.6A8 8 0 1 1 21 12z" /></svg></span><span class="gw-tile-badge">+۴ امروز</span></div>
+                    <strong>گفتگوها</strong><small>۲۴ فایل</small>
+                    <span class="gw-tile-bar"><i style="--w: 72%"></i></span>
+                  </article>
+                  <article class="gw-tile" data-tone="lav">
+                    <div class="gw-tile-top"><span class="gw-tile-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 14h6l-1 8 9-12h-6z" /></svg></span><span class="gw-tile-badge">۳ تازه</span></div>
+                    <strong>قواعد پاسخ</strong><small>۳۲ قاعده</small>
+                    <span class="gw-tile-bar"><i style="--w: 86%"></i></span>
+                  </article>
+                  <article class="gw-tile" data-tone="mint">
+                    <div class="gw-tile-top"><span class="gw-tile-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></svg></span><span class="gw-tile-badge">فعال</span></div>
+                    <strong>ساعات کاری</strong><small>۷ روز</small>
+                    <span class="gw-tile-bar"><i style="--w: 64%"></i></span>
+                  </article>
+                  <article class="gw-tile" data-tone="butter">
+                    <div class="gw-tile-top"><span class="gw-tile-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" /><path d="M14 3v5h5" /></svg></span><span class="gw-tile-badge">+۱</span></div>
+                    <strong>قالب‌ها</strong><small>۱۲ قالب</small>
+                    <span class="gw-tile-bar"><i style="--w: 54%"></i></span>
+                  </article>
+                  <article class="gw-tile" data-tone="sky">
+                    <div class="gw-tile-top"><span class="gw-tile-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.2" /><path d="M3 20a6 6 0 0 1 12 0" /><path d="M16 5.2a3.2 3.2 0 0 1 0 5.6M17.5 14.4A6 6 0 0 1 21 20" /></svg></span><span class="gw-tile-badge">+۶ نفر</span></div>
+                    <strong>مخاطبین</strong><small>۴۸ نفر</small>
+                    <span class="gw-tile-bar"><i style="--w: 78%"></i></span>
+                  </article>
+                  <article class="gw-tile" data-tone="peach">
+                    <div class="gw-tile-top"><span class="gw-tile-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 20v-6M12 20V6M19 20v-10" /></svg></span><span class="gw-tile-badge">هفتگی</span></div>
+                    <strong>گزارش‌ها</strong><small>۸ فایل</small>
+                    <span class="gw-tile-bar"><i style="--w: 46%"></i></span>
+                  </article>
+                </div>
+              </div>
+              <section class="gw-panel gw-recent">
+                <div class="gw-panel-head">
+                  <div><strong>فایل‌های اخیر</strong><small>آخرین پشتیبان‌ها و خروجی‌ها</small></div>
+                  <div class="gw-tabs" aria-hidden="true"><span class="is-on">همه</span><span>CSV</span><span>JSON</span><span>SQL</span></div>
+                </div>
+                <div class="gw-rows" data-sq-drop-list>
+                  <div class="gw-row">
+                    <span class="gw-file-dot"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" /><path d="M14 3v5h5" /></svg></span>
+                    <div class="gw-file-info"><strong>گفتگوها.csv</strong><small>خروجی ۲۴ گفتگوی اخیر</small></div>
+                    <span class="gw-tag">خروجی</span>
+                    <span class="gw-meta">۲۴ کیلوبایت · امروز</span>
+                    <span class="gw-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+                  </div>
+                  <div class="gw-row">
+                    <span class="gw-file-dot" data-tone="mint"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" /><path d="M14 3v5h5" /></svg></span>
+                    <div class="gw-file-info"><strong>قالب‌های پاسخ.json</strong><small>۱۲ قالب آمادهٔ ارسال</small></div>
+                    <span class="gw-tag">قالب</span>
+                    <span class="gw-meta">۸ کیلوبایت · دیروز</span>
+                    <span class="gw-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+                  </div>
+                  <div class="gw-row">
+                    <span class="gw-file-dot" data-tone="sky"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" /><path d="M14 3v5h5" /></svg></span>
+                    <div class="gw-file-info"><strong>مخاطبین.csv</strong><small>۴۸ مخاطب با برچسب</small></div>
+                    <span class="gw-tag">مخاطب</span>
+                    <span class="gw-meta">۱۶ کیلوبایت · دیروز</span>
+                    <span class="gw-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+                  </div>
+                  <div class="gw-row">
+                    <span class="gw-file-dot" data-tone="butter"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" /><path d="M14 3v5h5" /></svg></span>
+                    <div class="gw-file-info"><strong>پشتیبان.sql</strong><small>پشتیبان کامل دیتابیس</small></div>
+                    <span class="gw-tag">پشتیبان</span>
+                    <span class="gw-meta">۱۲۰ کیلوبایت · دوشنبه</span>
+                    <span class="gw-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+                  </div>
+                </div>
+                <label class="gw-drop" data-sq-drop>
+                  <input type="file" hidden />
+                  <span class="gw-drop-icon" aria-hidden="true">＋</span>
+                  <span>فایل را اینجا رها کن یا کلیک کن</span>
+                </label>
+                <div class="gw-drop-note">حداکثر ۵ مگابایت · فایل‌ها فقط در همین مرورگر نمایش داده می‌شوند</div>
+              </section>
+              <div class="gw-grid gw-grid-even">
+                <section class="gw-panel gw-chart">
+                  <div class="gw-panel-head">
+                    <div><strong>پیام‌ها در ۷ روز اخیر</strong><small>پاسخ‌های ارسال‌شده توسط منشی</small></div>
+                    <span class="gw-pill gw-pill-soft">۴۸۲ پیام</span>
+                  </div>
+                  <div class="gw-chart-body">
+                    <div class="gw-bars" aria-hidden="true">
+                      <span style="--h: 46%"><i>ش</i></span>
+                      <span style="--h: 62%"><i>ی</i></span>
+                      <span style="--h: 54%"><i>د</i></span>
+                      <span style="--h: 78%"><i>س</i></span>
+                      <span style="--h: 66%"><i>چ</i></span>
+                      <span style="--h: 92%" class="is-peak"><i>پ</i></span>
+                      <span style="--h: 74%"><i>ج</i></span>
+                    </div>
+                    <div class="gw-chart-foot">
+                      <span><i style="--dot: #d94f86"></i>پاسخ خودکار <b>۳۹۶</b></span>
+                      <span><i style="--dot: #cbb8fb"></i>پاسخ دستی <b>۸۶</b></span>
+                      <span>میانگین روزانه <b>۶۹</b></span>
+                    </div>
+                  </div>
+                </section>
+                <section class="gw-panel gw-activity">
+                  <div class="gw-panel-head">
+                    <div><strong>رخدادهای اخیر</strong><small>آخرین تغییرهای فضای کاری</small></div>
+                    <span class="gw-pill gw-pill-soft">زنده</span>
+                  </div>
+                  <ul class="gw-feed">
+                    <li><span class="gw-feed-dot"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-11.4 7.2L4 20l1-4.6A8 8 0 1 1 21 12z" /></svg></span><div><strong>پاسخ خودکار ارسال شد</strong><small>گفتگو با ‎@sara_k‎ · ۲ دقیقه پیش</small></div></li>
+                    <li><span class="gw-feed-dot" data-tone="lav"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 14h6l-1 8 9-12h-6z" /></svg></span><div><strong>قاعدهٔ پاسخ تازه ساخته شد</strong><small>«قیمت اشتراک» · ۱۸ دقیقه پیش</small></div></li>
+                    <li><span class="gw-feed-dot" data-tone="mint"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 13 4 4L19 7" /></svg></span><div><strong>پشتیبان خودکار ذخیره شد</strong><small>پشتیبان.sql · امروز ۰۳:۰۰</small></div></li>
+                    <li><span class="gw-feed-dot" data-tone="butter"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7 0l2-2a5 5 0 0 0-7-7l-1 1" /><path d="M14 11a5 5 0 0 0-7 0l-2 2a5 5 0 0 0 7 7l1-1" /></svg></span><div><strong>اتصال تلگرام تازه شد</strong><small>Telegram Business · دیروز</small></div></li>
+                  </ul>
+                </section>
+              </div>
+            </div>
+            <div class="gw-toast" data-sq-toast role="status" aria-live="polite"></div>
           </div>
         </div>
       </section>
@@ -513,6 +809,14 @@
         </span>
       </div>
     </footer>
+
+    <nav class="sq-dock" aria-label="دسترسی سریع">
+      <a href="#top" data-tone="peach" data-label="خانه" aria-label="خانه"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5" /><path d="M5 9.8V20h14V9.8" /><path d="M10 20v-6h4v6" /></svg></a>
+      <a href="#features" data-tone="sky" data-label="امکانات" aria-label="امکانات"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-4.2-4.2" /></svg></a>
+      <a href="#start" class="sq-dock-main" data-label="شروع" aria-label="شروع"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg></a>
+      <a href="#login" data-tone="butter" data-label="ورود" aria-label="ورود"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3" /><path d="m4 7 8 6 8-6" /></svg></a>
+      <a href="#contact" data-tone="mint" data-label="تماس" aria-label="تماس"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4" /><path d="M4 21a8 8 0 0 1 16 0" /></svg></a>
+    </nav>
 
     <script type="module" src="/src/main.js"></script>
   </body>

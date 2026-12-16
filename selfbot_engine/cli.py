@@ -3,16 +3,18 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import os
 import sys
+from pathlib import Path
 
 from telethon import events
 
 from . import __version__
 from .engine import SelfBotEngine
 from .session_store import SessionError, SessionStore
-from .settings import ConfigError, Settings
+from .settings import ConfigError, Settings, default_token_path
 from .telegram_client import build_client
-from .worker_api import WorkerApi, WorkerError
+from .worker_api import WorkerApi, WorkerError, pair_engine
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -26,6 +28,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--dry-run", action="store_true", help="بدون ارسال واقعی، فقط لاگ")
     sub.add_parser("status", help="نمایش تنظیمات (بدون رازها) و وضعیت نشست")
     sub.add_parser("logout", help="پاک‌کردن نشست ذخیره‌شده")
+    sub.add_parser("pair", help="اتصال به پنل با رمز یکبارمصرف ۲ دقیقه‌ای")
     return parser
 
 
@@ -35,6 +38,8 @@ def main(argv=None) -> int:
         format="%(asctime)s %(levelname)s %(name)s — %(message)s",
     )
     args = build_parser().parse_args(argv)
+    if args.command == "pair":
+        return pair_command()
     try:
         settings = Settings.from_env()
     except ConfigError as error:
@@ -68,6 +73,42 @@ def main(argv=None) -> int:
     except KeyboardInterrupt:
         print("\nموتور متوقف شد.")
         return 0
+
+
+def pair_command() -> int:
+    worker_url = str(os.environ.get("WORKER_URL") or "").strip().rstrip("/")
+    if not worker_url.startswith(("http://", "https://")):
+        print("WORKER_URL باید با http:// یا https:// شروع شود.", file=sys.stderr)
+        return 2
+    code = input("رمز یکبارمصرف پنل (۲ دقیقه اعتبار): ").strip()
+    if not code:
+        print("رمز خالی است.", file=sys.stderr)
+        return 2
+    try:
+        data = pair_engine(worker_url, code)
+    except WorkerError as error:
+        print(f"اتصال ناموفق: {error}", file=sys.stderr)
+        return 2
+    token = str(data.get("token") or "").strip()
+    if not token:
+        print("پنل توکن برنگرداند.", file=sys.stderr)
+        return 2
+    token_path = Path(
+        str(os.environ.get("ENGINE_TOKEN_FILE") or default_token_path())
+    ).expanduser()
+    try:
+        token_path.parent.mkdir(parents=True, exist_ok=True)
+        token_path.write_text(token, encoding="utf-8")
+        try:
+            os.chmod(token_path, 0o600)
+        except OSError:
+            pass
+    except OSError as error:
+        print(f"توکن ذخیره نشد: {error}", file=sys.stderr)
+        return 2
+    print(f"اتصال برقرار شد؛ توکن موتور در {token_path} ذخیره شد.")
+    print("اکنون `python -m selfbot_engine run` را اجرا کنید.")
+    return 0
 
 
 async def login(settings: Settings, store: SessionStore) -> int:

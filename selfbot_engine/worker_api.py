@@ -9,6 +9,39 @@ class WorkerError(RuntimeError):
     """ارتباط با پنل برقرار نشد یا پنل درخواست را رد کرد."""
 
 
+def pair_engine(
+    base_url: str,
+    code: str,
+    *,
+    client: httpx.Client | None = None,
+    timeout: float = 30.0,
+) -> dict:
+    """رمز یکبارمصرف پنل (۲ دقیقه اعتبار) را به توکن موتور تبدیل می‌کند."""
+    own_client = client is None
+    if client is None:
+        client = httpx.Client(timeout=timeout)
+    try:
+        response = client.post(
+            f"{base_url.rstrip('/')}/api/selfbot/engine/pair",
+            json={"code": str(code or "").strip()},
+        )
+        try:
+            data = response.json()
+        except ValueError:
+            data = {}
+        if response.status_code != 200 or not str(data.get("token") or "").strip():
+            message = str(data.get("message") or "").strip()
+            if response.status_code == 400:
+                raise WorkerError(message or "رمز اتصال نامعتبر یا منقضی است.")
+            raise WorkerError(message or f"پنل خطای {response.status_code} داد.")
+        return data
+    except httpx.HTTPError as error:
+        raise WorkerError("اتصال به پنل برقرار نشد.") from error
+    finally:
+        if own_client:
+            client.close()
+
+
 class WorkerApi:
     """کلاینت کوچک و هم‌زمانِ API پنل؛ موتور آن را در ترد جدا صدا می‌زند."""
 
