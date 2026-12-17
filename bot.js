@@ -2396,7 +2396,7 @@ function mediaReplyFor(settings, message) {
 async function autoRespond(
   env,
   settings,
-  { chatId, from, text, contact, businessConnectionId = null, business = null, botId = "main", token = null, message = null }
+  { chatId, from, text, contact, businessConnectionId = null, business = null, botId = "main", token = null, message = null, mainUserHint = undefined }
 ) {
   const now = Date.now();
   // Every automated answer passes the subscription gate first. An account with
@@ -2414,6 +2414,7 @@ async function autoRespond(
       botId,
       chatId,
       businessUserId: business?.user_id || business?.user_chat_id || 0,
+      mainUserHint,
     }),
     rulesQuery,
   ]);
@@ -2567,9 +2568,14 @@ async function handleBusinessMessage(env, message, settings, { botId = "main", t
   if (!connectionId || !chatId || message.from?.is_bot) return;
   // A Business update belongs to the bot it was delivered to, so replies for an
   // extra bot must use that bot's token; the main bot keeps using the env token.
-  const sendToken = token || (await botToken(env, botId));
+  // The bot token and the stored connection are independent reads; fetch both
+  // in one round-trip.
+  const [sendToken, initialConnection] = await Promise.all([
+    token || botToken(env, botId),
+    getBusinessConnectionRow(env, connectionId),
+  ]);
 
-  let connection = await getBusinessConnectionRow(env, connectionId);
+  let connection = initialConnection;
   if (!connection) {
     const fetched = await tg(
       env,
@@ -4438,12 +4444,20 @@ async function handleTelegramUpdate(env, update, ctx = {}) {
     return;
   }
 
-  let settings = await getSettingsForBot(env, botId);
   const chatId = message.chat.id;
+  // The settings read and the main-bot user lookup do not depend on each other;
+  // run them together so a message needs one round-trip fewer before replying.
+  let mainUser;
+  let settings;
   if (botId === "main") {
-    const mainUser = await mainBotUserRow(env, chatId);
+    [settings, mainUser] = await Promise.all([
+      getSettingsForBot(env, botId),
+      mainBotUserRow(env, chatId),
+    ]);
     // Reuse the row we just read instead of selecting it a second time.
     if (mainUser) settings = await getMainBotUserSettings(env, chatId, mainUser);
+  } else {
+    settings = await getSettingsForBot(env, botId);
   }
   const from = message.from || {};
   const adminId = Number(settings.admin_chat_id || 0);
@@ -4844,7 +4858,11 @@ async function handleTelegramUpdate(env, update, ctx = {}) {
   }
 
   const lockedCommands = ["/start", "/help", "/subscribe", "/redeem", "/fcoin", "/id"];
-  const subscription = await subscriptionGate(env, settings, { botId, chatId });
+  const subscription = await subscriptionGate(env, settings, {
+    botId,
+    chatId,
+    mainUserHint: botId === "main" ? mainUser : undefined,
+  });
   if (subscription.locked && !lockedCommands.includes(command)) {
     await notifyLocked(env, settings, subscription, { chatId, botId, token, message });
     return;
@@ -4862,7 +4880,16 @@ async function handleTelegramUpdate(env, update, ctx = {}) {
     return;
   }
 
-  await autoRespond(env, settings, { chatId, from, text, contact, botId, token, message });
+  await autoRespond(env, settings, {
+    chatId,
+    from,
+    text,
+    contact,
+    botId,
+    token,
+    message,
+    mainUserHint: botId === "main" ? mainUser : undefined,
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -9103,7 +9130,7 @@ async function handleVoiceCallback(env, query, ctx) {
 /* The one gate every automated answer must pass. An account that never bought a
  * panel has no customer row, so it is locked too — connecting the bot to
  * Telegram Business / Chat Automation is not a way around the subscription. */
-async function subscriptionGate(env, settings, { botId = "main", chatId = 0, businessUserId = 0 } = {}) {
+async function subscriptionGate(env, settings, { botId = "main", chatId = 0, businessUserId = 0, mainUserHint = undefined } = {}) {
   if (String(settings.subscription_enforcement || "1") !== "1") {
     return { ...unlockedState(), reason: "disabled" };
   }
@@ -9117,7 +9144,9 @@ async function subscriptionGate(env, settings, { botId = "main", chatId = 0, bus
     return { ...subscriptionState(tenant), planTitle: planOf(tenant.plan).title };
   }
 
-  const mainUser = await mainBotUserRow(env, chatId);
+  // The caller may already have read this row for the same update; reuse it
+  // instead of a second D1 round-trip (`null` means the row is known absent).
+  const mainUser = mainUserHint !== undefined ? mainUserHint : await mainBotUserRow(env, chatId);
   if (mainUser) return { ...unlockedState(), reason: "main_bot_user" };
 
   const customer =
@@ -13655,23 +13684,30 @@ export default {
       const settings = await getSettings(env);
       const maintenance = String(settings.server_maintenance || "0") === "1";
       const outboundPaused = maintenance || String(settings.server_pause_outbound || "0") === "1";
+      // Independent jobs run together so one tick finishes sooner.
+      const jobs = [];
       if (!maintenance) {
-        await processPendingBroadcasts(env);
-        await runBillingJobs(env);
-        await runFeatureJobs(env);
-        await refreshBusinessConnections(env, { notify: true });
-        await updateBioClock(env).catch(() => {});
+        jobs.push(processPendingBroadcasts(env));
+        jobs.push(runBillingJobs(env));
+        jobs.push(runFeatureJobs(env));
+        jobs.push(refreshBusinessConnections(env, { notify: true }));
+        jobs.push(updateBioClock(env).catch(() => {}));
       }
       // Replay outbound messages Telegram rejected transiently on an earlier tick.
-      if (!outboundPaused) await processOutboundRetries(env);
-      await runDailyBackup(env);
+      if (!outboundPaused) jobs.push(processOutboundRetries(env));
+      jobs.push(runDailyBackup(env));
       // Health stays on in maintenance so the panel keeps reporting live state.
-      await checkBotHealth(env).catch((error) =>
-        logAudit(env, "bot.health_failed", String(error?.message || error), "cron")
+      jobs.push(
+        checkBotHealth(env).catch((error) =>
+          logAudit(env, "bot.health_failed", String(error?.message || error), "cron")
+        )
       );
-      await checkCustomerBotsHealth(env).catch((error) =>
-        logAudit(env, "bot.customer_health_failed", String(error?.message || error), "cron")
+      jobs.push(
+        checkCustomerBotsHealth(env).catch((error) =>
+          logAudit(env, "bot.customer_health_failed", String(error?.message || error), "cron")
+        )
       );
+      await Promise.all(jobs);
       const doneAt = Date.now();
       await saveSettings(env, {
         business_checked_at: String(doneAt),

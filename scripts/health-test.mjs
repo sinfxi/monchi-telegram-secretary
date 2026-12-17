@@ -4,7 +4,7 @@
  * - cron checkBotHealth transitions ok <-> degraded.
  * - alerts respect the 30-minute cooldown.
  */
-import worker from "../bot.js";
+import worker, { clearRuntimeCaches } from "../bot.js";
 import { createEnv } from "./local-runtime.mjs";
 
 const base = "http://localhost";
@@ -94,6 +94,8 @@ async function setSetting(key, value) {
   )
     .bind(key, String(value), Date.now())
     .run();
+  // Written behind the worker's back, so wait out its short settings memo (100ms).
+  await new Promise((resolve) => setTimeout(resolve, 150));
 }
 
 console.log("منشی — health guardian regression test\n");
@@ -158,7 +160,8 @@ check("recovery alert is success", /✅/.test(sentMessages[sentMessages.length -
 await setSetting("main_bot_token", "");
 const originalEnvToken = env.TELEGRAM_BOT_TOKEN;
 env.TELEGRAM_BOT_TOKEN = "";
-// bust token cache by saving a setting (clears caches)
+// bust the token cache the same way an admin save would
+await clearRuntimeCaches(env);
 await setSetting("bot_health_status", "ok");
 await runCron();
 h = await healthz();
