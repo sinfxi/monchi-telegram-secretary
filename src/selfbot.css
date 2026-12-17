@@ -1,3 +1,12 @@
+@font-face {
+  font-family: "Vazirmatn";
+  src: url("/fonts/Vazirmatn-VF.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+  font-style: normal;
+  font-optical-sizing: auto;
+}
+
 :root {
   --sb-ink: #f6e9f3;
   --sb-muted: #b9a2b8;

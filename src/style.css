@@ -1,3 +1,13 @@
+/* Vazirmatn — variable (all weights 100–900) */
+@font-face {
+  font-family: "Vazirmatn";
+  src: url("/fonts/Vazirmatn-VF.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+  font-style: normal;
+  font-optical-sizing: auto;
+}
+/* Vazirmatn — static fallbacks for older browsers */
 @font-face {
   font-family: "Vazirmatn";
   src: url("/fonts/Vazirmatn-Regular.woff2") format("woff2");
@@ -19,8 +29,28 @@
   font-display: swap;
   font-style: normal;
 }
+/* Estedad — modern geometric display (variable 100–900) */
+@font-face {
+  font-family: "Estedad";
+  src: url("/fonts/Estedad-VF.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+  font-style: normal;
+  font-optical-sizing: auto;
+}
+/* Lalezar — loud friendly display accent */
+@font-face {
+  font-family: "Lalezar";
+  src: url("/fonts/Lalezar-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+  font-style: normal;
+}
 
 :root {
+  --font-body: "Vazirmatn", "Segoe UI", Tahoma, system-ui, sans-serif;
+  --font-display: "Estedad", "Vazirmatn", "Segoe UI", Tahoma, system-ui, sans-serif;
+  --font-accent: "Lalezar", "Estedad", "Vazirmatn", "Segoe UI", Tahoma, system-ui, sans-serif;
   --paper-2: rgba(255, 255, 255, 0.58);
   --ink: #1f2c23;
   --ink-soft: #46584a;
@@ -59,9 +89,13 @@ body {
     linear-gradient(155deg, #faf6ef 0%, #eef5ed 48%, #f7efe7 100%);
   background-attachment: fixed;
   color: var(--ink);
-  font-family: "Vazirmatn", "Segoe UI", Tahoma, system-ui, sans-serif;
+  font-family: var(--font-body);
   font-size: 16px;
   line-height: 1.9;
+  font-feature-settings: "ss01", "ss02", "calt", "liga", "kern";
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
   overflow-x: hidden;
   perspective: 1000px;
 }
@@ -80,12 +114,20 @@ a {
 h1,
 h2,
 h3,
-h4,
+h4 {
+  margin: 0;
+  font-family: var(--font-display);
+  line-height: 1.2;
+  font-weight: 800;
+  letter-spacing: -0.025em;
+  text-wrap: balance;
+}
+
 p {
   margin: 0;
-  line-height: 1.45;
-  font-weight: 800;
-  letter-spacing: -0.01em;
+  font-family: var(--font-body);
+  line-height: 1.9;
+  font-weight: 400;
 }
 
 ul,
@@ -473,7 +515,7 @@ ol {
 .hero h1 {
   margin-top: 20px;
   font-size: clamp(2.35rem, 4.8vw, 4rem);
-  line-height: 1.22;
+  line-height: 1.32;
   letter-spacing: -0.035em;
   text-wrap: balance;
 }
@@ -482,6 +524,13 @@ ol {
   background: linear-gradient(transparent 64%, #dbe7d1 64%);
   padding-inline: 0;
   color: var(--sage-dark);
+  font-family: var(--font-accent);
+  font-weight: 400;
+  font-size: 0.82em;
+  line-height: 1;
+  vertical-align: -0.06em;
+  letter-spacing: 0;
+  display: inline-block;
 }
 
 @supports (background-clip: text) or (-webkit-background-clip: text) {
