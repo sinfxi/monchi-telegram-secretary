@@ -6156,6 +6156,17 @@ async function adminDeleteRule(request, env, id) {
   return { ok: true };
 }
 
+async function isCustomerBotContact(env, botId) {
+  const id = String(botId || "main");
+  if (id === "main") return false;
+  try {
+    const row = await env.DB.prepare("SELECT customer_id FROM bots WHERE id = ?").bind(id).first();
+    return Number(row?.customer_id || 0) > 0;
+  } catch {
+    return false;
+  }
+}
+
 async function adminConversations(env, url) {
   const search = (url.searchParams.get("q") || "").trim().slice(0, 60);
   const pattern = `%${search.replace(/[%_]/g, "")}%`;
@@ -6166,6 +6177,7 @@ async function adminConversations(env, url) {
        (SELECT created_at FROM messages m WHERE m.chat_id = c.chat_id ORDER BY m.id DESC LIMIT 1) AS last_at
      FROM contacts c
      WHERE (? = '%%' OR c.first_name LIKE ? OR c.last_name LIKE ? OR c.username LIKE ? OR CAST(c.chat_id AS TEXT) LIKE ?)
+       AND COALESCE(c.bot_id, 'main') NOT IN (SELECT id FROM bots WHERE customer_id > 0)
      ORDER BY c.last_seen DESC
      LIMIT 200`
   )
@@ -6193,6 +6205,7 @@ async function adminMessages(env, chatId) {
     .bind(chatId)
     .first();
   if (!contact) throw new ApiError(404, "مخاطب پیدا نشد.");
+  if (await isCustomerBotContact(env, contact.bot_id)) throw new ApiError(404, "مخاطب پیدا نشد.");
   const { results } = await env.DB.prepare(
     "SELECT id, direction, text, status, rule_id, bot_id, media_type, media_file_id, media_mime, media_name, created_at FROM messages WHERE chat_id = ? ORDER BY id DESC LIMIT 300"
   )
@@ -6235,11 +6248,12 @@ async function adminReply(request, env, chatId) {
     mediaType = body?.mediaType ? String(body.mediaType).trim() : null;
   }
   const contact = await env.DB.prepare(
-    "SELECT chat_id, business_connection_id FROM contacts WHERE chat_id = ?"
+    "SELECT chat_id, business_connection_id, bot_id FROM contacts WHERE chat_id = ?"
   )
     .bind(chatId)
     .first();
   if (!contact) throw new ApiError(404, "مخاطب پیدا نشد.");
+  if (await isCustomerBotContact(env, contact.bot_id)) throw new ApiError(404, "مخاطب پیدا نشد.");
   const businessConnectionId = contact.business_connection_id || null;
   if (businessConnectionId) {
     const connection = await getBusinessConnectionRow(env, businessConnectionId);
