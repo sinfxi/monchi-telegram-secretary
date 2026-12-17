@@ -360,8 +360,8 @@ function applyRole() {
   $$("[data-page='customers']").forEach((page) => page.classList.toggle("hidden", !admin));
   $$("[data-page='receipts']").forEach((page) => page.classList.toggle("hidden", !admin));
   $$("[data-page='botusers']").forEach((page) => page.classList.toggle("hidden", !admin));
-  $("[data-page='site']").forEach((page) => page.classList.toggle("hidden", !admin));
-  $("[data-page='server']").forEach((page) => page.classList.toggle("hidden", !admin));
+  $$("[data-page='site']").forEach((page) => page.classList.toggle("hidden", !admin));
+  $$("[data-page='server']").forEach((page) => page.classList.toggle("hidden", !admin));
   $("#mainUsersCard")?.classList.toggle("hidden", !admin);
   if (!admin && ["site", "customers", "receipts", "botusers", "server"].includes(state.view)) switchView("dashboard");
 }
