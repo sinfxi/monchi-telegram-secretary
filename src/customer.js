@@ -573,10 +573,14 @@ function renderBots() {
               : bot.status === "disabled"
                 ? "خاموش"
                 : "نیازمند اتصال";
+        const businessText = bot.businessConnected
+          ? `حساب Business متصل: ${esc(bot.businessName || "متصل")}`
+          : "حساب Business وصل نشده · برای اتصال، لینک «اتصال حساب تلگرام» را باز کنید و در Settings → Chat Automation همین ربات را اضافه کنید.";
         return `<div class="bot-row">
-          <div class="bot-body"><strong dir="ltr">${esc(botLabel(bot))}</strong><small>${bot.tokenInvalid ? "توکن را از BotFather دوباره بگیرید و ربات را حذف/دوباره اضافه کنید." : stateText}${bot.status === "online" ? " · آنلاین" : ""}</small></div>
-          <span class="badge ${bot.webhookRemote ? "ok" : bot.tokenInvalid || bot.webhookStale ? "warn" : bot.webhookConfigured ? "ok" : ""}">${bot.webhookRemote ? "نسخهٔ اصلی" : bot.tokenInvalid ? "نامعتبر" : bot.webhookConfigured ? "متصل" : "بررسی"}</span>
+          <div class="bot-body"><strong dir="ltr">${esc(botLabel(bot))}</strong><small>${bot.tokenInvalid ? "توکن را از BotFather دوباره بگیرید و ربات را حذف/دوباره اضافه کنید." : stateText}${bot.status === "online" ? " · آنلاین" : ""}</small><small>${businessText}</small></div>
+          <span class="badge ${bot.businessConnected ? "ok" : bot.webhookRemote ? "ok" : bot.tokenInvalid || bot.webhookStale ? "warn" : bot.webhookConfigured ? "ok" : ""}">${bot.businessConnected ? "Business متصل" : bot.webhookRemote ? "نسخهٔ اصلی" : bot.tokenInvalid ? "نامعتبر" : bot.webhookConfigured ? "متصل" : "بررسی"}</span>
           <div class="inline-actions">
+            ${bot.telegramLink ? `<a class="btn btn-soft" href="${esc(bot.telegramLink)}" target="_blank" rel="noopener">اتصال حساب تلگرام</a>` : ""}
             <button class="btn btn-soft" type="button" data-bot-action="connect" data-bot-id="${esc(bot.id)}">اتصال دوباره</button>
             <button class="btn btn-ghost" type="button" data-bot-action="disable" data-bot-id="${esc(bot.id)}">خاموش</button>
             <button class="btn btn-ghost" type="button" data-bot-action="remove" data-bot-id="${esc(bot.id)}">حذف</button>
@@ -666,6 +670,8 @@ async function loadSettings() {
   if ($("#setTtsStyle")) $("#setTtsStyle").value = settings.tts_style || "friendly";
   if ($("#setTtsVoice")) $("#setTtsVoice").value = settings.tts_voice || "en-US-AvaMultilingualNeural";
   $("#setAck").value = settings.ack_message || "";
+  if ($("#setReceipt")) $("#setReceipt").value = settings.billing_receipt || "";
+  if ($("#setReceiptFail")) $("#setReceiptFail").value = settings.billing_receipt_fail || "";
   $("#setAway").value = settings.away_message || "";
   renderHours(settings.work_hours);
 }
@@ -727,6 +733,8 @@ $("#settingsForm").addEventListener("submit", (event) => {
         tts_speed: $("#setTtsSpeed")?.value || "0",
         tts_style: $("#setTtsStyle")?.value || "friendly",
         ack_message: $("#setAck").value,
+        billing_receipt: $("#setReceipt")?.value || "",
+        billing_receipt_fail: $("#setReceiptFail")?.value || "",
         away_message: $("#setAway").value,
         work_hours: collectHours(),
       },

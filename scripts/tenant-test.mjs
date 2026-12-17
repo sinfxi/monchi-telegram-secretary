@@ -176,6 +176,8 @@ check("مخاطب ربات اول به همان ربات نسبت داده شد�
 check("مخاطب ربات دوم به همان ربات نسبت داده شده", contactB?.bot_id === botB.id, String(contactB?.bot_id));
 
 /* Business updates for an extra bot must use that bot's token too */
+// Only the Telegram account linked to the bot may connect it to Business.
+await env.DB.prepare("UPDATE bots SET owner_telegram_id = 9 WHERE id = ?").bind(botB.id).run();
 const now = Math.floor(Date.now() / 1000);
 await call(botB.webhook, {
   method: "POST",

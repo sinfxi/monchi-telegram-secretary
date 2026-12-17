@@ -345,11 +345,12 @@ const SCHEMA = [
     updated_at INTEGER NOT NULL
   )`,
   `CREATE TABLE IF NOT EXISTS contacts (
-    chat_id INTEGER PRIMARY KEY,
+    chat_id INTEGER NOT NULL,
+    bot_id TEXT NOT NULL DEFAULT 'main',
+    business_connection_id TEXT NOT NULL DEFAULT '',
     username TEXT,
     first_name TEXT,
     last_name TEXT,
-    business_connection_id TEXT,
     msg_count INTEGER NOT NULL DEFAULT 0,
     unread INTEGER NOT NULL DEFAULT 0,
     blocked INTEGER NOT NULL DEFAULT 0,
@@ -358,8 +359,9 @@ const SCHEMA = [
     first_seen INTEGER NOT NULL,
     last_seen INTEGER NOT NULL,
     avatar_file_id TEXT NOT NULL DEFAULT '',
-    avatar_at INTEGER NOT NULL DEFAULT 0
-  )`,
+    avatar_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (chat_id, bot_id, business_connection_id)
+  ) WITHOUT ROWID`,
   `CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     chat_id INTEGER NOT NULL,
@@ -391,6 +393,7 @@ const SCHEMA = [
     user_name TEXT,
     username TEXT,
     bot_id TEXT NOT NULL DEFAULT 'main',
+    customer_id INTEGER NOT NULL DEFAULT 0,
     is_enabled INTEGER NOT NULL DEFAULT 1,
     can_reply INTEGER NOT NULL DEFAULT 0,
     rights_json TEXT NOT NULL DEFAULT '{}',
@@ -481,6 +484,8 @@ const SCHEMA = [
     status TEXT NOT NULL DEFAULT 'offline',
     last_error TEXT NOT NULL DEFAULT '',
     hook_secret TEXT NOT NULL,
+    connect_code TEXT NOT NULL DEFAULT '',
+    owner_telegram_id INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   )`,
@@ -729,6 +734,7 @@ async function ensureSchema(env) {
       await ensureGiftCodeShape(env);
       await ensureCoinBalanceShape(env);
       await ensureWelcomeMessageShape(env);
+      await ensureContactShape(env);
       // One PRAGMA per table instead of one per column: a cold isolate repairs
       // the schema in a couple of round-trips, not thirty.
       await ensureColumns(env, {
@@ -752,12 +758,15 @@ async function ensureSchema(env) {
         ],
         business_connections: [
           ["bot_id", "TEXT NOT NULL DEFAULT 'main'"],
+          ["customer_id", "INTEGER NOT NULL DEFAULT 0"],
           ["last_checked_at", "INTEGER NOT NULL DEFAULT 0"],
           ["check_error", "TEXT NOT NULL DEFAULT ''"],
         ],
         bots: [
           ["customer_id", "INTEGER NOT NULL DEFAULT 0"],
           ["health_alerted_at", "INTEGER NOT NULL DEFAULT 0"],
+          ["connect_code", "TEXT NOT NULL DEFAULT ''"],
+          ["owner_telegram_id", "INTEGER NOT NULL DEFAULT 0"],
         ],
         customers: [
           ["telegram_chat_id", "TEXT NOT NULL DEFAULT ''"],
@@ -855,6 +864,93 @@ async function ensureColumn(env, table, column, type) {
 
 // Same check for a group of columns: every table's PRAGMA runs in parallel and
 // all missing columns are added in one batch. Used by ensureSchema on cold start.
+
+async function ensureContactShape(env) {
+  const { results } = await env.DB.prepare("PRAGMA table_info(contacts)").all();
+  const columns = new Set((results || []).map((row) => row.name));
+  if (!columns.size) return;
+  const pkCols = (results || []).filter((row) => Number(row.pk || 0) > 0).map((row) => row.name);
+  if (pkCols.includes("bot_id") && pkCols.includes("business_connection_id")) return;
+  const legacy = `contacts_legacy_${new Date().toISOString().slice(0, 10).replace(/-/g, "")}`;
+  try {
+    await env.DB.prepare(`ALTER TABLE contacts RENAME TO ${legacy}`).run();
+  } catch {
+    /* already renamed by an earlier run */
+  }
+  await env.DB.prepare(
+    `CREATE TABLE IF NOT EXISTS contacts (
+      chat_id INTEGER NOT NULL,
+      bot_id TEXT NOT NULL DEFAULT 'main',
+      business_connection_id TEXT NOT NULL DEFAULT '',
+      username TEXT,
+      first_name TEXT,
+      last_name TEXT,
+      msg_count INTEGER NOT NULL DEFAULT 0,
+      unread INTEGER NOT NULL DEFAULT 0,
+      blocked INTEGER NOT NULL DEFAULT 0,
+      last_away_at INTEGER NOT NULL DEFAULT 0,
+      last_ack_at INTEGER NOT NULL DEFAULT 0,
+      first_seen INTEGER NOT NULL,
+      last_seen INTEGER NOT NULL,
+      avatar_file_id TEXT NOT NULL DEFAULT '',
+      avatar_at INTEGER NOT NULL DEFAULT 0,
+      tags TEXT NOT NULL DEFAULT '',
+      note TEXT NOT NULL DEFAULT '',
+      last_media_at INTEGER NOT NULL DEFAULT 0,
+      last_followup_at INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (chat_id, bot_id, business_connection_id)
+    ) WITHOUT ROWID`
+  ).run();
+  const has = (name) => columns.has(name);
+  const pick = (name, fallback) => (has(name) ? name : fallback);
+  const botExpr = has("bot_id") ? "COALESCE(NULLIF(bot_id, ''), 'main')" : "'main'";
+  const businessExpr = has("business_connection_id") ? "COALESCE(business_connection_id, '')" : "''";
+  const msgExpr = has("msg_count") ? "COALESCE(msg_count, 0)" : "0";
+  const unreadExpr = has("unread") ? "COALESCE(unread, 0)" : "0";
+  const blockedExpr = has("blocked") ? "COALESCE(blocked, 0)" : "0";
+  const awayExpr = has("last_away_at") ? "COALESCE(last_away_at, 0)" : "0";
+  const ackExpr = has("last_ack_at") ? "COALESCE(last_ack_at, 0)" : "0";
+  const firstSeenExpr = has("first_seen") ? "COALESCE(first_seen, 0)" : "0";
+  const lastSeenExpr = has("last_seen") ? "COALESCE(last_seen, 0)" : "0";
+  const avatarFileExpr = has("avatar_file_id") ? "COALESCE(avatar_file_id, '')" : "''";
+  const avatarAtExpr = has("avatar_at") ? "COALESCE(avatar_at, 0)" : "0";
+  const tagsExpr = has("tags") ? "COALESCE(tags, '')" : "''";
+  const noteExpr = has("note") ? "COALESCE(note, '')" : "''";
+  const mediaExpr = has("last_media_at") ? "COALESCE(last_media_at, 0)" : "0";
+  const followupExpr = has("last_followup_at") ? "COALESCE(last_followup_at, 0)" : "0";
+  try {
+    await env.DB.prepare(
+      `INSERT INTO contacts(
+         chat_id, bot_id, business_connection_id, username, first_name, last_name,
+         msg_count, unread, blocked, last_away_at, last_ack_at, first_seen, last_seen,
+         avatar_file_id, avatar_at, tags, note, last_media_at, last_followup_at
+       )
+       SELECT chat_id,
+              ${botExpr},
+              ${businessExpr},
+              ${pick("username", "NULL")},
+              ${pick("first_name", "NULL")},
+              ${pick("last_name", "NULL")},
+              ${msgExpr},
+              ${unreadExpr},
+              ${blockedExpr},
+              ${awayExpr},
+              ${ackExpr},
+              ${firstSeenExpr},
+              ${lastSeenExpr},
+              ${avatarFileExpr},
+              ${avatarAtExpr},
+              ${tagsExpr},
+              ${noteExpr},
+              ${mediaExpr},
+              ${followupExpr}
+       FROM ${legacy}`
+    ).run();
+  } catch (e) {
+    console.error("ensureContactShape insert failed:", e?.message || e);
+  }
+}
+
 async function ensureColumns(env, specs) {
   const tables = Object.keys(specs);
   const infos = await Promise.all(
@@ -1328,8 +1424,9 @@ async function getCacheEpoch(env) {
 
 async function resolveMainBotToken(env) {
   const now = Date.now();
-  if (botTokenCache && botTokenCache.db === env.DB && now - botTokenCache.at < BOT_TOKEN_CACHE_TTL_MS) {
-    if (botTokenCache.epoch === (await getCacheEpoch(env))) return botTokenCache.value;
+  const cachedToken = botTokenCache;
+  if (cachedToken && cachedToken.db === env.DB && now - cachedToken.at < BOT_TOKEN_CACHE_TTL_MS) {
+    if (cachedToken.epoch === (await getCacheEpoch(env))) return cachedToken.value;
   }
   let token = "";
   try {
@@ -1355,8 +1452,9 @@ function clearSettingsMemo() {
 
 async function getSettings(env) {
   const now = Date.now();
-  if (settingsMemo.db === env.DB && settingsMemo.value && now - settingsMemo.at < SETTINGS_MEMO_MS) {
-    return { ...settingsMemo.value };
+  const memo = settingsMemo;
+  if (memo.db === env.DB && memo.value && now - memo.at < SETTINGS_MEMO_MS) {
+    return { ...memo.value };
   }
   const { results } = await env.DB.prepare("SELECT key, value FROM settings").all();
   const settings = { ...DEFAULTS };
@@ -1371,8 +1469,9 @@ async function getSettings(env) {
 // it, so the panel is never served a stale value after a change.
 async function getSettingsCached(env) {
   const now = Date.now();
-  if (settingsCache && settingsCache.db === env.DB && now - settingsCache.at < SETTINGS_CACHE_TTL_MS) {
-    if (settingsCache.epoch === (await getCacheEpoch(env))) return { ...settingsCache.value };
+  const cachedSettings = settingsCache;
+  if (cachedSettings && cachedSettings.db === env.DB && now - cachedSettings.at < SETTINGS_CACHE_TTL_MS) {
+    if (cachedSettings.epoch === (await getCacheEpoch(env))) return { ...cachedSettings.value };
   }
   const settings = await getSettings(env);
   settingsCache = { db: env.DB, at: now, value: settings, epoch: await getCacheEpoch(env) };
@@ -1441,6 +1540,8 @@ const CUSTOMER_SETTING_KEYS = [
   "bot_commands",
   "concise_mode",
   "typing_indicator",
+  "billing_receipt",
+  "billing_receipt_fail",
 ];
 
 async function getSettingsForBot(env, botId = "main") {
@@ -1959,7 +2060,7 @@ async function getBusinessConnectionRow(env, id) {
   return env.DB.prepare("SELECT * FROM business_connections WHERE id = ?").bind(id).first();
 }
 
-async function saveBusinessConnection(env, connection, botId = "main") {
+async function saveBusinessConnection(env, connection, botId = "main", ownerCustomerId = 0) {
   const id = String(connection?.id || "").trim().slice(0, 200);
   if (!id) return null;
   const user = connection.user || {};
@@ -1974,10 +2075,11 @@ async function saveBusinessConnection(env, connection, botId = "main") {
 
   await env.DB.prepare(
     `INSERT INTO business_connections(
-       id, bot_id, user_id, user_chat_id, user_name, username, is_enabled, can_reply, rights_json, connected_at, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       id, bot_id, customer_id, user_id, user_chat_id, user_name, username, is_enabled, can_reply, rights_json, connected_at, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
        bot_id = CASE WHEN excluded.bot_id = 'main' THEN business_connections.bot_id ELSE excluded.bot_id END,
+       customer_id = CASE WHEN excluded.customer_id > 0 THEN excluded.customer_id ELSE business_connections.customer_id END,
        user_id = CASE WHEN excluded.user_id > 0 THEN excluded.user_id ELSE business_connections.user_id END,
        user_chat_id = COALESCE(excluded.user_chat_id, business_connections.user_chat_id),
        user_name = COALESCE(NULLIF(excluded.user_name, ''), business_connections.user_name),
@@ -1990,6 +2092,7 @@ async function saveBusinessConnection(env, connection, botId = "main") {
     .bind(
       id,
       String(botId || "main"),
+      Number(ownerCustomerId || 0),
       Number(user.id || 0),
       Number(connection.user_chat_id || 0) || null,
       name || null,
@@ -2005,10 +2108,44 @@ async function saveBusinessConnection(env, connection, botId = "main") {
   return getBusinessConnectionRow(env, id);
 }
 
+async function connectionOwnerCustomerId(env, connection, botId = "main") {
+  if (botId !== "main") {
+    const bot = await env.DB.prepare("SELECT customer_id FROM bots WHERE id = ?")
+      .bind(botId)
+      .first();
+    return Number(bot?.customer_id || 0);
+  }
+  const uid = Number(connection?.user?.id || connection?.user_id || 0);
+  if (!uid) return 0;
+  const customer = await env.DB.prepare(
+    "SELECT id FROM customers WHERE CAST(telegram_chat_id AS TEXT) = ? AND telegram_chat_id != '' ORDER BY CASE WHEN status = 'active' THEN 0 ELSE 1 END, id ASC LIMIT 1"
+  )
+    .bind(String(uid))
+    .first();
+  return Number(customer?.id || 0);
+}
+
 async function handleBusinessConnection(env, connection, botId = "main") {
   if (!connection?.id) return;
+  let ownerCustomerId = 0;
+  if (botId !== "main") {
+    const bot = await env.DB.prepare("SELECT id, customer_id, owner_telegram_id FROM bots WHERE id = ?")
+      .bind(botId)
+      .first();
+    if (!bot) return;
+    const connUser = Number(connection.user?.id || 0);
+    const owner = Number(bot.owner_telegram_id || 0);
+    // Only the Telegram account the panel linked to this bot may connect it.
+    if (owner <= 0 || !connUser || connUser !== owner) {
+      await logAudit(env, "business.rejected", `bot=${botId} user=${connUser}`, "telegram");
+      return;
+    }
+    ownerCustomerId = Number(bot.customer_id || 0);
+  } else {
+    ownerCustomerId = await connectionOwnerCustomerId(env, connection, botId);
+  }
   const existing = await getBusinessConnectionRow(env, connection.id);
-  const saved = await saveBusinessConnection(env, connection, botId);
+  const saved = await saveBusinessConnection(env, connection, botId, ownerCustomerId);
   const enabled = Number(saved?.is_enabled) === 1;
   const label =
     [saved?.user_name, saved?.username ? `@${saved.username}` : ""].filter(Boolean).join(" ") ||
@@ -2038,15 +2175,13 @@ async function upsertContact(env, chatId, profile, incoming, businessConnectionI
   // need a follow-up SELECT before deciding how to reply.
   return env.DB.prepare(
     `INSERT INTO contacts(
-       chat_id, username, first_name, last_name, business_connection_id, bot_id,
+       chat_id, bot_id, business_connection_id, username, first_name, last_name,
        msg_count, unread, first_seen, last_seen
      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT(chat_id) DO UPDATE SET
+     ON CONFLICT(chat_id, bot_id, business_connection_id) DO UPDATE SET
        username = COALESCE(excluded.username, contacts.username),
        first_name = COALESCE(excluded.first_name, contacts.first_name),
        last_name = COALESCE(excluded.last_name, contacts.last_name),
-       business_connection_id = COALESCE(excluded.business_connection_id, contacts.business_connection_id),
-       bot_id = excluded.bot_id,
        last_seen = excluded.last_seen,
        msg_count = contacts.msg_count + excluded.msg_count,
        unread = contacts.unread + excluded.unread
@@ -2054,11 +2189,11 @@ async function upsertContact(env, chatId, profile, incoming, businessConnectionI
   )
     .bind(
       chatId,
+      botId,
+      String(businessConnectionId || ""),
       profile?.username || null,
       profile?.first_name || null,
       profile?.last_name || null,
-      businessConnectionId,
-      botId,
       incoming ? 1 : 0,
       incoming ? 1 : 0,
       now,
@@ -2506,8 +2641,8 @@ async function autoRespond(
     if ((away || holiday || !open) && settings.feature_work_hours === "1") {
       if (now - Number(contact.last_away_at || 0) > 6 * 3600_000) {
         await send(settings.away_message, "auto");
-        await env.DB.prepare("UPDATE contacts SET last_away_at = ? WHERE chat_id = ?")
-          .bind(now, chatId)
+        await env.DB.prepare("UPDATE contacts SET last_away_at = ? WHERE chat_id = ? AND bot_id = ? AND business_connection_id = ?")
+          .bind(now, chatId, contact.bot_id, String(contact.business_connection_id || ""))
           .run();
       }
     } else if (now - Number(contact.last_ack_at || 0) > 12 * 3600_000) {
@@ -2527,7 +2662,7 @@ async function autoRespond(
   if (mediaReply) {
     await send(mediaReply, "auto");
     await Promise.all([
-      env.DB.prepare("UPDATE contacts SET last_media_at = ? WHERE chat_id = ?").bind(now, chatId).run(),
+      env.DB.prepare("UPDATE contacts SET last_media_at = ? WHERE chat_id = ? AND bot_id = ? AND business_connection_id = ?").bind(now, chatId, contact.bot_id, String(contact.business_connection_id || "")).run(),
       notifyAdmin(env, settings, from, chatId, text, { business, message, botId, token }),
     ]);
     return;
@@ -2790,73 +2925,83 @@ async function refreshBusinessConnections(env, { notify = false } = {}) {
   const errors = [];
   let changed = 0;
 
-  for (const row of rows) {
-    const botId = String(row.bot_id || "main");
-    const token = await botToken(env, botId);
-    if (botId === "main" && !(await resolveMainBotToken(env))) {
-      errors.push({ id: row.id, error: "TELEGRAM_BOT_TOKEN تنظیم نشده است." });
-      continue;
-    }
-    if (botId !== "main" && !token) {
-      errors.push({ id: row.id, error: "توکن این ربات قابل خواندن نیست." });
-      continue;
-    }
-    const fetched = await tg(
-      env,
-      "getBusinessConnection",
-      { business_connection_id: row.id },
-      token
-    );
-    if (!fetched.ok || !fetched.result) {
-      const message = String(fetched.description || "بررسی ناموفق بود.").slice(0, 300);
-      errors.push({ id: row.id, error: message });
-      await env.DB.prepare(
-        "UPDATE business_connections SET last_checked_at = ?, check_error = ? WHERE id = ?"
-      )
-        .bind(Date.now(), message, row.id)
-        .run();
-      continue;
-    }
+  // Each connection is an independent Telegram call. Check them together so
+  // the sweep lasts one round-trip instead of one per account.
+  const outcomes = await Promise.all(
+    rows.map(async (row) => {
+      try {
+        const botId = String(row.bot_id || "main");
+        const token = await botToken(env, botId);
+        if (botId === "main" && !(await resolveMainBotToken(env))) {
+          return { error: { id: row.id, error: "TELEGRAM_BOT_TOKEN تنظیم نشده است." } };
+        }
+        if (botId !== "main" && !token) {
+          return { error: { id: row.id, error: "توکن این ربات قابل خواندن نیست." } };
+        }
+        const fetched = await tg(
+          env,
+          "getBusinessConnection",
+          { business_connection_id: row.id },
+          token
+        );
+        if (!fetched.ok || !fetched.result) {
+          const message = String(fetched.description || "بررسی ناموفق بود.").slice(0, 300);
+          await env.DB.prepare(
+            "UPDATE business_connections SET last_checked_at = ?, check_error = ? WHERE id = ?"
+          )
+            .bind(Date.now(), message, row.id)
+            .run();
+          return { error: { id: row.id, error: message } };
+        }
 
-    const before = {
-      enabled: Number(row.is_enabled) === 1,
-      canReply: Number(row.can_reply) === 1,
-    };
-    const saved = await saveBusinessConnection(env, { ...fetched.result, id: row.id }, botId);
-    const after = {
-      enabled: Number(saved?.is_enabled) === 1,
-      canReply: Number(saved?.can_reply) === 1,
-    };
-    await env.DB.prepare(
-      "UPDATE business_connections SET last_checked_at = ?, check_error = '' WHERE id = ?"
-    )
-      .bind(Date.now(), row.id)
-      .run();
-    if (before.enabled === after.enabled && before.canReply === after.canReply) continue;
+        const before = {
+          enabled: Number(row.is_enabled) === 1,
+          canReply: Number(row.can_reply) === 1,
+        };
+        const ownerCustomerId = await connectionOwnerCustomerId(env, fetched.result, botId);
+        const saved = await saveBusinessConnection(env, { ...fetched.result, id: row.id }, botId, ownerCustomerId);
+        const after = {
+          enabled: Number(saved?.is_enabled) === 1,
+          canReply: Number(saved?.can_reply) === 1,
+        };
+        await env.DB.prepare(
+          "UPDATE business_connections SET last_checked_at = ?, check_error = '' WHERE id = ?"
+        )
+          .bind(Date.now(), row.id)
+          .run();
+        if (before.enabled === after.enabled && before.canReply === after.canReply) return {};
 
-    changed += 1;
-    const label = saved?.user_name || saved?.username || row.id;
-    await logAudit(
-      env,
-      after.enabled ? "business.connected" : "business.disabled",
-      `checked:${label}`,
-      notify ? "cron" : "panel"
-    );
-    const adminId = Number(settings?.admin_chat_id || 0);
-    if (notify && adminId && (!after.enabled || !after.canReply)) {
-      await tg(
-        env,
-        "sendMessage",
-        {
-          chat_id: adminId,
-          text:
-            `⚠️ ${after.enabled ? "اجازهٔ پاسخ‌دادن به پیام‌ها گرفته شد." : "اتصال Business قطع شد."}\n\n` +
-            "منشی دیگر نمی‌تواند از حساب شما پاسخ بدهد. در تلگرام → Chat Automation دوباره وصل کنید.",
-          link_preview_options: { is_disabled: true },
-        },
-        token
-      );
-    }
+        const label = saved?.user_name || saved?.username || row.id;
+        await logAudit(
+          env,
+          after.enabled ? "business.connected" : "business.disabled",
+          `checked:${label}`,
+          notify ? "cron" : "panel"
+        );
+        const adminId = Number(settings?.admin_chat_id || 0);
+        if (notify && adminId && (!after.enabled || !after.canReply)) {
+          await tg(
+            env,
+            "sendMessage",
+            {
+              chat_id: adminId,
+              text:
+                `⚠️ ${after.enabled ? "اجازهٔ پاسخ‌دادن به پیام‌ها گرفته شد." : "اتصال Business قطع شد."}\n\n` +
+                "منشی دیگر نمی‌تواند از حساب شما پاسخ بدهد. در تلگرام → Chat Automation دوباره وصل کنید.",
+              link_preview_options: { is_disabled: true },
+            },
+            token
+          );
+        }
+        return { changed: 1 };
+      } catch (error) {
+        return { error: { id: row.id, error: String(error?.message || error).slice(0, 300) } };
+      }
+    })
+  );
+  for (const outcome of outcomes) {
+    if (outcome.error) errors.push(outcome.error);
+    else changed += Number(outcome.changed || 0);
   }
 
   await saveSettings(env, { business_checked_at: String(Date.now()) });
@@ -2954,8 +3099,8 @@ async function handleAdminMessage(env, settings, message, text, ctx = {}) {
         break;
       }
       const targetId = Number(target);
-      const exists = await env.DB.prepare("SELECT chat_id FROM contacts WHERE chat_id = ?")
-        .bind(targetId)
+      const exists = await env.DB.prepare("SELECT chat_id FROM contacts WHERE chat_id = ? AND bot_id = ?")
+        .bind(targetId, botId)
         .first();
       // Blocking an unknown id is useful (a stranger writing to you); the other
       // commands only apply to contacts that already exist.
@@ -2966,7 +3111,7 @@ async function handleAdminMessage(env, settings, message, text, ctx = {}) {
       if (!exists) await upsertContact(env, targetId, { first_name: `کاربر ${targetId}` }, false, null, botId);
       const column = command === "/block" || command === "/unblock" ? "blocked" : "approved";
       const value = command === "/block" || command === "/approve" ? 1 : 0;
-      await env.DB.prepare(`UPDATE contacts SET ${column} = ? WHERE chat_id = ?`).bind(value, targetId).run();
+      await env.DB.prepare(`UPDATE contacts SET ${column} = ? WHERE chat_id = ? AND bot_id = ? AND business_connection_id = ''`).bind(value, targetId, botId).run();
       await logAudit(env, "bot.command", `${command} ${targetId}`, "telegram");
       reply = {
         "/block": `⛔️ ${target} مسدود شد؛ دیگر پاسخ نمی‌گیرد.`,
@@ -2980,7 +3125,7 @@ async function handleAdminMessage(env, settings, message, text, ctx = {}) {
       const { results } = await env.DB.prepare(
         `SELECT m.chat_id, m.text, m.media_type, m.created_at,
                 COALESCE(NULLIF(c.first_name, ''), NULLIF(c.username, ''), 'کاربر') AS who
-           FROM messages m LEFT JOIN contacts c ON c.chat_id = m.chat_id
+           FROM messages m LEFT JOIN contacts c ON c.chat_id = m.chat_id AND c.bot_id = m.bot_id AND COALESCE(c.business_connection_id, '') = COALESCE(m.business_connection_id, '') AND COALESCE(c.business_connection_id, '') = COALESCE(m.business_connection_id, '')
           WHERE m.direction = 'in' AND m.bot_id = ?
           ORDER BY m.id DESC LIMIT 10`
       )
@@ -4563,6 +4708,54 @@ async function handleTelegramUpdate(env, update, ctx = {}) {
     : "";
 
   if (command === "/start") {
+    // A panel link opens the bot with ?start=connect_<code>. It links this
+    // Telegram account to the bot and locks the bot to that account.
+    const connectMatch = String(text || "").match(/^\/start\s+connect_([A-Za-z0-9_-]{6,40})\b/);
+    if (connectMatch && botId !== "main") {
+      const botRow = await env.DB.prepare(
+        `SELECT b.id, b.customer_id, b.owner_telegram_id, c.telegram_chat_id
+         FROM bots b LEFT JOIN customers c ON c.id = b.customer_id
+         WHERE b.id = ? AND b.connect_code = ?`
+      )
+        .bind(botId, connectMatch[1])
+        .first();
+      if (botRow) {
+        const owner = Number(botRow.owner_telegram_id || 0);
+        const realChatId = String(botRow.telegram_chat_id || "").trim();
+        // The link only works for the Telegram account saved on the customer record.
+        const rightPerson =
+          Number(botRow.customer_id || 0) > 0 && realChatId !== "" && realChatId === String(chatId);
+        if (!rightPerson || (owner > 0 && owner !== chatId)) {
+          await sendAndStore(
+            env,
+            chatId,
+            rightPerson
+              ? "⛔️ این ربات قبلاً به حساب تلگرام دیگری وصل شده است."
+              : "⛔️ این لینک فقط برای حساب تلگرام صاحب پنل است.",
+            "out",
+            null,
+            { botId, token, replyToMessageId: message?.message_id }
+          );
+          return;
+        }
+        const nextCode = randomHex(6);
+        await env.DB.prepare(
+          "UPDATE bots SET owner_telegram_id = ?, connect_code = ?, updated_at = ? WHERE id = ?"
+        )
+          .bind(chatId, nextCode, Date.now(), botId)
+          .run();
+        await sendAndStore(
+          env,
+          chatId,
+          "✅ حساب تلگرام شما به این ربات وصل شد.\n\n" +
+            "برای پاسخ‌دادن از حساب خودتان: تلگرام → Settings → Chat Automation → همین ربات را اضافه کنید.",
+          "out",
+          null,
+          { botId, token, replyToMessageId: message?.message_id }
+        );
+        return;
+      }
+    }
     const giftMatch = text.match(/gift_([A-Za-z0-9_-]{3,24})/);
     if (giftMatch) {
       try {
@@ -6228,7 +6421,7 @@ async function adminConversations(env, url) {
 }
 
 async function adminMessages(env, chatId) {
-  const contact = await env.DB.prepare("SELECT * FROM contacts WHERE chat_id = ?")
+  const contact = await env.DB.prepare("SELECT * FROM contacts WHERE chat_id = ? ORDER BY bot_id, business_connection_id LIMIT 1")
     .bind(chatId)
     .first();
   if (!contact) throw new ApiError(404, "مخاطب پیدا نشد.");
@@ -7502,11 +7695,28 @@ async function customerBotHealth(env, customerId, origin = "") {
           lastError: "توکن این ربات قابل خواندن نیست.",
           pending: 0,
         };
+    let connectCode = String(row.connect_code || "");
+    if (!connectCode) {
+      connectCode = randomHex(6);
+      await env.DB.prepare("UPDATE bots SET connect_code = ? WHERE id = ?")
+        .bind(connectCode, row.id)
+        .run();
+    }
+    const businessRow = await env.DB.prepare(
+      "SELECT user_name, username FROM business_connections WHERE bot_id = ? AND is_enabled = 1 ORDER BY updated_at DESC LIMIT 1"
+    )
+      .bind(row.id)
+      .first();
     bots.push({
       id: row.id,
       label: row.label || "",
       username: row.username || "",
       status: row.status || "offline",
+      connectCode,
+      ownerTelegramId: Number(row.owner_telegram_id || 0),
+      telegramLink: row.username ? `https://t.me/${row.username}?start=connect_${connectCode}` : "",
+      businessConnected: Boolean(businessRow),
+      businessName: businessRow ? businessRow.user_name || (businessRow.username ? `@${businessRow.username}` : "") : "",
       createdAt: Number(row.created_at || 0),
       updatedAt: Number(row.updated_at || 0),
       webhookConfigured: isPrimaryDeployment(env, origin) && Boolean(health.configured && health.checked),
@@ -7555,10 +7765,12 @@ async function tenantOfBot(env, botId) {
 
 async function usageForCustomer(env, customerId, since = monthStart()) {
   const row = await env.DB.prepare(
-    `SELECT COUNT(*) AS c FROM messages m JOIN bots b ON b.id = m.bot_id
-     WHERE b.customer_id = ? AND m.direction = 'auto' AND m.created_at >= ?`
+    `SELECT COUNT(*) AS c FROM messages m
+     WHERE m.direction = 'auto' AND m.created_at >= ?
+       AND (m.bot_id IN (SELECT id FROM bots WHERE customer_id = ?)
+            OR m.business_connection_id IN (SELECT id FROM business_connections WHERE customer_id = ?))`
   )
-    .bind(customerId, since)
+    .bind(since, customerId, customerId)
     .first();
   return Number(row?.c || 0);
 }
@@ -7567,17 +7779,23 @@ async function valueStatsFor(env, customerId, days = 7) {
   const since = Date.now() - days * 86400_000;
   const results = await env.DB.batch([
     env.DB.prepare(
-      `SELECT COUNT(*) AS c FROM messages m JOIN bots b ON b.id = m.bot_id
-       WHERE b.customer_id = ? AND m.direction = 'auto' AND m.created_at >= ?`
-    ).bind(customerId, since),
+      `SELECT COUNT(*) AS c FROM messages m
+       WHERE m.direction = 'auto' AND m.created_at >= ?
+         AND (m.bot_id IN (SELECT id FROM bots WHERE customer_id = ?)
+              OR m.business_connection_id IN (SELECT id FROM business_connections WHERE customer_id = ?))`
+    ).bind(since, customerId, customerId),
     env.DB.prepare(
-      `SELECT COUNT(*) AS c FROM messages m JOIN bots b ON b.id = m.bot_id
-       WHERE b.customer_id = ? AND m.direction = 'in' AND m.created_at >= ?`
-    ).bind(customerId, since),
+      `SELECT COUNT(*) AS c FROM messages m
+       WHERE m.direction = 'in' AND m.created_at >= ?
+         AND (m.bot_id IN (SELECT id FROM bots WHERE customer_id = ?)
+              OR m.business_connection_id IN (SELECT id FROM business_connections WHERE customer_id = ?))`
+    ).bind(since, customerId, customerId),
     env.DB.prepare(
-      `SELECT COUNT(DISTINCT c.chat_id) AS c FROM contacts c JOIN bots b ON b.id = c.bot_id
-       WHERE b.customer_id = ? AND c.last_seen >= ?`
-    ).bind(customerId, since),
+      `SELECT COUNT(DISTINCT c.chat_id) AS c FROM contacts c
+       WHERE c.last_seen >= ?
+         AND (c.bot_id IN (SELECT id FROM bots WHERE customer_id = ?)
+              OR c.business_connection_id IN (SELECT id FROM business_connections WHERE customer_id = ?))`
+    ).bind(since, customerId, customerId),
   ]);
   const autoReplies = countOf(results[0]);
   return {
@@ -9879,18 +10097,19 @@ async function portalOverview(env, session, origin = "") {
   const customer = session.customer;
   const bots = await customerBotHealth(env, customer.id, origin);
   const scope = "(SELECT id FROM bots WHERE customer_id = ?)";
+  const conns = "(SELECT id FROM business_connections WHERE customer_id = ?)";
   const now = Date.now();
   const results = await env.DB.batch([
-    env.DB.prepare(`SELECT COUNT(*) AS c FROM contacts WHERE bot_id IN ${scope}`).bind(customer.id),
-    env.DB.prepare(`SELECT COUNT(*) AS c FROM contacts WHERE bot_id IN ${scope} AND unread > 0`).bind(customer.id),
-    env.DB.prepare(`SELECT COUNT(*) AS c FROM messages WHERE bot_id IN ${scope}`).bind(customer.id),
-    env.DB.prepare(`SELECT COUNT(*) AS c FROM messages WHERE bot_id IN ${scope} AND direction = 'in' AND created_at >= ?`)
-      .bind(customer.id, now - 86400_000),
+    env.DB.prepare(`SELECT COUNT(*) AS c FROM contacts WHERE bot_id IN ${scope} OR business_connection_id IN ${conns}`).bind(customer.id, customer.id),
+    env.DB.prepare(`SELECT COUNT(*) AS c FROM contacts WHERE (bot_id IN ${scope} OR business_connection_id IN ${conns}) AND unread > 0`).bind(customer.id, customer.id),
+    env.DB.prepare(`SELECT COUNT(*) AS c FROM messages WHERE bot_id IN ${scope} OR business_connection_id IN ${conns}`).bind(customer.id, customer.id),
+    env.DB.prepare(`SELECT COUNT(*) AS c FROM messages WHERE (bot_id IN ${scope} OR business_connection_id IN ${conns}) AND direction = 'in' AND created_at >= ?`)
+      .bind(customer.id, customer.id, now - 86400_000),
     env.DB.prepare(
       `SELECT m.id, m.text, m.direction, m.created_at, m.chat_id, c.first_name, c.username
        FROM messages m LEFT JOIN contacts c ON c.chat_id = m.chat_id AND c.bot_id = m.bot_id
-       WHERE m.bot_id IN ${scope} ORDER BY m.id DESC LIMIT 8`
-    ).bind(customer.id),
+       WHERE m.bot_id IN ${scope} OR m.business_connection_id IN ${conns} ORDER BY m.id DESC LIMIT 8`
+    ).bind(customer.id, customer.id),
   ]);
   const value = await valueStatsFor(env, customer.id);
   const used = await usageForCustomer(env, customer.id);
@@ -9972,15 +10191,17 @@ async function portalConversations(env, session, url) {
   const botId = String(url.searchParams.get("botId") || "").trim();
   const search = String(url.searchParams.get("q") || "").trim().slice(0, 60);
   const pattern = `%${search.replace(/[%_]/g, "")}%`;
-  const scope = botId
-    ? "c.bot_id = ? AND c.bot_id IN (SELECT id FROM bots WHERE customer_id = ?)"
-    : "c.bot_id IN (SELECT id FROM bots WHERE customer_id = ?)";
-  const binds = botId ? [botId, session.customerId] : [session.customerId];
+  const visible =
+    "(c.bot_id IN (SELECT id FROM bots WHERE customer_id = ?) OR c.business_connection_id IN (SELECT id FROM business_connections WHERE customer_id = ?))";
+  const scope = botId ? `c.bot_id = ? AND ${visible}` : visible;
+  const binds = botId ? [botId, session.customerId, session.customerId] : [session.customerId, session.customerId];
+  const matchThread =
+    "m.chat_id = c.chat_id AND (CASE WHEN COALESCE(c.business_connection_id, '') <> '' THEN m.business_connection_id = c.business_connection_id ELSE m.bot_id = c.bot_id END)";
   const { results } = await env.DB.prepare(
     `SELECT c.*,
-       (SELECT text FROM messages m WHERE m.chat_id = c.chat_id AND m.bot_id = c.bot_id ORDER BY m.id DESC LIMIT 1) AS last_text,
-       (SELECT direction FROM messages m WHERE m.chat_id = c.chat_id AND m.bot_id = c.bot_id ORDER BY m.id DESC LIMIT 1) AS last_direction,
-       (SELECT created_at FROM messages m WHERE m.chat_id = c.chat_id AND m.bot_id = c.bot_id ORDER BY m.id DESC LIMIT 1) AS last_at
+       (SELECT text FROM messages m WHERE ${matchThread} ORDER BY m.id DESC LIMIT 1) AS last_text,
+       (SELECT direction FROM messages m WHERE ${matchThread} ORDER BY m.id DESC LIMIT 1) AS last_direction,
+       (SELECT created_at FROM messages m WHERE ${matchThread} ORDER BY m.id DESC LIMIT 1) AS last_at
      FROM contacts c
      WHERE ${scope}
        AND (? = '%%' OR c.first_name LIKE ? OR c.last_name LIKE ? OR c.username LIKE ? OR CAST(c.chat_id AS TEXT) LIKE ?)
@@ -10029,19 +10250,24 @@ async function portalChatSessions(env, session, url) {
 async function portalMessages(env, session, chatId, url) {
   const botId = String(url.searchParams.get("botId") || "").trim();
   const contact = await env.DB.prepare(
-    `SELECT * FROM contacts WHERE chat_id = ? AND bot_id IN (SELECT id FROM bots WHERE customer_id = ?)
-     ${botId ? "AND bot_id = ?" : ""} LIMIT 1`
+    `SELECT * FROM contacts WHERE chat_id = ?
+       AND (bot_id IN (SELECT id FROM bots WHERE customer_id = ?)
+            OR business_connection_id IN (SELECT id FROM business_connections WHERE customer_id = ?))
+       ${botId ? "AND bot_id = ?" : ""} LIMIT 1`
   )
-    .bind(...(botId ? [chatId, session.customerId, botId] : [chatId, session.customerId]))
+    .bind(...(botId ? [chatId, session.customerId, session.customerId, botId] : [chatId, session.customerId, session.customerId]))
     .first();
   if (!contact) throw new ApiError(404, "گفتگو پیدا نشد.");
+  const businessId = String(contact.business_connection_id || "");
   const { results } = await env.DB.prepare(
-    "SELECT id, direction, text, status, rule_id, created_at FROM messages WHERE chat_id = ? AND bot_id = ? ORDER BY id DESC LIMIT 300"
+    businessId
+      ? "SELECT id, direction, text, status, rule_id, created_at FROM messages WHERE chat_id = ? AND business_connection_id = ? ORDER BY id DESC LIMIT 300"
+      : "SELECT id, direction, text, status, rule_id, created_at FROM messages WHERE chat_id = ? AND bot_id = ? ORDER BY id DESC LIMIT 300"
   )
-    .bind(chatId, contact.bot_id)
+    .bind(chatId, businessId || contact.bot_id)
     .all();
-  await env.DB.prepare("UPDATE contacts SET unread = 0 WHERE chat_id = ? AND bot_id = ?")
-    .bind(chatId, contact.bot_id)
+  await env.DB.prepare("UPDATE contacts SET unread = 0 WHERE chat_id = ? AND bot_id = ? AND business_connection_id = ?")
+    .bind(chatId, contact.bot_id, String(contact.business_connection_id || ""))
     .run();
   return {
     contact: {
@@ -10064,28 +10290,46 @@ async function portalReply(request, env, session, chatId) {
   const text = String(body?.text || "").trim().slice(0, 4000);
   if (!text) throw new ApiError(400, "متن پاسخ خالی است.");
   const contact = await env.DB.prepare(
-    `SELECT c.*, b.token_enc FROM contacts c JOIN bots b ON b.id = c.bot_id
-     WHERE c.chat_id = ? AND b.customer_id = ? LIMIT 1`
+    `SELECT c.* FROM contacts c
+     WHERE c.chat_id = ?
+       AND (c.bot_id IN (SELECT id FROM bots WHERE customer_id = ?)
+            OR c.business_connection_id IN (SELECT id FROM business_connections WHERE customer_id = ?))
+     LIMIT 1`
   )
-    .bind(chatId, session.customerId)
+    .bind(chatId, session.customerId, session.customerId)
     .first();
   if (!contact) throw new ApiError(404, "گفتگو پیدا نشد.");
   const businessConnectionId = contact.business_connection_id || null;
   if (businessConnectionId) {
     const connection = await getBusinessConnectionRow(env, businessConnectionId);
+    if (
+      connection &&
+      Number(connection.customer_id || 0) > 0 &&
+      Number(connection.customer_id) !== Number(session.customerId)
+    ) {
+      throw new ApiError(404, "گفتگو پیدا نشد.");
+    }
     if (!canReplyBusiness(connection)) {
       throw new ApiError(409, "اتصال Business این گفتگو فعال نیست یا اجازه پاسخ ندارد.");
     }
   }
-  const token = await openToken(env, contact.token_enc);
+  let token;
+  if (contact.bot_id === "main") {
+    token = await resolveMainBotToken(env);
+  } else {
+    const botRow = await env.DB.prepare("SELECT token_enc FROM bots WHERE id = ? AND customer_id = ?")
+      .bind(contact.bot_id, session.customerId)
+      .first();
+    token = botRow ? await openToken(env, botRow.token_enc) : null;
+  }
   if (!token) throw new ApiError(409, "توکن ربات قابل خواندن نیست؛ ربات را دوباره اضافه کنید.");
   const result = await sendAndStore(env, chatId, text, "out", null, {
     businessConnectionId,
     botId: contact.bot_id,
     token,
   });
-  await env.DB.prepare("UPDATE contacts SET unread = 0 WHERE chat_id = ? AND bot_id = ?")
-    .bind(chatId, contact.bot_id)
+  await env.DB.prepare("UPDATE contacts SET unread = 0 WHERE chat_id = ? AND bot_id = ? AND business_connection_id = ?")
+    .bind(chatId, contact.bot_id, String(contact.business_connection_id || ""))
     .run();
   if (!result.ok) throw new ApiError(502, `ارسال نشد: ${String(result.description || result.status).slice(0, 200)}`);
   await logAudit(env, "portal.reply", `${session.customer.username} · chat=${chatId}`, clientIp(request));
@@ -10122,6 +10366,8 @@ async function portalSettings(env, session, url) {
       bot_name: settings.bot_name || "",
       bot_about: settings.bot_about || "",
       bot_description: settings.bot_description || "",
+      billing_receipt: settings.billing_receipt || "",
+      billing_receipt_fail: settings.billing_receipt_fail || "",
     },
   };
 }
@@ -12927,10 +13173,12 @@ async function handlePortalApi(request, env, url, session) {
     const avatarChatId = Number(match[1]);
     const avatarBotId = String(url.searchParams.get("botId") || "").trim();
     const avatarContact = await env.DB.prepare(
-      `SELECT * FROM contacts WHERE chat_id = ? AND bot_id IN (SELECT id FROM bots WHERE customer_id = ?)
+      `SELECT * FROM contacts WHERE chat_id = ?
+         AND (bot_id IN (SELECT id FROM bots WHERE customer_id = ?)
+              OR business_connection_id IN (SELECT id FROM business_connections WHERE customer_id = ?))
        ${avatarBotId ? "AND bot_id = ?" : ""} LIMIT 1`
     )
-      .bind(...(avatarBotId ? [avatarChatId, session.customerId, avatarBotId] : [avatarChatId, session.customerId]))
+      .bind(...(avatarBotId ? [avatarChatId, session.customerId, session.customerId, avatarBotId] : [avatarChatId, session.customerId, session.customerId]))
       .first();
     if (!avatarContact) throw new ApiError(404, "گفتگو پیدا نشد.");
     return contactAvatarResponse(env, avatarContact);
@@ -13798,4 +14046,4 @@ export default {
   },
 };
 
-export { maybeUpdateBioClock, conciseText, isProtectedReply, clearRuntimeCaches, runtimeCacheStats, mediaReplyFor, mediaReplyPlan, replyButtonsFrom, editedNoticePlan };
+export { maybeUpdateBioClock, conciseText, isProtectedReply, clearRuntimeCaches, runtimeCacheStats, mediaReplyFor, mediaReplyPlan, replyButtonsFrom, editedNoticePlan, ensureContactShape };
