@@ -177,6 +177,8 @@
             <span class="chip" id="chipSecretary"><span class="dot"></span> منشی</span>
             <span class="chip" id="chipHours"><span class="dot"></span> ساعات</span>
           </div>
+          <button class="icon-btn" id="adminPaletteBtn" type="button" aria-label="جستجوی سریع" title="جستجوی سریع (Ctrl+K)">🔍</button>
+          <button class="icon-btn" id="adminThemeBtn" type="button" aria-label="تغییر تم" title="تغییر تم">🌙</button>
           <button class="icon-btn" id="refreshBtn" type="button" aria-label="تازه‌سازی" title="تازه‌سازی">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6" /></svg>
           </button>
@@ -211,6 +213,28 @@
                 <div><span class="stat-label">قواعد فعال</span><strong id="statRules">۰</strong><small>در حال اجرا</small></div>
               </article>
             </div>
+
+            <article class="card" id="healthScoreCard">
+              <div class="card-head">
+                <div><h2>امتیاز سلامت سیستم</h2><p>خلاصهٔ سریع وضعیت ربات، وبهوک، Business و صف ارسال</p></div>
+                <span class="badge" id="healthScoreBadge">—</span>
+              </div>
+              <div class="health-score-wrap">
+                <strong class="health-score-value" id="healthScoreValue">۰</strong>
+                <div class="health-score-meter"><span id="healthScoreBar"></span></div>
+              </div>
+              <p class="muted" id="healthScoreText">در حال محاسبه…</p>
+              <div class="status-list" id="healthScoreFactors"></div>
+            </article>
+
+            <article class="card" id="portalNoticeCard">
+              <div class="card-head">
+                <div><h2>اعلان به مشتریان</h2><p>این متن در داشبورد همهٔ مشتری‌ها نمایش داده می‌شود. خالی بگذارید تا اعلانی نباشد.</p></div>
+                <span class="badge" id="portalNoticeBadge">—</span>
+              </div>
+              <label class="field"><span>متن اعلان</span><textarea id="portalNoticeInput" rows="2" maxlength="600" placeholder="مثلاً: به‌روزرسانی جدید پنل فعال شد…"></textarea></label>
+              <div class="save-bar"><span id="portalNoticeStatus">فقط مشتریان فعال می‌بینند.</span><button class="btn btn-primary" id="portalNoticeSaveBtn" type="button">ذخیره اعلان</button></div>
+            </article>
 
             <article class="sq-card sq-panel-card" data-sq-card>
               <div>
@@ -1126,10 +1150,9 @@
                 <div class="notice notice-ok hidden" id="customerCredentials" role="status"></div>
               </article>
               <article class="card">
-                <div class="card-head"><div><h2>مشتریان</h2><p>درآمد ماهانه، تعداد ربات و آخرین ورود.</p></div><span class="badge" id="customersBadge">۰ مشتری</span></div>
+                                <div class="card-head"><div><h2>مشتریان</h2><p>درآمد ماهانه، تعداد ربات و آخرین ورود.</p></div><div class="head-tools"><input class="search-input" id="customerSearch" type="search" placeholder="جستجوی مشتری…" aria-label="جستجوی مشتری" /><button class="btn btn-ghost btn-sm" id="exportCustomersBtn" type="button">خروجی CSV</button><span class="badge" id="customersBadge">۰ مشتری</span></div></div>
                 <div class="stat-grid" id="customerStats"></div>
-                <div class="table-wrap">
-                  <table class="table"><thead><tr><th>مشتری</th><th>پلن</th><th>ربات</th><th>تمدید</th><th></th></tr></thead><tbody id="customersBody"></tbody></table>
+                <div class="table-wrap"><table class="table"><thead><tr><th>مشتری</th><th>پلن</th><th>ربات</th><th>تمدید</th><th></th></tr></thead><tbody id="customersBody"></tbody></table>
                   <div class="empty hidden" id="customersEmpty"><strong>مشتری ساخته نشده</strong><span>اولین حساب را از فرم کنار بسازید.</span></div>
                 </div>
               </article>
@@ -1277,10 +1300,10 @@
           <section class="page" data-page="bot">
             <article class="card">
               <div class="card-head">
-                <div><h2>اتصال به تلگرام شما</h2><p>وقتی وصل شود، پاسخ‌ها از حساب خودتان ارسال می‌شوند، نه از یک ربات جدا.</p></div>
+                <div><h2>اتصال تلگرام کاربران</h2><p>همهٔ حساب‌های متصل به ربات، با جزئیات هر اتصال.</p></div>
                 <span class="badge" id="businessBadge">بررسی…</span>
               </div>
-              <div class="status-list" id="businessStatus"></div>
+              <div class="business-list" id="businessStatus"></div>
               <div class="notice hidden" id="businessAlert" role="status"></div>
               <div class="inline-actions">
                 <button class="btn btn-primary" id="refreshBusinessBtn" type="button">بررسی اتصال Business</button>
@@ -1292,7 +1315,7 @@
                   <li>در <code>@BotFather</code> ربات را باز کنید → <strong>Bot Settings</strong> → <strong>Secretary Mode</strong> را روشن کنید.</li>
                   <li>توکن را در Secrets با نام <code>TELEGRAM_BOT_TOKEN</code> بگذارید و در همین صفحه روی «اتصال / تازه‌سازی وبهوک» بزنید.</li>
                   <li>در تلگرام: <strong>Settings → Chat Automation</strong> (خودکارسازی گفتوگو) یا <strong>Telegram Business → Chatbots</strong> → ربات را اضافه کنید.</li>
-                  <li>دسترسی <strong>پاسخ به پیام‌ها</strong> را روشن کنید. پس از اتصال، نام حساب شما در همین کارت دیده می‌شود.</li>
+                  <li>دسترسی <strong>پاسخ به پیام‌ها</strong> را روشن کنید. پس از اتصال، حساب هر کاربر در همین کارت به صورت لیست دیده می‌شود.</li>
                 </ol>
               </div>
             </article>
@@ -1329,22 +1352,59 @@
               </article>
 
               <article class="card">
-                <div class="card-head"><div><h2>شخصی‌سازی پروفایل ربات</h2><p>نام، معرفی و دستورهای منو در تلگرام.</p></div></div>
-                <form id="profileForm" class="stack-sm">
-                  <div class="field" style="align-items:center;gap:12px;flex-direction:row;">
-                    <img id="botProfilePhoto" src="" alt="تصویر پروفایل ربات" style="width:64px;height:64px;border-radius:50%;object-fit:cover;background:#eef5ed;border:1px solid #d7e3d4;" />
-                    <span class="muted" id="botProfilePhotoLabel">تصویر پروفایل ربات از تلگرام</span>
+                <div class="card-head">
+                  <div><h2>شخصی‌سازی پروفایل ربات</h2><p>نام، معرفی و دستورهای منو در تلگرام.</p></div>
+                  <span class="badge" id="profileSyncBadge">—</span>
+                </div>
+                <div class="bot-preview">
+                  <div class="bot-preview-photo">
+                    <img id="botProfilePhoto" src="" alt="تصویر پروفایل ربات" class="hidden" />
+                    <span id="botPhotoFallback" aria-hidden="true">🤖</span>
                   </div>
-                  <label class="field"><span>نام ربات</span><input id="botName" type="text" maxlength="64" /></label>
-                  <label class="field"><span>توضیح کوتاه</span><input id="botAbout" type="text" maxlength="120" /></label>
-                  <label class="field"><span>درباره ربات</span><textarea id="botDescription" rows="3" maxlength="512"></textarea></label>
+                  <div class="bot-preview-body">
+                    <strong id="botPreviewName">—</strong>
+                    <span id="botPreviewUsername" dir="ltr" class="muted">—</span>
+                    <p id="botPreviewAbout"></p>
+                  </div>
+                </div>
+                <div class="status-list" id="profileMeta"></div>
+                <div class="inline-actions profile-actions">
+                  <button class="btn btn-soft btn-sm" id="profileRefreshBtn" type="button">خواندن دوباره از تلگرام</button>
+                  <a class="btn btn-soft btn-sm hidden" id="profileOpenLink" href="#" target="_blank" rel="noopener">باز کردن ربات در تلگرام</a>
+                </div>
+                <form id="profileForm" class="stack-sm">
+                  <label class="field">
+                    <span class="field-head"><span>نام ربات</span><em class="char-count" id="botNameCount">۰/۶۴</em></span>
+                    <input id="botName" type="text" maxlength="64" placeholder="مثلاً: منشی" />
+                    <small>همین نام بالای صفحهٔ گفتگوی ربات با کاربر دیده می‌شود.</small>
+                  </label>
+                  <label class="field">
+                    <span class="field-head"><span>توضیح کوتاه</span><em class="char-count" id="botAboutCount">۰/۱۲۰</em></span>
+                    <input id="botAbout" type="text" maxlength="120" placeholder="یک خط معرفی کوتاه" />
+                    <small>در صفحهٔ پروفایل ربات و نتایج جستجوی تلگرام نمایش داده می‌شود.</small>
+                  </label>
+                  <label class="field">
+                    <span class="field-head"><span>درباره ربات</span><em class="char-count" id="botDescriptionCount">۰/۵۱۲</em></span>
+                    <textarea id="botDescription" rows="3" maxlength="512"></textarea>
+                    <small>در بخش «درباره» پروفایل ربات نمایش داده می‌شود.</small>
+                  </label>
+                  <label class="field">
+                    <span>دکمهٔ منوی ربات</span>
+                    <select id="botMenuButton">
+                      <option value="commands">نمایش فهرست دستورها</option>
+                      <option value="default">پیش‌فرض تلگرام</option>
+                    </select>
+                    <small>دکمهٔ کنار کادر پیام در تلگرام؛ حالت پیش‌فرض منوی تلگرام را نشان می‌دهد.</small>
+                  </label>
                   <div class="field">
-                    <span>دستورهای منو</span>
+                    <span class="field-head"><span>دستورهای منو</span><em class="char-count" id="commandsCount">۰/۲۰</em></span>
                     <div id="commandsList" class="commands-list"></div>
+                    <div class="profile-errors hidden" id="commandsHint" role="status"></div>
                     <button class="btn btn-ghost btn-sm" id="addCommand" type="button">+ افزودن دستور</button>
+                    <small>دستور با حروف کوچک انگلیسی، عدد و _ نوشته می‌شود (مثل <code dir="ltr">start</code>).</small>
                   </div>
                   <div class="save-bar">
-                    <span>تغییرات با تلگرام همگام می‌شود.</span>
+                    <span id="profileSaveHint">تغییرات با تلگرام همگام می‌شود.</span>
                     <button class="btn btn-primary" type="submit" id="saveProfileBtn">ذخیره و اعمال</button>
                   </div>
                 </form>
@@ -1724,6 +1784,14 @@
       </form>
     </div>
 
+    <div class="modal hidden" id="adminPaletteModal" role="dialog" aria-modal="true" aria-labelledby="adminPaletteTitle">
+      <div class="modal-backdrop" data-close-palette></div>
+      <div class="modal-card palette-card">
+        <header class="modal-head"><div><span class="kicker">جستجوی سریع</span><h2 id="adminPaletteTitle">به کجا بروم؟</h2></div><button class="icon-btn" type="button" data-close-palette aria-label="بستن">✕</button></header>
+        <input class="search-input palette-input" id="adminPaletteInput" type="search" placeholder="نام بخش، مشتری یا عملیات…" autocomplete="off" />
+        <div class="palette-results" id="adminPaletteResults"></div>
+      </div>
+    </div>
     <div class="toast-wrap" id="toast"></div>
     <script type="module" src="/src/admin.js"></script>
   </body>

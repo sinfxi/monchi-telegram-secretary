@@ -94,6 +94,7 @@
           </button>
           <div class="topbar-title"><h1 id="pageTitle">داشبورد</h1><span id="pageSubtitle">نمای کلی ربات‌های شما</span></div>
           <div class="chips"><span class="chip" id="chipPlan"><span class="dot"></span> پلن</span><span class="chip" id="chipBot"><span class="dot"></span> ربات</span></div>
+          <button class="icon-btn" id="customerPaletteBtn" type="button" aria-label="جستجوی سریع" title="جستجوی سریع (Ctrl+K)">🔍</button>
           <button class="icon-btn" id="refreshBtn" type="button" aria-label="تازه‌سازی" title="تازه‌سازی">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6" /></svg>
           </button>
@@ -102,6 +103,7 @@
 
         <main class="content">
           <div class="demo-warning hidden" id="planWarning"><strong>اشتراک شما نیازمند توجه است</strong><span id="planWarningText"></span><button class="btn btn-soft btn-sm" type="button" data-view="billing">تمدید اشتراک</button></div>
+          <div class="notice portal-notice hidden" id="portalNotice" role="status"><strong>اعلان مدیریت</strong><span id="portalNoticeText"></span><button class="notice-btn" id="portalNoticeClose" type="button">بستن</button></div>
 
           <section class="page is-active" data-page="dashboard">
             <div class="stat-grid">
@@ -149,6 +151,17 @@
               <div class="card-head"><div><h2>آخرین پیام‌ها</h2><p>جدیدترین فعالیت گفتگوهای شما</p></div></div>
               <div class="feed" id="recentMessages"></div>
             </article>
+
+            <div class="grid-2">
+              <article class="card">
+                <div class="card-head"><div><h2>پیام‌های ۷ روز گذشته</h2><p>پیام‌های دریافتی همهٔ ربات‌های شما</p></div><span class="badge" id="portalChartTotal">۰ پیام</span></div>
+                <div class="chart" id="portalChart"></div>
+              </article>
+              <article class="card">
+                <div class="card-head"><div><h2>پرتکرارترین قواعد</h2><p>بر اساس تعداد اجرا</p></div></div>
+                <div class="rank-list" id="portalTopRules"></div>
+              </article>
+            </div>
 
             <article class="card">
               <div class="card-head"><div><h2>جلسات گفت‌وگو</h2><p>گفت‌وگوهای پیوسته و تعداد شروع/پایان دوباره (۷ روز گذشته)</p></div></div>
@@ -211,6 +224,11 @@
               <article class="card glass">
                 <div class="card-head"><div><h2>قواعد من</h2><p>قواعد هر ربات جداگانه اجرا می‌شوند.</p></div><span class="badge" id="rulesBadge">۰ قاعده</span></div>
                 <div class="table-wrap"><table class="table"><thead><tr><th>قاعده</th><th>کلیدواژه</th><th>وضعیت</th><th></th></tr></thead><tbody id="rulesBody"></tbody></table><div class="empty hidden" id="rulesEmpty"><strong>قاعده‌ای نیست</strong><span>اولین قاعده را از فرم کنار بسازید.</span></div></div>
+                <div class="rule-sim">
+                  <div class="card-head"><div><h2>آزمایش قواعد</h2><p>یک پیام نمونه بنویسید تا ببینید کدام قاعده پاسخ می‌دهد.</p></div></div>
+                  <label class="field"><span>پیام نمونه</span><input id="ruleSimInput" type="text" maxlength="500" placeholder="مثلاً: قیمت چقدر است؟" /></label>
+                  <div class="notice hidden" id="ruleSimResult" role="status"></div>
+                </div>
               </article>
             </div>
           </section>
@@ -431,6 +449,14 @@
             <button class="btn btn-primary btn-block" id="forgotDoneBtn" type="button">بازگشت به ورود</button>
           </div>
         </div>
+      </div>
+    </div>
+    <div class="modal hidden" id="customerPaletteModal" role="dialog" aria-modal="true" aria-labelledby="customerPaletteTitle">
+      <div class="modal-backdrop" data-close-customer-palette></div>
+      <div class="modal-card palette-card">
+        <header class="modal-head"><div><span class="kicker">جستجوی سریع</span><h2 id="customerPaletteTitle">به کجا بروم؟</h2></div><button class="icon-btn" type="button" data-close-customer-palette aria-label="بستن">✕</button></header>
+        <input class="search-input palette-input" id="customerPaletteInput" type="search" placeholder="بخش، ربات، گفتگو یا قاعده…" autocomplete="off" />
+        <div class="palette-results" id="customerPaletteResults"></div>
       </div>
     </div>
     <div class="toast-wrap" id="toast"></div>

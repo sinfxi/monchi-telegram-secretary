@@ -158,6 +158,7 @@ const DEFAULTS = {
     { command: "redeem", description: "استفاده از کد هدیه" },
     { command: "fcoin", description: "موجودی f-coin" },
   ]),
+  bot_menu_button: "commands",
   away_until: "0",
   webhook_secret: "",
   // Bot capability toggles (managed from the admin panel).
@@ -198,6 +199,7 @@ const DEFAULTS = {
   site_og_image: "",
   site_contact_email: "",
   site_contact_phone: "",
+  portal_notice: "",
   site_announcement: "",
   site_announcement_link: "",
   site_announcement_enabled: "0",
@@ -2879,7 +2881,10 @@ async function handleDeletedBusinessMessages(env, deleted, settings, { botId = "
 
 async function adminBusiness(env) {
   const { results } = await env.DB.prepare(
-    "SELECT * FROM business_connections ORDER BY is_enabled DESC, updated_at DESC"
+    `SELECT bc.*, c.name AS owner_name, c.username AS owner_username
+     FROM business_connections bc
+     LEFT JOIN customers c ON c.id = bc.customer_id
+     ORDER BY bc.is_enabled DESC, bc.updated_at DESC`
   ).all();
   const settings = await getSettings(env);
   const { results: botRows } = await env.DB.prepare("SELECT id, username, label FROM bots").all();
@@ -2906,6 +2911,9 @@ async function adminBusiness(env) {
         userChatId: row.user_chat_id,
         name: row.user_name || "",
         username: row.username || "",
+        ownerId: Number(row.customer_id || 0),
+        ownerName: row.owner_name || "",
+        ownerUsername: row.owner_username || "",
         isEnabled: Number(row.is_enabled) === 1,
         canReply: Number(row.can_reply) === 1,
         canReadMessages: rights.can_read_messages === true,
@@ -5108,10 +5116,12 @@ const TEXT_LIMITS = {
   bot_name: 64,
   bot_about: 120,
   bot_description: 512,
+  bot_menu_button: 16,
   timezone: 64,
   admin_chat_id: 32,
   ai_model: 64,
   ai_system_prompt: 2000,
+  portal_notice: 600,
 };
 
 function validClock(value) {
@@ -5152,6 +5162,14 @@ function sanitizeSettings(input) {
     } catch {
       throw new ApiError(400, "منطقه زمانی نامعتبر است.");
     }
+  }
+
+  if (out.bot_menu_button !== undefined) {
+    const value = out.bot_menu_button.trim().toLowerCase();
+    if (!["commands", "default"].includes(value)) {
+      throw new ApiError(400, "نوع دکمهٔ منوی ربات نامعتبر است.");
+    }
+    out.bot_menu_button = value;
   }
 
   if (input.reply_scope !== undefined) {
@@ -5290,6 +5308,7 @@ function sanitizeSettings(input) {
         .map((item) => ({
           command: String(item?.command || "")
             .replace(/[^a-zA-Z0-9_]/g, "")
+            .toLowerCase()
             .slice(0, 32),
           description: String(item?.description || "").slice(0, 256),
         }))
@@ -10095,10 +10114,13 @@ async function runBillingJobs(env) {
 
 async function portalOverview(env, session, origin = "") {
   const customer = session.customer;
+  const settings = await getSettingsCached(env);
   const bots = await customerBotHealth(env, customer.id, origin);
   const scope = "(SELECT id FROM bots WHERE customer_id = ?)";
   const conns = "(SELECT id FROM business_connections WHERE customer_id = ?)";
   const now = Date.now();
+  const start = new Date(now - 6 * 86400_000);
+  start.setUTCHours(0, 0, 0, 0);
   const results = await env.DB.batch([
     env.DB.prepare(`SELECT COUNT(*) AS c FROM contacts WHERE bot_id IN ${scope} OR business_connection_id IN ${conns}`).bind(customer.id, customer.id),
     env.DB.prepare(`SELECT COUNT(*) AS c FROM contacts WHERE (bot_id IN ${scope} OR business_connection_id IN ${conns}) AND unread > 0`).bind(customer.id, customer.id),
@@ -10110,7 +10132,18 @@ async function portalOverview(env, session, origin = "") {
        FROM messages m LEFT JOIN contacts c ON c.chat_id = m.chat_id AND c.bot_id = m.bot_id
        WHERE m.bot_id IN ${scope} OR m.business_connection_id IN ${conns} ORDER BY m.id DESC LIMIT 8`
     ).bind(customer.id, customer.id),
+    env.DB.prepare(
+      `SELECT date(created_at / 1000, 'unixepoch') AS d, COUNT(*) AS c
+       FROM messages WHERE (bot_id IN ${scope} OR business_connection_id IN ${conns})
+         AND direction = 'in' AND created_at >= ? GROUP BY d`
+    ).bind(customer.id, customer.id, start.getTime()),
+    env.DB.prepare(
+      `SELECT id, name, hits FROM rules WHERE bot_id IN ${scope} ORDER BY hits DESC, id ASC LIMIT 5`
+    ).bind(customer.id),
   ]);
+  const dayKeys = [];
+  for (let i = 6; i >= 0; i -= 1) dayKeys.push(new Date(now - i * 86400_000).toISOString().slice(0, 10));
+  const seriesMap = new Map((results[5]?.results || []).map((row) => [row.d, Number(row.c)]));
   const value = await valueStatsFor(env, customer.id);
   const used = await usageForCustomer(env, customer.id);
   const limit = Number(customer.message_limit || 0) || planOf(customer.plan).messageLimit || 0;
@@ -10128,6 +10161,9 @@ async function portalOverview(env, session, origin = "") {
     value,
     recent: results[4]?.results || [],
     bots,
+    chart: dayKeys.map((date) => ({ date, count: seriesMap.get(date) || 0 })),
+    topRules: (results[6]?.results || []).map((row) => ({ id: row.id, name: row.name, hits: Number(row.hits || 0) })),
+    notice: String(settings.portal_notice || ""),
   };
 }
 
@@ -10222,6 +10258,8 @@ async function portalConversations(env, session, url) {
       lastDirection: row.last_direction || "",
       lastAt: Number(row.last_at || row.last_seen || 0),
       business: Boolean(row.business_connection_id),
+      tags: parseTags(row.tags),
+      note: row.note || "",
     })),
   };
 }
@@ -10230,15 +10268,9 @@ async function portalChatSessions(env, session, url) {
   const { from, to } = analyticsRange(url);
   const gapMinutes = Number(url?.searchParams?.get("gap") || url?.searchParams?.get("gapMinutes") || 30);
   const botId = String(url.searchParams.get("botId") || "").trim();
-  let botIds = [];
-  if (botId) {
-    const row = await env.DB.prepare("SELECT id FROM bots WHERE id = ? AND customer_id = ?").bind(botId, session.customerId).first();
-    if (row) botIds = [row.id];
-  } else {
-    const { results } = await env.DB.prepare("SELECT id FROM bots WHERE customer_id = ?").bind(session.customerId).all();
-    botIds = (results || []).map((r) => r.id);
-  }
-  const data = await computeChatSessions(env, from, to, gapMinutes, { botIds });
+  const filter = { customerId: session.customerId };
+  if (botId) filter.botId = botId;
+  const data = await computeChatSessions(env, from, to, gapMinutes, filter);
   return {
     range: { from, to },
     gapMinutes: data.summary.gapMinutes,
@@ -10280,9 +10312,34 @@ async function portalMessages(env, session, chatId, url) {
       firstSeen: Number(contact.first_seen || 0),
       lastSeen: Number(contact.last_seen || 0),
       msgCount: Number(contact.msg_count || 0),
+      tags: parseTags(contact.tags),
+      note: contact.note || "",
     },
     messages: (results || []).reverse(),
   };
+}
+
+async function portalContactMeta(request, env, session, chatId) {
+  const body = (await readJson(request)) || {};
+  const botId = String(body.botId || "").trim();
+  const contact = await env.DB.prepare(
+    `SELECT * FROM contacts WHERE chat_id = ?
+       AND (bot_id IN (SELECT id FROM bots WHERE customer_id = ?)
+            OR business_connection_id IN (SELECT id FROM business_connections WHERE customer_id = ?))
+       ${botId ? "AND bot_id = ?" : ""} LIMIT 1`
+  )
+    .bind(...(botId ? [chatId, session.customerId, session.customerId, botId] : [chatId, session.customerId, session.customerId]))
+    .first();
+  if (!contact) throw new ApiError(404, "گفتگو پیدا نشد.");
+  const tags = parseTags(body.tags);
+  const note = String(body.note ?? "").trim().slice(0, 500);
+  await env.DB.prepare(
+    "UPDATE contacts SET tags = ?, note = ? WHERE chat_id = ? AND bot_id = ? AND business_connection_id = ?"
+  )
+    .bind(tags.join(","), note, chatId, contact.bot_id, String(contact.business_connection_id || ""))
+    .run();
+  await logAudit(env, "portal.contact_meta", `${session.customer.username} · chat=${chatId}`, clientIp(request));
+  return { ok: true, tags, note };
 }
 
 async function portalReply(request, env, session, chatId) {
@@ -11306,16 +11363,36 @@ async function computeChatSessions(env, from, to, gapMinutes = 30, filter = {}) 
   const binds = [from, to];
   let sql = "SELECT chat_id, bot_id, created_at FROM messages WHERE created_at BETWEEN ? AND ?";
   if (filter.botId) {
-    sql += " AND bot_id = ?";
-    binds.push(filter.botId);
+    sql += " AND (bot_id = ? OR business_connection_id IN (SELECT id FROM business_connections WHERE customer_id = ? AND bot_id = ?))";
+    binds.push(filter.botId, filter.customerId || 0, filter.botId);
   }
   if (Array.isArray(filter.botIds) && filter.botIds.length) {
     sql += " AND bot_id IN (" + filter.botIds.map(() => "?").join(",") + ")";
     binds.push(...filter.botIds);
   }
+  if (filter.customerId) {
+    sql +=
+      " AND (bot_id IN (SELECT id FROM bots WHERE customer_id = ?) OR business_connection_id IN (SELECT id FROM business_connections WHERE customer_id = ?))";
+    binds.push(filter.customerId, filter.customerId);
+  }
+  if (filter.excludeCustomers) {
+    sql +=
+      " AND COALESCE(bot_id, 'main') NOT IN (SELECT id FROM bots WHERE customer_id > 0)" +
+      " AND COALESCE(business_connection_id, '') NOT IN (SELECT id FROM business_connections WHERE customer_id > 0)";
+  }
   sql += " ORDER BY chat_id, created_at";
   const rows = await env.DB.prepare(sql).bind(...binds).all();
-  const contacts = await env.DB.prepare("SELECT chat_id, first_name, username FROM contacts").all();
+  let contactSql = "SELECT chat_id, first_name, username FROM contacts";
+  const contactBinds = [];
+  if (filter.customerId) {
+    contactSql += " WHERE (bot_id IN (SELECT id FROM bots WHERE customer_id = ?) OR business_connection_id IN (SELECT id FROM business_connections WHERE customer_id = ?))";
+    contactBinds.push(filter.customerId, filter.customerId);
+  } else if (filter.excludeCustomers) {
+    contactSql +=
+      " WHERE COALESCE(bot_id, 'main') NOT IN (SELECT id FROM bots WHERE customer_id > 0)" +
+      " AND COALESCE(business_connection_id, '') NOT IN (SELECT id FROM business_connections WHERE customer_id > 0)";
+  }
+  const contacts = await env.DB.prepare(contactSql).bind(...contactBinds).all();
   const nameMap = new Map((contacts.results || []).map((c) => [Number(c.chat_id), c.first_name || c.username || ("#" + c.chat_id)]));
 
   const byChat = new Map();
@@ -11583,7 +11660,7 @@ async function adminAnalytics(env, url) {
     count: Number(row.c || 0),
   }));
 
-  const chatSessionData = await computeChatSessions(env, from, to, gapMinutes);
+  const chatSessionData = await computeChatSessions(env, from, to, gapMinutes, { excludeCustomers: true });
   return {
     range: { from, to, days: daily.length },
     stats: {
@@ -11785,7 +11862,7 @@ async function adminBioClock(request, env) {
 async function adminBotProfile(request, env) {
   const body = await readJson(request);
   const patch = sanitizeSettings(body?.profile ?? body);
-  const profileKeys = ["bot_name", "bot_about", "bot_description", "bot_commands", "timezone"];
+  const profileKeys = ["bot_name", "bot_about", "bot_description", "bot_commands", "bot_menu_button", "timezone"];
   const filtered = Object.fromEntries(
     Object.entries(patch).filter(([key]) => profileKeys.includes(key))
   );
@@ -11807,29 +11884,171 @@ async function adminBotProfile(request, env) {
     ["setMyName", { name }],
     ["setMyDescription", { description }],
     ["setMyShortDescription", { short_description: about }],
-    ["setChatMenuButton", { menu_button: { type: "commands" } }],
+    [
+      "setChatMenuButton",
+      { menu_button: { type: settings.bot_menu_button === "default" ? "default" : "commands" } },
+    ],
   ];
 
-
-  for (const [method, payload] of calls) {
-    const result = await tg(env, method, payload);
-    results.push({
-      method,
-      ok: !!result.ok,
-      simulated: !!result.simulated,
-      description: result.description || "",
-    });
-  }
-
-  const menu = await syncBotCommands(env, await getSettings(env), await resolveMainBotToken(env));
+  // Every Telegram call runs at the same time, so the panel does not wait for
+  // five round trips in a row.
+  const [callResults, menu] = await Promise.all([
+    Promise.all(
+      calls.map(async ([method, payload]) => {
+        const result = await tg(env, method, payload);
+        return {
+          method,
+          ok: !!result.ok,
+          simulated: !!result.simulated,
+          description: result.description || "",
+        };
+      })
+    ),
+    syncBotCommands(env, await getSettings(env), await resolveMainBotToken(env)),
+  ]);
+  results.push(...callResults);
   // A skipped sync (no token, commands off) must not turn the whole reply from
   // "simulated" into "live".
   if (!menu.skipped) {
     results.push({ method: "setMyCommands", ok: !!menu.ok, simulated: !!menu.simulated, description: menu.summary || "" });
   }
-  await logAudit(env, "bot.profile", Object.keys(filtered).join(", "), clientIp(request));
   const simulated = results.every((item) => item.simulated);
-  return json({ ok: true, simulated, results });
+  let syncedAt = Number(settings.bot_profile_synced_at || 0) || 0;
+  if (results.some((item) => item.ok && !item.simulated)) {
+    syncedAt = Date.now();
+    await saveSettings(env, { bot_profile_synced_at: String(syncedAt) });
+  }
+  await logAudit(env, "bot.profile", Object.keys(filtered).join(", "), clientIp(request));
+  return json({
+    ok: true,
+    simulated,
+    results,
+    syncedAt,
+    profile: {
+      name: String(settings.bot_name || ""),
+      about: String(settings.bot_about || ""),
+      description: String(settings.bot_description || ""),
+      commands,
+      menuButton: settings.bot_menu_button === "default" ? "default" : "commands",
+    },
+  });
+}
+
+async function fetchBotPhotoDataUrl(env, token, me) {
+  let fileId = me?.photo?.small_file_id || me?.photo?.big_file_id;
+  if (!fileId && me?.id) {
+    const photos = await tg(env, "getUserProfilePhotos", { user_id: me.id, limit: 1 }, token, 6000);
+    if (photos.ok && photos.result?.photos?.length) {
+      fileId = photos.result.photos[0]?.[0]?.file_id;
+    }
+  }
+  if (!fileId) return "";
+  const file = await tg(env, "getFile", { file_id: fileId }, token, 6000);
+  if (!file.ok || !file.result?.file_path) return "";
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 6000);
+  try {
+    const res = await fetch("https://api.telegram.org/file/bot" + token + "/" + file.result.file_path, {
+      signal: controller.signal,
+    });
+    if (!res.ok) return "";
+    const buffer = await res.arrayBuffer();
+    if (!buffer || buffer.byteLength > 400000) return "";
+    const bytes = new Uint8Array(buffer);
+    let binary = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    }
+    const type = String(res.headers.get("content-type") || "");
+    return `data:${type.startsWith("image/") ? type : "image/jpeg"};base64,${btoa(binary)}`;
+  } catch {
+    return "";
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// One request that shows the real Telegram profile: identity, photo and the
+// text fields as Telegram stores them, with the saved settings as fallback.
+async function adminBotProfileLive(env) {
+  const settings = await getSettings(env);
+  let savedCommands = [];
+  try {
+    savedCommands = JSON.parse(settings.bot_commands || "[]");
+  } catch {
+    savedCommands = [];
+  }
+  if (!Array.isArray(savedCommands)) savedCommands = [];
+  const saved = {
+    name: String(settings.bot_name || ""),
+    about: String(settings.bot_about || ""),
+    description: String(settings.bot_description || ""),
+    commands: savedCommands.map((item) => ({
+      command: String(item?.command || ""),
+      description: String(item?.description || ""),
+    })),
+    menuButton: settings.bot_menu_button === "default" ? "default" : "commands",
+  };
+
+  const token = await resolveMainBotToken(env);
+  let me = { ok: false, simulated: !token };
+  let liveName = null;
+  let liveAbout = null;
+  let liveDescription = null;
+  let liveCommands = null;
+  let photo = "";
+  if (token) {
+    const [meRes, nameRes, aboutRes, descRes, cmdRes] = await Promise.all([
+      tg(env, "getMe", {}, token, 6000),
+      tg(env, "getMyName", {}, token, 6000),
+      tg(env, "getMyShortDescription", {}, token, 6000),
+      tg(env, "getMyDescription", {}, token, 6000),
+      tg(env, "getMyCommands", {}, token, 6000),
+    ]);
+    me = meRes;
+    if (nameRes.ok && typeof nameRes.result?.name === "string") liveName = nameRes.result.name;
+    if (aboutRes.ok && typeof aboutRes.result?.short_description === "string") liveAbout = aboutRes.result.short_description;
+    if (descRes.ok && typeof descRes.result?.description === "string") liveDescription = descRes.result.description;
+    if (cmdRes.ok && Array.isArray(cmdRes.result)) {
+      liveCommands = cmdRes.result.map((item) => ({
+        command: String(item?.command || ""),
+        description: String(item?.description || ""),
+      }));
+    }
+    if (me.ok) photo = await fetchBotPhotoDataUrl(env, token, me.result);
+  }
+
+  const pickText = (liveValue, savedValue) =>
+    typeof liveValue === "string" && liveValue.trim() ? liveValue : savedValue;
+  const pickCommands = Array.isArray(liveCommands) && liveCommands.length ? liveCommands : saved.commands;
+  const connected = !!(me.ok && !me.simulated);
+  const hasLive =
+    connected &&
+    ((typeof liveName === "string" && liveName.trim()) ||
+      (typeof liveAbout === "string" && liveAbout.trim()) ||
+      (typeof liveDescription === "string" && liveDescription.trim()) ||
+      (Array.isArray(liveCommands) && liveCommands.length > 0));
+
+  return json({
+    ok: true,
+    connected,
+    simulated: !token || !!me.simulated,
+    source: hasLive ? "live" : "saved",
+    botId: me.ok ? Number(me.result?.id) || 0 : 0,
+    username: me.ok ? String(me.result?.username || "") : "",
+    firstName: me.ok ? String(me.result?.first_name || "") : "",
+    photo,
+    profile: {
+      name: pickText(liveName, saved.name),
+      about: pickText(liveAbout, saved.about),
+      description: pickText(liveDescription, saved.description),
+      commands: pickCommands,
+      menuButton: saved.menuButton,
+    },
+    saved,
+    syncedAt: Number(settings.bot_profile_synced_at || 0) || 0,
+    fetchedAt: Date.now(),
+  });
 }
 
 async function adminBotPhoto(request, env) {
@@ -13014,6 +13233,7 @@ async function handleAdminApi(request, env, url, session = null, ctx = null) {
   if (path === "/api/admin/export" && method === "GET") return adminExport(request, env, url);
   if (path === "/api/admin/bot/connect" && method === "POST") return adminBotConnect(request, env);
   if (path === "/api/admin/bot/profile" && method === "POST") return adminBotProfile(request, env);
+  if (path === "/api/admin/bot/profile/live" && method === "GET") return adminBotProfileLive(env);
   if (path === "/api/admin/bot/photo" && method === "GET") return adminBotPhoto(request, env);
   if (path === "/api/admin/bot/photo/file" && method === "GET") return adminBotPhotoFile(request, env);
   if (path === "/api/admin/business" && method === "GET") return json(await adminBusiness(env));
@@ -13191,6 +13411,9 @@ async function handlePortalApi(request, env, url, session) {
   }
   if ((match = path.match(/^\/api\/portal\/conversations\/(-?\d+)\/messages$/)) && method === "GET") {
     return json(await portalMessages(env, session, Number(match[1]), url));
+  }
+  if ((match = path.match(/^\/api\/portal\/conversations\/(-?\d+)\/meta$/)) && method === "PUT") {
+    return json(await portalContactMeta(request, env, session, Number(match[1])));
   }
   if ((match = path.match(/^\/api\/portal\/conversations\/(-?\d+)\/reply$/)) && method === "POST") {
     return json(await portalReply(request, env, session, Number(match[1])));

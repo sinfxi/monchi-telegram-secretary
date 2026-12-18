@@ -1,6 +1,7 @@
 import "./admin.css";
 import "./squish.css";
 import { initSquish } from "./squish.js";
+import { installLiquidSave, liquidNotifyToast } from "./liquidSave.js";
 
 initSquish();
 
@@ -263,6 +264,7 @@ function ruleMatches(text, rule) {
 }
 
 function toast(message, type = "success") {
+  liquidNotifyToast(type === "error" ? "error" : "ok");
   const wrap = $("#toast");
   const node = document.createElement("div");
   node.className = `toast ${type === "error" ? "error" : ""}`;
@@ -618,7 +620,7 @@ async function switchView(view) {
 
   try {
     if (view === "dashboard") {
-      await Promise.all([loadOverview(), loadAudit(), loadUsageStats(), loadConversions(), loadTwofaStatus()]);
+      await Promise.all([loadOverview(), loadAudit(), loadUsageStats(), loadConversions(), loadTwofaStatus(), loadPortalNotice()]);
     } else if (view === "server") {
       await loadServerPage();
       startServerAuto();
@@ -1032,6 +1034,7 @@ function renderDashboard() {
 
   renderOnboarding(data);
   renderHealth(data);
+  renderHealthScore(data);
   updateChips();
 
   const feed = $("#recentMessages");
@@ -3356,23 +3359,193 @@ function renderBotStatus() {
   $("#botName").value = settings.bot_name || "";
   $("#botAbout").value = settings.bot_about || "";
   $("#botDescription").value = settings.bot_description || "";
+  if ($("#botMenuButton")) {
+    $("#botMenuButton").value = settings.bot_menu_button === "default" ? "default" : "commands";
+  }
+  state.liveProfile = null;
   renderCommands(parseJson(settings.bot_commands, []));
-  loadBotPhoto();
+  updateProfilePreview();
+  updateProfileMeta();
+  loadLiveProfile();
 }
 
-async function loadBotPhoto() {
+let profileLiveSeq = 0;
+
+async function loadLiveProfile({ applyProfile = false } = {}) {
+  const seq = ++profileLiveSeq;
   try {
-    const data = await api("/api/admin/bot/photo");
-    const img = $("#botProfilePhoto");
-    if (img) {
-      img.src = "/api/admin/bot/photo/file?" + Date.now();
-      img.style.display = "";
-      img.onerror = () => { img.style.display = "none"; };
+    const data = await api("/api/admin/bot/profile/live", { cacheTtl: 0 });
+    if (seq !== profileLiveSeq) return null;
+    state.liveProfile = data;
+    if (data.username && state.settings) state.settings.bot_username = data.username;
+    if (data.photo) state.botPhoto = data.photo;
+    if (applyProfile && data.profile) {
+      $("#botName").value = data.profile.name || "";
+      $("#botAbout").value = data.profile.about || "";
+      $("#botDescription").value = data.profile.description || "";
+      if ($("#botMenuButton")) {
+        $("#botMenuButton").value = data.profile.menuButton === "default" ? "default" : "commands";
+      }
+      renderCommands(data.profile.commands || []);
     }
-    const label = $("#botProfilePhotoLabel");
-    if (label) label.textContent = data.username ? `@${data.username}` : "تصویر پروفایل ربات";
-  } catch {
-    // ignore
+    updateProfilePreview();
+    updateProfileMeta();
+    updateCommandsMeta();
+    return data;
+  } catch (error) {
+    if (seq !== profileLiveSeq) return null;
+    state.liveProfile = {
+      ...(state.liveProfile || {}),
+      connected: false,
+      simulated: false,
+      source: "saved",
+      readError: error.message || "خطا",
+    };
+    updateProfileMeta();
+    return null;
+  }
+}
+
+function updateCharCount(id, value, max) {
+  const el = $(id);
+  if (el) el.textContent = `${formatNumber(value)}/${formatNumber(max)}`;
+}
+
+function updateProfilePreview() {
+  if (!$("#botPreviewName")) return;
+  const name = ($("#botName")?.value || "").trim();
+  const about = ($("#botAbout")?.value || "").trim();
+  const description = ($("#botDescription")?.value || "").trim();
+  const username = state.liveProfile?.username || state.settings?.bot_username || "";
+  $("#botPreviewName").textContent = name || "ربات بدون نام";
+  $("#botPreviewUsername").textContent = username ? `@${username}` : "بدون یوزرنیم";
+  $("#botPreviewAbout").textContent = about || description || "توضیحی برای ربات نوشته نشده است.";
+  const link = $("#profileOpenLink");
+  if (link) {
+    if (username) {
+      link.href = `https://t.me/${encodeURIComponent(username)}`;
+      link.classList.remove("hidden");
+    } else {
+      link.classList.add("hidden");
+    }
+  }
+  const img = $("#botProfilePhoto");
+  const fallback = $("#botPhotoFallback");
+  if (img && fallback) {
+    if (state.botPhoto) {
+      if (img.getAttribute("src") !== state.botPhoto) img.src = state.botPhoto;
+      img.classList.remove("hidden");
+      fallback.classList.add("hidden");
+    } else {
+      img.classList.add("hidden");
+      fallback.classList.remove("hidden");
+    }
+  }
+  updateCharCount("#botNameCount", ($("#botName")?.value || "").length, 64);
+  updateCharCount("#botAboutCount", ($("#botAbout")?.value || "").length, 120);
+  updateCharCount("#botDescriptionCount", ($("#botDescription")?.value || "").length, 512);
+}
+
+function updateProfileMeta() {
+  const meta = $("#profileMeta");
+  const badge = $("#profileSyncBadge");
+  const live = state.liveProfile;
+  const settings = state.settings || {};
+  const syncedAt = Number(live?.syncedAt || settings.bot_profile_synced_at || 0) || 0;
+  const rows = [];
+  if (!live) {
+    rows.push(["اتصال تلگرام", "در حال خواندن…"]);
+  } else if (live.connected) {
+    rows.push(["اتصال تلگرام", live.username ? `متصل · @${live.username}` : "متصل"]);
+  } else if (live.simulated) {
+    rows.push(["اتصال تلگرام", "حالت آزمایشی · توکن تنظیم نشده"]);
+  } else {
+    rows.push(["اتصال تلگرام", live.readError ? `خطا: ${live.readError}` : "تلگرام پاسخ نداد"]);
+  }
+  if (live?.botId) rows.push(["شناسه ربات", String(live.botId)]);
+  if (live) {
+    rows.push([
+      "منبع نمایش",
+      live.source === "live"
+        ? `مستقیم از تلگرام${live.fetchedAt ? ` · ${formatDate(live.fetchedAt)}` : ""}`
+        : "تنظیمات ذخیره‌شده",
+    ]);
+  }
+  rows.push(["آخرین همگام‌سازی", syncedAt ? formatDate(syncedAt) : "هنوز انجام نشده"]);
+  if (meta) {
+    meta.innerHTML = rows
+      .map(([label, value]) => `<div class="status-row"><span>${label}</span><strong>${esc(value)}</strong></div>`)
+      .join("");
+  }
+  if (badge) {
+    if (!live) {
+      badge.textContent = "در حال خواندن…";
+      badge.className = "badge";
+    } else if (live.connected && live.source === "live") {
+      badge.textContent = "همگام با تلگرام";
+      badge.className = "badge ok";
+    } else if (live.connected) {
+      badge.textContent = "متصل · مقادیر ذخیره‌شده";
+      badge.className = "badge";
+    } else if (live.simulated) {
+      badge.textContent = "حالت آزمایشی";
+      badge.className = "badge warn";
+    } else {
+      badge.textContent = "بدون اتصال";
+      badge.className = "badge warn";
+    }
+  }
+}
+
+const BOT_COMMAND_LIMIT = 20;
+
+function validateCommands() {
+  const rows = $$("#commandsList .command-row").map((row) => {
+    const inputs = $$("input", row);
+    return { commandInput: inputs[0], descInput: inputs[1] };
+  });
+  const seen = new Set();
+  const commands = [];
+  const errors = [];
+  rows.forEach(({ commandInput, descInput }) => {
+    const command = String(commandInput?.value || "").trim().toLowerCase();
+    const description = String(descInput?.value || "").trim();
+    commandInput?.classList.remove("invalid");
+    descInput?.classList.remove("invalid");
+    if (!command && !description) return;
+    if (!/^[a-z0-9_]{1,32}$/.test(command)) {
+      commandInput?.classList.add("invalid");
+      errors.push(`دستور «${command || "خالی"}» فقط حروف کوچک انگلیسی، عدد و _ می‌پذیرد.`);
+    } else if (seen.has(command)) {
+      commandInput?.classList.add("invalid");
+      errors.push(`دستور /${command} تکراری است.`);
+    }
+    if (!description) {
+      descInput?.classList.add("invalid");
+      errors.push(`برای دستور /${command || "—"} یک توضیح بنویسید.`);
+    }
+    if (command && description && !seen.has(command)) {
+      seen.add(command);
+      commands.push({ command, description });
+    }
+  });
+  if (commands.length > BOT_COMMAND_LIMIT) {
+    errors.push(`حداکثر ${formatNumber(BOT_COMMAND_LIMIT)} دستور مجاز است.`);
+  }
+  return { commands, errors };
+}
+
+function updateCommandsMeta() {
+  const { commands, errors } = validateCommands();
+  updateCharCount("#commandsCount", commands.length, BOT_COMMAND_LIMIT);
+  const hint = $("#commandsHint");
+  if (!hint) return;
+  if (errors.length) {
+    hint.textContent = errors[0];
+    hint.classList.remove("hidden");
+  } else {
+    hint.textContent = "";
+    hint.classList.add("hidden");
   }
 }
 
@@ -3381,6 +3554,7 @@ function renderCommands(commands) {
   list.innerHTML = "";
   (Array.isArray(commands) ? commands : []).forEach((command) => addCommandRow(command));
   if (!list.children.length) addCommandRow({ command: "start", description: "شروع" });
+  updateCommandsMeta();
 }
 
 function addCommandRow(command = { command: "", description: "" }) {
@@ -3397,64 +3571,88 @@ function renderBusiness() {
   const data = state.business;
   const badge = $("#businessBadge");
   if (!badge) return;
-  const active = (data?.connections || []).find((item) => item.isEnabled);
+  const connections = data?.connections || [];
+  const ready = connections.filter((item) => item.isEnabled && item.canReply && !item.checkError);
 
   if (!data?.tokenConfigured) {
     badge.textContent = "در انتظار توکن";
     badge.className = "badge warn";
-  } else if (!active) {
+  } else if (!connections.length) {
     badge.textContent = "متصل نیست";
     badge.className = "badge warn";
-  } else if (!active.canReply) {
-    badge.textContent = "بدون اجازه پاسخ";
-    badge.className = "badge warn";
-  } else if (active.checkError) {
-    badge.textContent = "خطا در بررسی";
-    badge.className = "badge warn";
   } else {
-    badge.textContent = "متصل";
-    badge.className = "badge ok";
+    badge.textContent = `${formatNumber(connections.length)} اتصال`;
+    badge.className = `badge ${ready.length === connections.length ? "ok" : "warn"}`;
   }
 
-  const rows = [];
-  if (!data?.tokenConfigured) {
-    rows.push(["وضعیت", "توکن ربات تنظیم نشده"]);
-    rows.push(["مرحله بعد", "TELEGRAM_BOT_TOKEN را در Secrets بگذارید"]);
-  } else if (!active) {
-    rows.push(["وضعیت", "هنوز حسابی وصل نشده"]);
-    rows.push(["مرحله بعد", "Secretary Mode را روشن و ربات را در Chat Automation اضافه کنید"]);
-  } else {
-    rows.push(["حساب تلگرام", active.name || "بدون نام"]);
-    rows.push(["یوزرنیم", active.username ? `@${active.username}` : "—"]);
-    rows.push(["اجازه پاسخ", active.canReply ? "روشن" : "خاموش — پاسخ خودکار ارسال نمی‌شود"]);
-    rows.push(["اتصال از", formatDate(active.connectedAt)]);
-    rows.push(["شناسه اتصال", `${String(active.id).slice(0, 10)}…`]);
-    rows.push([
-      "آخرین بررسی خودکار",
-      formatDate(active.lastCheckedAt || data.checkedAt),
-    ]);
-    if (active.checkError) rows.push(["خطای بررسی", active.checkError]);
-    if (data.errors?.length) rows.push(["آخرین بررسی دستی", data.errors[0].error]);
+  const list = $("#businessStatus");
+  if (list) {
+    if (!data?.tokenConfigured) {
+      list.innerHTML = `<div class="empty"><strong>توکن ربات تنظیم نشده</strong><span>TELEGRAM_BOT_TOKEN را در Secrets بگذارید.</span></div>`;
+    } else if (!connections.length) {
+      list.innerHTML = `<div class="empty"><strong>هنوز حسابی وصل نشده</strong><span>Secretary Mode را روشن و ربات را در Chat Automation اضافه کنید؛ حساب‌ها پس از اتصال اینجا ظاهر می‌شوند.</span></div>`;
+    } else {
+      list.innerHTML = connections
+        .map((item) => {
+          const stateLabel = item.checkError
+            ? "خطا در بررسی"
+            : !item.isEnabled
+              ? "غیرفعال"
+              : !item.canReply
+                ? "بدون اجازه پاسخ"
+                : "متصل";
+          const tone = stateLabel === "متصل" ? "ok" : "warn";
+          const owner = item.ownerName || item.ownerUsername
+            ? `${item.ownerName || "بدون نام"}${item.ownerUsername ? ` · @${item.ownerUsername}` : ""}`
+            : "حساب مدیر";
+          const rows = [
+            ["حساب تلگرام", item.name || "بدون نام"],
+            ["یوزرنیم", item.username ? `@${item.username}` : "—"],
+            ["کاربر (مالک)", owner],
+            ["ربات", item.botName || "ربات اصلی"],
+            ["اجازه پاسخ", item.canReply ? "روشن" : "خاموش — پاسخ خودکار ارسال نمی‌شود"],
+            ["اجازه خواندن پیام", item.canReadMessages ? "روشن" : "خاموش"],
+            ["وضعیت", item.isEnabled ? "فعال" : "غیرفعال"],
+            ["اتصال از", formatDate(item.connectedAt)],
+            ["شناسه اتصال", `${String(item.id).slice(0, 10)}…`],
+            ["آخرین بررسی خودکار", formatDate(item.lastCheckedAt || data.checkedAt)],
+          ];
+          if (item.checkError) rows.push(["خطای بررسی", item.checkError]);
+          return `<div class="business-item">
+            <div class="business-item-head">
+              <strong>${esc(item.name || item.username || "حساب بدون نام")}</strong>
+              <span class="badge ${tone}">${stateLabel}</span>
+            </div>
+            <div class="status-list">
+              ${rows
+                .map(([label, value]) => `<div class="status-row"><span>${label}</span><strong>${esc(value)}</strong></div>`)
+                .join("")}
+            </div>
+          </div>`;
+        })
+        .join("");
+    }
   }
-
-  $("#businessStatus").innerHTML = rows
-    .map(([label, value]) => `<div class="status-row"><span>${label}</span><strong>${esc(value)}</strong></div>`)
-    .join("");
 
   const businessAlert = $("#businessAlert");
   if (businessAlert) {
-    const failed = (data?.connections || []).filter((item) => item.checkError);
-    if (failed.length) {
-      businessAlert.innerHTML = failed
-        .map(
-          (item) => `<div class="notice-block">
-            <strong>بررسی خودکار اتصال ناموفق بود${item.botName ? ` · ${esc(item.botName)}` : ""}</strong>
+    const blocks = [];
+    for (const item of connections.filter((c) => c.checkError)) {
+      blocks.push(`<div class="notice-block">
+            <strong>بررسی خودکار اتصال ناموفق بود${item.name ? ` · ${esc(item.name)}` : item.botName ? ` · ${esc(item.botName)}` : ""}</strong>
             <span>تلگرام برای این اتصال خطا برگرداند: <code dir="ltr">${esc(item.checkError)}</code> — ممکن است اتصال قطع شده باشد. در تلگرام → Chat Automation دوباره وصل کنید و سپس بررسی را تکرار کنید.</span>
             <span class="notice-meta">آخرین بررسی خودکار: ${formatDate(item.lastCheckedAt || data.checkedAt)}</span>
             <div class="notice-actions"><button class="notice-btn" type="button" data-action="retry-business-check">بررسی دوبارهٔ اتصال</button></div>
-          </div>`
-        )
-        .join("");
+          </div>`);
+    }
+    if (data?.errors?.length) {
+      blocks.push(`<div class="notice-block">
+            <strong>خطای آخرین بررسی دستی</strong>
+            <span><code dir="ltr">${esc(data.errors[0].error)}</code></span>
+          </div>`);
+    }
+    if (blocks.length) {
+      businessAlert.innerHTML = blocks.join("");
       businessAlert.classList.remove("hidden");
     } else {
       businessAlert.classList.add("hidden");
@@ -3464,14 +3662,17 @@ function renderBusiness() {
 
   const link = $("#botOpenLink");
   const username = state.settings?.bot_username;
-  if (username) {
-    link.href = `https://t.me/${encodeURIComponent(username)}`;
-    link.textContent = `باز کردن @${username}`;
-    link.classList.remove("hidden");
-  } else {
-    link.classList.add("hidden");
+  if (link) {
+    if (username) {
+      link.href = `https://t.me/${encodeURIComponent(username)}`;
+      link.textContent = `باز کردن @${username}`;
+      link.classList.remove("hidden");
+    } else {
+      link.classList.add("hidden");
+    }
   }
-  $("#refreshBusinessBtn").disabled = !data?.tokenConfigured;
+  const refreshBtn = $("#refreshBusinessBtn");
+  if (refreshBtn) refreshBtn.disabled = !data?.tokenConfigured;
 }
 
 async function loadBotPage() {
@@ -3909,7 +4110,39 @@ $("#botList")?.addEventListener("click", async (event) => {
   }
 });
 
-$("#addCommand").addEventListener("click", () => addCommandRow());
+$("#addCommand").addEventListener("click", () => {
+  addCommandRow();
+  updateCommandsMeta();
+});
+for (const id of ["botName", "botAbout", "botDescription"]) {
+  $(id)?.addEventListener("input", updateProfilePreview);
+}
+$("#commandsList")?.addEventListener("input", updateCommandsMeta);
+$("#profileRefreshBtn")?.addEventListener("click", async () => {
+  const button = $("#profileRefreshBtn");
+  if (!button || button.disabled) return;
+  const label = button.textContent;
+  button.disabled = true;
+  button.textContent = "در حال خواندن…";
+  try {
+    const data = await loadLiveProfile({ applyProfile: true });
+    if (!data) {
+      toast("خواندن پروفایل از تلگرام ناموفق بود.", "error");
+    } else if (!data.connected) {
+      toast(
+        data.simulated
+          ? "توکن ربات تنظیم نشده؛ مقادیر ذخیره‌شده نمایش داده شد."
+          : "تلگرام پاسخ نداد؛ مقادیر ذخیره‌شده نمایش داده شد.",
+        "error"
+      );
+    } else {
+      toast(data.source === "live" ? "پروفایل از تلگرام خوانده شد." : "پروفایل ذخیره‌شده نمایش داده شد.");
+    }
+  } finally {
+    button.disabled = false;
+    button.textContent = label;
+  }
+});
 
 $("#connectBtn").addEventListener("click", async () => {
   const button = $("#connectBtn");
@@ -3981,12 +4214,19 @@ $("#copyWebhook").addEventListener("click", async () => {
 $("#profileForm").addEventListener("submit", async (event) => {
   event.preventDefault();
   const button = $("#saveProfileBtn");
-  const commands = $$("#commandsList .command-row")
-    .map((row) => {
-      const inputs = $$("input", row);
-      return { command: inputs[0].value.trim(), description: inputs[1].value.trim() };
-    })
-    .filter((item) => item.command && item.description);
+  const { commands, errors } = validateCommands();
+  if (errors.length) {
+    toast(errors[0], "error");
+    return;
+  }
+
+  const payload = {
+    bot_name: $("#botName").value.trim(),
+    bot_about: $("#botAbout").value.trim(),
+    bot_description: $("#botDescription").value.trim(),
+    bot_menu_button: $("#botMenuButton")?.value === "default" ? "default" : "commands",
+    bot_commands: commands,
+  };
 
   if (button.disabled) return;
   button.disabled = true;
@@ -3994,22 +4234,43 @@ $("#profileForm").addEventListener("submit", async (event) => {
   try {
     const data = await api("/api/admin/bot/profile", {
       method: "POST",
-      body: {
-        profile: {
-          bot_name: $("#botName").value.trim(),
-          bot_about: $("#botAbout").value.trim(),
-          bot_description: $("#botDescription").value.trim(),
-          bot_commands: commands,
-        },
-      },
+      body: { profile: payload },
     });
-    await Promise.all([loadSettings(), loadOverview()]);
-    renderBotStatus();
-    toast(
-      data.simulated
-        ? "پروفایل ذخیره شد؛ چون توکن تنظیم نشده، در حالت آزمایشی ماند."
-        : "پروفایل با تلگرام همگام شد."
-    );
+    profileLiveSeq += 1;
+    const failed = (data.results || []).filter((item) => !item.ok && !item.simulated);
+    const fullyLive = !data.simulated && !failed.length;
+    if (state.settings) {
+      Object.assign(state.settings, {
+        bot_name: payload.bot_name,
+        bot_about: payload.bot_about,
+        bot_description: payload.bot_description,
+        bot_menu_button: payload.bot_menu_button,
+        bot_commands: JSON.stringify(commands),
+        ...(data.syncedAt ? { bot_profile_synced_at: String(data.syncedAt) } : {}),
+      });
+    }
+    if (state.liveProfile) {
+      state.liveProfile = {
+        ...state.liveProfile,
+        syncedAt: data.syncedAt || state.liveProfile.syncedAt || 0,
+        ...(data.profile ? { saved: data.profile } : {}),
+        ...(fullyLive ? { source: "live", fetchedAt: Date.now() } : {}),
+        ...(data.simulated ? { simulated: true } : {}),
+      };
+    }
+    updateProfilePreview();
+    updateProfileMeta();
+    updateCommandsMeta();
+    if (data.simulated) {
+      toast("پروفایل ذخیره شد؛ چون توکن تنظیم نشده، در حالت آزمایشی ماند.");
+    } else if (failed.length) {
+      toast(
+        `ذخیره شد، اما تلگرام برای ${formatNumber(failed.length)} مورد خطا داد: ${failed[0].description || failed[0].method}`,
+        "error"
+      );
+    } else {
+      toast("پروفایل با تلگرام همگام شد.");
+    }
   } catch (error) {
     toast(error.message, "error");
   } finally {
@@ -4425,7 +4686,14 @@ function editCustomer(id) {
 }
 
 function renderCustomers() {
-  const data = state.customers;
+  const all = state.customers || [];
+  const q = String(state.customerQuery || "").trim().toLowerCase();
+  const data = q
+    ? all.filter((item) =>
+        [item.name, item.username, item.company, item.email, item.phone, item.planTitle]
+          .some((value) => String(value || "").toLowerCase().includes(q))
+      )
+    : all;
   const total = data.length;
   const active = data.filter((item) => item.status === "active").length;
   const expiring = data.filter((item) => {
@@ -4444,6 +4712,9 @@ function renderCustomers() {
     .map(([label, value]) => `<article class="stat-card"><div><span class="stat-label">${label}</span><strong>${typeof value === "number" ? formatNumber(value) : value}</strong></div></article>`)
     .join("");
   $("#customersEmpty").classList.toggle("hidden", total > 0);
+  $("#customersEmpty").innerHTML = all.length
+    ? `<strong>مشتری‌ای پیدا نشد</strong><span>عبارت جستجو را عوض کنید.</span>`
+    : `<strong>مشتری ساخته نشده</strong><span>اولین حساب را از فرم کنار بسازید.</span>`;
   $("#customersBody").innerHTML = data
     .map((customer) => `<tr>
       <td><div class="cell-title">${esc(customer.name || customer.username)}</div><div class="cell-sub" dir="ltr">@${esc(customer.username)}${customer.company ? ` · ${esc(customer.company)}` : ""}</div></td>
@@ -4456,7 +4727,7 @@ function renderCustomers() {
             : `${formatNumber(Math.ceil((Number(customer.expiresAt) - Date.now()) / 86400000))} روز مانده`
           : "بدون انقضا"
       } · ${customer.lastLogin ? relativeTime(customer.lastLogin) : "بدون ورود"}</div></td>
-      <td><div class="row-actions"><button class="icon-btn" type="button" data-action="edit-customer" data-id="${customer.id}" title="ویرایش" aria-label="ویرایش مشتری">✎</button><button class="icon-btn" type="button" data-action="delete-customer" data-id="${customer.id}" title="حذف" aria-label="حذف مشتری">✕</button></div></td>
+      <td><div class="row-actions"><button class="icon-btn" type="button" data-action="edit-customer" data-id="${customer.id}" title="ویرایش" aria-label="ویرایش مشتری">✎</button><button class="btn btn-ghost btn-sm" type="button" data-action="renew-customer" data-id="${customer.id}" title="تمدید یک ماه">＋۱ ماه</button><button class="icon-btn" type="button" data-action="copy-customer-link" data-id="${customer.id}" title="کپی لینک پنل" aria-label="کپی لینک پنل">🔗</button><button class="icon-btn" type="button" data-action="delete-customer" data-id="${customer.id}" title="حذف" aria-label="حذف مشتری">✕</button></div></td>
     </tr>`)
     .join("");
 }
@@ -4947,7 +5218,10 @@ document.addEventListener("click", async (event) => {
       await loadCustomers();
       toast("مشتری حذف شد.");
     }
-    else if (action === "remove-command") target.closest(".command-row")?.remove();
+    else if (action === "remove-command") {
+      target.closest(".command-row")?.remove();
+      updateCommandsMeta();
+    }
     else if (action === "renew-webhook") $("#connectBtn").click();
     else if (action === "retry-business-check") $("#refreshBusinessBtn").click();
     else if (action === "open-bot-page") await switchView("bot");
@@ -5601,3 +5875,224 @@ function bindSitePanel() {
 }
 
 bindSitePanel();
+
+/* ------------------------------------------------------------------ */
+/* extra admin features: theme, health score, notice, palette         */
+/* ------------------------------------------------------------------ */
+
+const ADMIN_THEME_KEY = "monchi-admin-theme";
+function applyAdminTheme(theme) {
+  const dark = theme === "dark";
+  document.documentElement.classList.toggle("dark", dark);
+  const btn = $("#adminThemeBtn");
+  if (btn) btn.textContent = dark ? "☀️" : "🌙";
+}
+try { applyAdminTheme(localStorage.getItem(ADMIN_THEME_KEY) || "light"); } catch { applyAdminTheme("light"); }
+$("#adminThemeBtn")?.addEventListener("click", () => {
+  const next = document.documentElement.classList.contains("dark") ? "light" : "dark";
+  try { localStorage.setItem(ADMIN_THEME_KEY, next); } catch {}
+  applyAdminTheme(next);
+});
+
+function renderHealthScore(data) {
+  if (!$("#healthScoreValue")) return;
+  const status = data?.status || {};
+  const health = data?.health || {};
+  const outbound = data?.outbound || {};
+  const factors = [];
+  let score = 0;
+  const add = (label, points, ok, hint) => {
+    if (ok) score += points;
+    factors.push({ label, points, ok, hint });
+  };
+  const tokenOk = Boolean(status.tokenConfigured) && !status.tokenInvalid;
+  add("اتصال ربات تلگرام", 25, tokenOk, status.tokenInvalid ? "توکن نامعتبر است" : status.tokenConfigured ? "توکن معتبر ثبت شده" : "توکن ثبت نشده");
+  const webhookOk = Boolean(status.webhookRemote) || (Boolean(status.webhookConfigured) && !status.webhookStale && !status.webhookError);
+  add("وبهوک تلگرام", 25, webhookOk, status.webhookRemote ? "روی نسخهٔ اصلی ثبت شده" : status.webhookConfigured && !status.webhookStale ? "ثبت شده است" : "نیاز به بررسی یا ثبت دوباره");
+  add("اتصال Business", 20, Boolean(status.businessConnected) && Boolean(status.businessCanReply), status.businessConnected ? (status.businessCanReply ? "متصل با اجازه پاسخ" : "متصل، بدون اجازه پاسخ") : "وصل نشده است");
+  const serverOk = health.status === "ok" || (Boolean(health.d1) && tokenOk);
+  add("سلامت سرور و دیتابیس", 15, serverOk, health.d1 ? "دیتابیس در دسترس است" : "دیتابیس در دسترس نیست");
+  add("حالت منشی", 10, Boolean(status.secretary), status.secretary ? "روشن است" : "خاموش است");
+  const dead = Number(outbound.dead || 0);
+  add("صف پیام‌های خروجی", 5, dead === 0, dead ? `${formatNumber(dead)} پیام ناموفق در صف` : "خطای ارسال ندارد");
+  score = Math.max(0, Math.min(100, Math.round(score)));
+  $("#healthScoreValue").textContent = formatNumber(score);
+  const tone = score >= 80 ? "ok" : score >= 50 ? "warn" : "danger";
+  const badge = $("#healthScoreBadge");
+  if (badge) {
+    badge.className = `badge ${tone === "danger" ? "warn" : tone}`;
+    badge.textContent = score >= 80 ? "عالی" : score >= 50 ? "نیازمند توجه" : "بحرانی";
+  }
+  const bar = $("#healthScoreBar");
+  if (bar) {
+    bar.style.width = `${score}%`;
+    bar.className = tone;
+  }
+  $("#healthScoreText").textContent = score >= 80 ? "همه چیز آماده است؛ ربات می‌تواند پیام‌ها را پاسخ دهد." : score >= 50 ? "چند مورد را کامل کنید تا امتیاز به ۱۰۰ برسد." : "موارد مهمی نیاز به رفع دارند.";
+  $("#healthScoreFactors").innerHTML = factors
+    .map((item) => `<div class="status-row health-factor ${item.ok ? "" : "bad"}"><span>${item.ok ? "✓" : "!"} ${item.label}</span><strong>${item.ok ? "+ " + formatNumber(item.points) : item.hint}</strong></div>`)
+    .join("");
+}
+
+async function loadPortalNotice() {
+  if (!$("#portalNoticeInput")) return;
+  try {
+    const data = await api("/api/admin/settings");
+    const text = String(data.settings?.portal_notice || "");
+    state.settings = { ...(state.settings || {}), ...(data.settings || {}) };
+    $("#portalNoticeInput").value = text;
+    const badge = $("#portalNoticeBadge");
+    if (badge) { badge.className = `badge ${text ? "ok" : ""}`; badge.textContent = text ? "فعال" : "خاموش"; }
+  } catch { /* notice is optional */ }
+}
+
+$("#portalNoticeSaveBtn")?.addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  if (button.disabled) return;
+  button.disabled = true;
+  const label = button.textContent;
+  button.textContent = "در حال ذخیره…";
+  const text = $("#portalNoticeInput").value.trim().slice(0, 600);
+  try {
+    const data = await api("/api/admin/settings", { method: "PUT", body: { settings: { portal_notice: text } } });
+    $("#portalNoticeInput").value = String(data.settings?.portal_notice || "");
+    const badge = $("#portalNoticeBadge");
+    if (badge) { badge.className = `badge ${text ? "ok" : ""}`; badge.textContent = text ? "فعال" : "خاموش"; }
+    $("#portalNoticeStatus").textContent = text ? "اعلان ذخیره شد و در پنل مشتریان نمایش داده می‌شود." : "اعلان پاک شد.";
+    toast(text ? "اعلان مشتریان ذخیره شد" : "اعلان حذف شد");
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    button.disabled = false;
+    button.textContent = label;
+  }
+});
+
+$("#customerSearch")?.addEventListener("input", (event) => {
+  state.customerQuery = event.target.value;
+  if (state.view === "customers") renderCustomers();
+});
+
+$("#exportCustomersBtn")?.addEventListener("click", () => {
+  const rows = state.customers || [];
+  if (!rows.length) { toast("مشتری‌ای برای خروجی نیست", "error"); return; }
+  const cell = (value) => `"${String(value ?? "").replace(/"/g, '""')}"`;
+  const lines = [["id", "username", "name", "email", "phone", "company", "plan", "status", "price", "bot_limit", "expires_at", "created_at"]];
+  for (const item of rows) {
+    lines.push([item.id, item.username, item.name, item.email, item.phone, item.company, item.plan, item.status, item.price, item.botLimit, item.expiresAt ? new Date(Number(item.expiresAt)).toISOString() : "", item.createdAt ? new Date(Number(item.createdAt)).toISOString() : ""]);
+  }
+  const csv = "\uFEFF" + lines.map((line) => line.map(cell).join(",")).join("\n");
+  const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `customers-${new Date().toISOString().slice(0, 10)}.csv`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+  toast("خروجی CSV ساخته شد");
+});
+
+document.addEventListener("click", async (event) => {
+  const copy = event.target.closest("[data-copy-text]");
+  if (copy) {
+    const text = copy.dataset.copyText || "";
+    if (!text) return;
+    try { await navigator.clipboard.writeText(text); toast("کپی شد"); } catch { toast(text); }
+  }
+});
+
+document.addEventListener("click", async (event) => {
+  const target = event.target.closest("[data-action]");
+  if (!target) return;
+  const action = target.dataset.action;
+  if (action === "renew-customer") {
+    const id = Number(target.dataset.id);
+    if (!id || target.disabled) return;
+    if (!window.confirm("اشتراک این مشتری یک ماه تمدید شود؟")) return;
+    target.disabled = true;
+    try {
+      await api(`/api/admin/customers/${id}/subscription`, { method: "POST", body: { action: "renew", months: 1 } });
+      await loadCustomers();
+      toast("اشتراک یک ماه تمدید شد");
+    } catch (error) {
+      toast(error.message, "error");
+    } finally {
+      target.disabled = false;
+    }
+  } else if (action === "copy-customer-link") {
+    const link = `${location.origin}${state.portalPath || ""}`;
+    try { await navigator.clipboard.writeText(link); toast("لینک پنل مشتری کپی شد"); } catch { toast(link); }
+  }
+});
+
+/* command palette */
+function adminPaletteItems() {
+  const items = Object.entries(VIEW_TITLES).map(([view, meta]) => ({
+    title: meta[0],
+    sub: `بخش پنل · ${meta[1]}`,
+    run: () => switchView(view),
+  }));
+  for (const customer of state.customers || []) {
+    items.push({
+      title: customer.name || customer.username,
+      sub: `مشتری · @${customer.username} · ${customer.planTitle || ""}`,
+      run: () => switchView("customers").then(() => editCustomer(customer.id)),
+    });
+  }
+  items.push(
+    { title: "تغییر تم روشن/تاریک", sub: "عملیات سریع", run: () => $("#adminThemeBtn")?.click() },
+    { title: "تازه‌سازی همهٔ داده‌ها", sub: "عملیات سریع", run: () => $("#refreshBtn")?.click() },
+    { title: "اعلان به مشتریان", sub: "عملیات سریع", run: () => { switchView("dashboard"); setTimeout(() => $("#portalNoticeInput")?.focus(), 400); } }
+  );
+  return items;
+}
+
+function renderAdminPalette(query = "") {
+  const q = String(query || "").trim().toLowerCase();
+  const items = adminPaletteItems().filter((item) => !q || `${item.title} ${item.sub}`.toLowerCase().includes(q)).slice(0, 20);
+  state.paletteItems = items;
+  const box = $("#adminPaletteResults");
+  if (!box) return;
+  box.innerHTML = items.length
+    ? items.map((item, index) => `<button class="palette-item" type="button" data-palette-index="${index}"><strong>${esc(item.title)}</strong><small>${esc(item.sub)}</small></button>`).join("")
+    : `<div class="palette-empty">چیزی پیدا نشد. عبارت دیگری امتحان کنید.</div>`;
+}
+
+function openAdminPalette() {
+  const modal = $("#adminPaletteModal");
+  if (!modal) return;
+  modal.classList.remove("hidden");
+  $("#adminPaletteInput").value = "";
+  renderAdminPalette("");
+  setTimeout(() => $("#adminPaletteInput")?.focus(), 40);
+}
+function closeAdminPalette() { $("#adminPaletteModal")?.classList.add("hidden"); }
+
+$("#adminPaletteBtn")?.addEventListener("click", openAdminPalette);
+$("#adminPaletteInput")?.addEventListener("input", (event) => renderAdminPalette(event.target.value));
+$("#adminPaletteInput")?.addEventListener("keydown", (event) => {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    const first = state.paletteItems?.[0];
+    if (first) { closeAdminPalette(); first.run(); }
+  }
+});
+$("#adminPaletteResults")?.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-palette-index]");
+  if (!button) return;
+  const item = state.paletteItems?.[Number(button.dataset.paletteIndex)];
+  if (!item) return;
+  closeAdminPalette();
+  item.run();
+});
+$$("[data-close-palette]").forEach((node) => node.addEventListener("click", closeAdminPalette));
+document.addEventListener("keydown", (event) => {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+    event.preventDefault();
+    if ($("#adminPaletteModal")?.classList.contains("hidden")) openAdminPalette(); else closeAdminPalette();
+  }
+  if (event.key === "Escape") closeAdminPalette();
+});
+
+installLiquidSave({ formatNumber });

@@ -1,6 +1,7 @@
 import "./admin.css";
 import "./squish.css";
 import { initSquish } from "./squish.js";
+import { installLiquidSave, liquidNotifyToast } from "./liquidSave.js";
 
 initSquish();
 
@@ -61,6 +62,7 @@ const clock = (value) => {
 };
 
 function toast(message, type = "success") {
+  liquidNotifyToast(type === "error" ? "error" : "ok");
   const wrap = $("#toast");
   const node = document.createElement("div");
   node.className = `toast ${type === "error" ? "error" : ""}`;
@@ -550,6 +552,7 @@ async function loadOverview() {
   state.overview = await api("/api/portal/overview", { cacheTtl: 30000 });
   state.customer = state.overview.customer || state.customer;
   renderOverview();
+  renderPortalExtras();
   loadPortalChatSessions().catch(() => {});
 }
 
@@ -580,7 +583,7 @@ function renderBots() {
           <div class="bot-body"><strong dir="ltr">${esc(botLabel(bot))}</strong><small>${bot.tokenInvalid ? "توکن را از BotFather دوباره بگیرید و ربات را حذف/دوباره اضافه کنید." : stateText}${bot.status === "online" ? " · آنلاین" : ""}</small><small>${businessText}</small></div>
           <span class="badge ${bot.businessConnected ? "ok" : bot.webhookRemote ? "ok" : bot.tokenInvalid || bot.webhookStale ? "warn" : bot.webhookConfigured ? "ok" : ""}">${bot.businessConnected ? "Business متصل" : bot.webhookRemote ? "نسخهٔ اصلی" : bot.tokenInvalid ? "نامعتبر" : bot.webhookConfigured ? "متصل" : "بررسی"}</span>
           <div class="inline-actions">
-            ${bot.telegramLink ? `<a class="btn btn-soft" href="${esc(bot.telegramLink)}" target="_blank" rel="noopener">اتصال حساب تلگرام</a>` : ""}
+            ${bot.telegramLink ? `<a class="btn btn-soft" href="${esc(bot.telegramLink)}" target="_blank" rel="noopener">اتصال حساب تلگرام</a><button class="btn btn-ghost" type="button" data-copy-text="${esc(bot.telegramLink)}">کپی لینک</button>` : ""}
             <button class="btn btn-soft" type="button" data-bot-action="connect" data-bot-id="${esc(bot.id)}">اتصال دوباره</button>
             <button class="btn btn-ghost" type="button" data-bot-action="disable" data-bot-id="${esc(bot.id)}">خاموش</button>
             <button class="btn btn-ghost" type="button" data-bot-action="remove" data-bot-id="${esc(bot.id)}">حذف</button>
@@ -763,7 +766,7 @@ function renderRules() {
     .map(
       (rule) => `<tr>
         <td><strong>${esc(rule.name)}</strong><small class="muted-line">${esc(rule.match_type)} · ${num(rule.hits)} اجرا</small></td>
-        <td><span class="chip" dir="auto">${esc(rule.keywords)}</span></td>
+        <td><span class="chip" dir="auto">${esc(ruleKeywordList(rule.keywords).join(", "))}</span></td>
         <td><span class="badge ${Number(rule.enabled) ? "ok" : "warn"}">${Number(rule.enabled) ? "فعال" : "خاموش"}</span></td>
         <td><div class="inline-actions"><button class="btn btn-ghost" type="button" data-rule-toggle="${rule.id}">${Number(rule.enabled) ? "خاموش کن" : "روشن کن"}</button><button class="btn btn-ghost" type="button" data-rule-edit="${rule.id}">ویرایش</button><button class="btn btn-ghost" type="button" data-rule-del="${rule.id}">حذف</button></div></td>
       </tr>`
@@ -846,7 +849,7 @@ $("#rulesBody").addEventListener("click", async (event) => {
     if (!rule) return;
     $("#ruleId").value = rule.id;
     $("#ruleName").value = rule.name || "";
-    $("#ruleKeywords").value = rule.keywords || "";
+    $("#ruleKeywords").value = ruleKeywordList(rule.keywords).join(", ");
     $("#ruleMatchType").value = rule.match_type || "contains";
     $("#ruleReply").value = rule.reply || "";
     $("#rulePriority").value = String(rule.priority ?? 100);
@@ -990,14 +993,22 @@ async function openConversation(chatId, botId) {
       <div class="thread-meta"><strong>${esc(data.contact.name)}</strong><span dir="ltr">${data.contact.username ? `@${esc(data.contact.username)}` : data.contact.chatId}</span></div>
       <span class="badge">${data.contact.business ? "Business" : "ربات"}</span>
     </header>
+    <form class="thread-meta-form" id="portalMetaForm">
+      <input id="portalMetaTags" type="text" placeholder="برچسب‌ها با کاما…" value="${esc((data.contact.tags || []).join(", "))}" />
+      <input id="portalMetaNote" type="text" placeholder="یادداشت دربارهٔ این گفتگو…" value="${esc(data.contact.note || "")}" />
+      <button class="btn btn-ghost btn-sm" type="submit">ذخیره</button>
+    </form>
     <div class="thread-messages" id="threadMessages">
       ${(data.messages || []).map((message) => `<div class="bubble ${message.direction === "in" ? "in" : message.direction === "auto" ? "auto" : "out"}"><span dir="auto">${esc(message.text)}</span><time>${clock(message.created_at)}</time>${message.status?.startsWith("failed") ? `<small class="bubble-error">${esc(message.status)}</small>` : ""}</div>`).join("") || `<div class="thread-empty"><strong>پیامی ثبت نشده</strong></div>`}
     </div>
+    <div class="quick-replies" id="portalQuickReplies"></div>
     <form class="composer" id="portalReplyForm"><textarea id="portalReplyInput" rows="1" maxlength="4000" placeholder="پاسخ خود را بنویسید…"></textarea><button class="btn btn-primary" type="submit">ارسال</button></form>
   </div>`;
   const box = $("#threadMessages");
   box.scrollTop = box.scrollHeight;
   $("#portalReplyForm").addEventListener("submit", sendReply);
+  bindPortalMeta(chatId, botId);
+  renderQuickReplies();
 }
 
 async function sendReply(event) {
@@ -1069,7 +1080,7 @@ function renderBilling(data) {
   const billing = data.billing || {};
   const coin = data.coin || {};
   $("#payInfo").innerHTML = [
-    ["شمارهٔ کارت", billing.card ? `<span dir="ltr">${esc(billing.card)}</span>` : "با پشتیبانی تماس بگیرید"],
+    ["شمارهٔ کارت", billing.card ? `<span dir="ltr">${esc(billing.card)}</span> <button class="btn btn-ghost btn-sm" type="button" data-copy-text="${esc(billing.card)}">کپی</button>` : "با پشتیبانی تماس بگیرید"],
     ["به نام", billing.holder ? esc(billing.holder) : "—"],
     ["پشتیبانی", billing.support ? esc(billing.support) : "—"],
     ["روش پرداخت", billing.gatewayReady ? "درگاه آنلاین، کارت‌به‌کارت یا F-coin" : "کارت‌به‌کارت یا F-coin"],
@@ -1472,4 +1483,282 @@ $("#deleteAccountForm")?.addEventListener("submit", async (event) => {
   }
 });
 
+/* ------------------------------------------------------------------ */
+/* extra customer features: notice, chart, quick replies, meta, sim   */
+/* ------------------------------------------------------------------ */
+
+function portalWeekday(dateStr) {
+  try {
+    return new Intl.DateTimeFormat("fa-IR", { weekday: "short" }).format(new Date(`${dateStr}T00:00:00Z`));
+  } catch { return dateStr; }
+}
+
+function renderPortalExtras() {
+  const data = state.overview || {};
+  const noticeBox = $("#portalNotice");
+  if (noticeBox) {
+    const text = String(data.notice || "").trim();
+    let dismissed = "";
+    try { dismissed = localStorage.getItem("monchi_portal_notice_dismissed") || ""; } catch {}
+    const show = Boolean(text) && dismissed !== text;
+    noticeBox.classList.toggle("hidden", !show);
+    if (show) $("#portalNoticeText").textContent = text;
+    noticeBox.dataset.text = text;
+  }
+
+  const chart = $("#portalChart");
+  if (chart) {
+    const rows = data.chart || [];
+    const total = rows.reduce((sum, item) => sum + Number(item.count || 0), 0);
+    if ($("#portalChartTotal")) $("#portalChartTotal").textContent = `${num(total)} پیام`;
+    const max = Math.max(1, ...rows.map((item) => Number(item.count) || 0));
+    chart.innerHTML = rows.length
+      ? rows.map((item) => {
+          const count = Number(item.count) || 0;
+          const height = count === 0 ? 4 : Math.max(10, Math.round((count / max) * 118));
+          return `<div class="chart-col"><span class="chart-value">${count ? num(count) : ""}</span><div class="chart-bar ${count ? "" : "zero"}" style="height:${height}px"></div><span class="chart-label">${esc(portalWeekday(item.date))}</span></div>`;
+        }).join("")
+      : `<div class="empty"><strong>داده‌ای نیست</strong><span>پس از دریافت پیام، نمودار پر می‌شود.</span></div>`;
+  }
+
+  const rulesBox = $("#portalTopRules");
+  if (rulesBox) {
+    const rules = data.topRules || [];
+    rulesBox.innerHTML = rules.length
+      ? rules.map((rule, index) => `<div class="rank-item"><span class="rank-index">${num(index + 1)}</span><strong>${esc(rule.name)}</strong><span>${num(rule.hits)} اجرا</span></div>`).join("")
+      : `<div class="empty"><strong>قاعده‌ای نیست</strong><span>از بخش «قواعد پاسخ» اولین قاعده را بسازید.</span></div>`;
+  }
+}
+
+$("#portalNoticeClose")?.addEventListener("click", () => {
+  const box = $("#portalNotice");
+  const text = box?.dataset.text || "";
+  if (text) {
+    try { localStorage.setItem("monchi_portal_notice_dismissed", text); } catch {}
+  }
+  box?.classList.add("hidden");
+});
+
+document.addEventListener("click", async (event) => {
+  const copy = event.target.closest("[data-copy-text]");
+  if (!copy) return;
+  const text = copy.dataset.copyText || "";
+  if (!text) return;
+  try { await navigator.clipboard.writeText(text); toast("کپی شد"); } catch { toast(text); }
+});
+
+function bindPortalMeta(chatId, botId) {
+  const form = $("#portalMetaForm");
+  if (!form) return;
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const button = event.target.querySelector("button[type=submit]");
+    if (button.disabled) return;
+    button.disabled = true;
+    try {
+      const result = await api(`/api/portal/conversations/${chatId}/meta`, {
+        method: "PUT",
+        body: {
+          botId,
+          tags: $("#portalMetaTags").value.trim(),
+          note: $("#portalMetaNote").value.trim(),
+        },
+      });
+      if (state.activeConversation) {
+        state.activeConversation.tags = result.tags || [];
+        state.activeConversation.note = result.note || "";
+      }
+      $("#portalMetaTags").value = (result.tags || []).join(", ");
+      $("#portalMetaNote").value = result.note || "";
+      toast("یادداشت و برچسب ذخیره شد");
+    } catch (error) {
+      toast(error.message, "error");
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+
+const QUICK_REPLY_KEY = "monchi_portal_quick_replies";
+function getQuickReplies() {
+  try {
+    const list = JSON.parse(localStorage.getItem(QUICK_REPLY_KEY) || "[]");
+    return Array.isArray(list) ? list.filter((item) => typeof item === "string" && item.trim()).slice(0, 20) : [];
+  } catch { return []; }
+}
+function saveQuickReplies(list) {
+  try { localStorage.setItem(QUICK_REPLY_KEY, JSON.stringify(list.slice(0, 20))); } catch {}
+}
+function renderQuickReplies() {
+  const box = $("#portalQuickReplies");
+  if (!box) return;
+  const list = getQuickReplies();
+  box.innerHTML = list
+    .map((text, index) => `<span class="quick-chip-wrap"><button class="quick-chip" type="button" data-quick-reply="${index}" title="${esc(text)}">${esc(text.slice(0, 28))}</button><button class="quick-chip-remove" type="button" data-quick-reply-remove="${index}" aria-label="حذف پاسخ آماده">✕</button></span>`)
+    .join("") + `<button class="quick-chip quick-chip-add" type="button" data-quick-reply-add>＋ پاسخ آماده</button>`;
+}
+
+document.addEventListener("click", (event) => {
+  const use = event.target.closest("[data-quick-reply]");
+  if (use) {
+    const text = getQuickReplies()[Number(use.dataset.quickReply)] || "";
+    const input = $("#portalReplyInput");
+    if (input && text) {
+      input.value = input.value ? `${input.value}\n${text}` : text;
+      input.focus();
+    }
+    return;
+  }
+  const remove = event.target.closest("[data-quick-reply-remove]");
+  if (remove) {
+    const list = getQuickReplies();
+    const index = Number(remove.dataset.quickReplyRemove);
+    if (!confirm(`پاسخ آماده «${(list[index] || "").slice(0, 30)}» حذف شود؟`)) return;
+    list.splice(index, 1);
+    saveQuickReplies(list);
+    renderQuickReplies();
+    return;
+  }
+  const add = event.target.closest("[data-quick-reply-add]");
+  if (add) {
+    const input = $("#portalReplyInput");
+    const typed = input?.value.trim() || "";
+    const text = prompt("متن پاسخ آماده را بنویسید:", typed || "");
+    if (!text || !text.trim()) return;
+    const list = getQuickReplies();
+    if (!list.includes(text.trim())) list.push(text.trim());
+    saveQuickReplies(list);
+    renderQuickReplies();
+    toast("پاسخ آماده ذخیره شد");
+  }
+});
+
+function ruleKeywordList(value) {
+  const raw = String(value || "").trim();
+  if (!raw) return [];
+  if (raw.startsWith("[")) {
+    try {
+      const list = JSON.parse(raw);
+      if (Array.isArray(list)) return list.map((item) => String(item).trim()).filter(Boolean);
+    } catch { /* fall through to comma split */ }
+  }
+  return raw.split(/[,\n،]/).map((item) => item.trim()).filter(Boolean);
+}
+
+function normalizeRuleText(value) {
+  return String(value || "")
+    .toLowerCase()
+    .replace(/[\u064A\u0649]/g, "ی")
+    .replace(/\u0643/g, "ک")
+    .replace(/[\u200c\u200f\u200e]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function renderRuleSim() {
+  const input = $("#ruleSimInput");
+  const box = $("#ruleSimResult");
+  if (!input || !box) return;
+  const text = normalizeRuleText(input.value);
+  if (!text) {
+    box.classList.add("hidden");
+    box.innerHTML = "";
+    return;
+  }
+  const rules = (state.rules || [])
+    .filter((rule) => Number(rule.enabled))
+    .sort((a, b) => Number(a.priority || 100) - Number(b.priority || 100));
+  let matched = null;
+  for (const rule of rules) {
+    const keywords = ruleKeywordList(rule.keywords).map(normalizeRuleText).filter(Boolean);
+    const type = rule.match_type || "contains";
+    const hit = keywords.some((keyword) => {
+      if (type === "exact") return text === keyword;
+      if (type === "starts") return text.startsWith(keyword);
+      if (type === "regex") {
+        try { return new RegExp(keyword, "i").test(text); } catch { return false; }
+      }
+      return text.includes(keyword);
+    });
+    if (hit) { matched = rule; break; }
+  }
+  box.classList.remove("hidden");
+  box.classList.toggle("notice-ok", Boolean(matched));
+  box.innerHTML = matched
+    ? `<strong>قاعده «${esc(matched.name)}» پاسخ می‌دهد</strong><span>${esc(matched.reply || "")}</span>`
+    : `<strong>هیچ قاعده‌ای پاسخ نمی‌دهد</strong><span>اگر پاسخ خودکار روشن باشد، پیام به منشی هوشمند یا مدیر می‌رسد.</span>`;
+}
+
+$("#ruleSimInput")?.addEventListener("input", renderRuleSim);
+
+/* customer command palette */
+function customerPaletteItems() {
+  const items = Object.entries(TITLES).map(([view, meta]) => ({
+    title: meta[0], sub: `بخش پنل · ${meta[1]}`, run: () => switchView(view),
+  }));
+  for (const bot of state.bots || []) {
+    items.push({ title: botLabel(bot), sub: "ربات من", run: () => switchView("bots") });
+  }
+  for (const rule of state.rules || []) {
+    items.push({ title: rule.name || "قاعده", sub: `قاعده پاسخ · ${ruleKeywordList(rule.keywords).join(", ")}`, run: () => switchView("rules") });
+  }
+  for (const item of state.conversations || []) {
+    items.push({ title: item.name, sub: `گفتگو · ${item.lastText || ""}`, run: () => switchView("inbox").then(() => openConversation(item.chatId, item.botId)) });
+  }
+  items.push(
+    { title: "تغییر تم روشن/تاریک", sub: "عملیات سریع", run: () => $("#themeToggleBtn")?.click() },
+    { title: "تازه‌سازی", sub: "عملیات سریع", run: () => $("#refreshBtn")?.click() }
+  );
+  return items;
+}
+
+function renderCustomerPalette(query = "") {
+  const q = String(query || "").trim().toLowerCase();
+  const items = customerPaletteItems().filter((item) => !q || `${item.title} ${item.sub}`.toLowerCase().includes(q)).slice(0, 20);
+  state.paletteItems = items;
+  const box = $("#customerPaletteResults");
+  if (!box) return;
+  box.innerHTML = items.length
+    ? items.map((item, index) => `<button class="palette-item" type="button" data-palette-index="${index}"><strong>${esc(item.title)}</strong><small>${esc(item.sub)}</small></button>`).join("")
+    : `<div class="palette-empty">چیزی پیدا نشد. عبارت دیگری امتحان کنید.</div>`;
+}
+
+function openCustomerPalette() {
+  const modal = $("#customerPaletteModal");
+  if (!modal) return;
+  modal.classList.remove("hidden");
+  $("#customerPaletteInput").value = "";
+  renderCustomerPalette("");
+  setTimeout(() => $("#customerPaletteInput")?.focus(), 40);
+}
+function closeCustomerPalette() { $("#customerPaletteModal")?.classList.add("hidden"); }
+
+$("#customerPaletteBtn")?.addEventListener("click", openCustomerPalette);
+$("#customerPaletteInput")?.addEventListener("input", (event) => renderCustomerPalette(event.target.value));
+$("#customerPaletteInput")?.addEventListener("keydown", (event) => {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    const first = state.paletteItems?.[0];
+    if (first) { closeCustomerPalette(); first.run(); }
+  }
+});
+$("#customerPaletteResults")?.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-palette-index]");
+  if (!button) return;
+  const item = state.paletteItems?.[Number(button.dataset.paletteIndex)];
+  if (!item) return;
+  closeCustomerPalette();
+  item.run();
+});
+$$("[data-close-customer-palette]").forEach((node) => node.addEventListener("click", closeCustomerPalette));
+document.addEventListener("keydown", (event) => {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+    event.preventDefault();
+    if ($("#customerPaletteModal")?.classList.contains("hidden")) openCustomerPalette(); else closeCustomerPalette();
+  }
+  if (event.key === "Escape") closeCustomerPalette();
+});
+
 init();
+
+installLiquidSave({ formatNumber: (value) => num(value) });
