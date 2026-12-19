@@ -1,3 +1,4 @@
+html, body { overflow-x: hidden; }
 @font-face {
   font-family: "Vazirmatn";
   src: url("/fonts/Vazirmatn-VF.woff2") format("woff2");
@@ -2434,15 +2435,14 @@ code {
     inset-block: 0;
     inset-inline-start: 0;
     width: 270px;
-    transform: translateX(100%);
-    transition: transform 0.24s ease;
+    display: none;
     border-inline-start: 1px solid var(--line);
     border-inline-end: 0;
     background: #f2f7f1;
     box-shadow: -14px 0 40px rgba(45, 71, 53, 0.14);
   }
   body.nav-open .sidebar {
-    transform: none;
+    display: flex;
   }
   .menu-toggle {
     display: inline-grid;
