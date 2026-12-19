@@ -728,10 +728,23 @@ const SCHEMA = [
 
 let schemaReady = null;
 
+const SCHEMA_VERSION = "2026-12-19-v1";
+
 async function ensureSchema(env) {
   if (!env.DB) throw new ApiError(500, "اتصال دیتابیس (D1) تنظیم نشده است.");
   if (!schemaReady) {
     schemaReady = (async () => {
+      // A cold isolate used to replay every schema, PRAGMA and settings seed
+      // statement. When the stored version matches this build, one row read
+      // is enough. Bump SCHEMA_VERSION whenever the schema below changes.
+      try {
+        const row = await env.DB.prepare(
+          "SELECT value FROM settings WHERE key = 'schema_version'"
+        ).first();
+        if (String(row?.value || "") === SCHEMA_VERSION) return;
+      } catch {
+        /* first boot: the settings table does not exist yet */
+      }
       await env.DB.batch(SCHEMA.map((sql) => env.DB.prepare(sql)));
       // A gift_codes table made by an older build has no id and no used_by, so
       // the panel list and /start gift links fail on it. Repair it once here.
@@ -852,6 +865,12 @@ async function ensureSchema(env) {
           .bind(Date.now())
           .run();
       }
+      await env.DB.prepare(
+        `INSERT INTO settings(key, value, updated_at) VALUES ('schema_version', ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+      )
+        .bind(SCHEMA_VERSION, Date.now())
+        .run();
     })().catch((err) => {
       schemaReady = null;
       throw err;
@@ -1479,7 +1498,12 @@ async function getSettingsCached(env) {
   const now = Date.now();
   const cachedSettings = settingsCache;
   if (cachedSettings && cachedSettings.db === env.DB && now - cachedSettings.at < SETTINGS_CACHE_TTL_MS) {
-    if (cachedSettings.epoch === (await getCacheEpoch(env))) return { ...cachedSettings.value };
+    if (cachedSettings.epoch === (await getCacheEpoch(env))) {
+      // Feed the short memo too, so helpers that call getSettings in the same
+      // request reuse the cached copy instead of scanning the table again.
+      settingsMemo = { db: env.DB, at: now, value: cachedSettings.value };
+      return { ...cachedSettings.value };
+    }
   }
   const settings = await getSettings(env);
   settingsCache = { db: env.DB, at: now, value: settings, epoch: await getCacheEpoch(env) };
@@ -1707,8 +1731,9 @@ async function tg(env, method, payload, tokenOverride = null, timeoutMs = 10000)
    and only after the last attempt does it become a dead letter in the audit
    log, so the admin can still see that it happened. */
 const OUTBOUND_MAX_ATTEMPTS = 5;
-// 30s, 2m, 10m, 30m between the five attempts.
-const OUTBOUND_BACKOFF_MS = [30_000, 2 * 60_000, 10 * 60_000, 30 * 60_000];
+// 30s, 2m, 10m, 2h between the five attempts. The last wait is long so a
+// Telegram outage does not burn every attempt in half an hour.
+const OUTBOUND_BACKOFF_MS = [30_000, 2 * 60_000, 10 * 60_000, 2 * 60 * 60_000];
 // A 429 can ask for an hour; waiting longer than that is the same as losing it.
 const OUTBOUND_MAX_BACKOFF_MS = 60 * 60_000;
 // A row claimed by a Worker that died mid-send is reclaimed after this long.
@@ -2975,6 +3000,26 @@ async function refreshBusinessConnections(env, { notify = false } = {}) {
           enabled: Number(row.is_enabled) === 1,
           canReply: Number(row.can_reply) === 1,
         };
+        const fetchedRights = fetched.result.rights || {};
+        const enabledNow = fetched.result.is_enabled !== false;
+        const canReplyNow = fetchedRights.can_reply === true || fetched.result.can_reply === true;
+        // The sweep always refreshes the check time. The full upsert (and its
+        // follow-up read) runs only when a flag really changed.
+        if (before.enabled === enabledNow && before.canReply === canReplyNow) {
+          // A legacy main-bot row may have no owner yet; link it once.
+          if (Number(row.customer_id || 0) === 0) {
+            const ownerId = await connectionOwnerCustomerId(env, fetched.result, botId);
+            if (ownerId) {
+              await saveBusinessConnection(env, { ...fetched.result, id: row.id }, botId, ownerId);
+            }
+          }
+          await env.DB.prepare(
+            "UPDATE business_connections SET last_checked_at = ?, check_error = '' WHERE id = ?"
+          )
+            .bind(Date.now(), row.id)
+            .run();
+          return {};
+        }
         const ownerCustomerId = await connectionOwnerCustomerId(env, fetched.result, botId);
         const saved = await saveBusinessConnection(env, { ...fetched.result, id: row.id }, botId, ownerCustomerId);
         const after = {
@@ -3021,7 +3066,9 @@ async function refreshBusinessConnections(env, { notify = false } = {}) {
     else changed += Number(outcome.changed || 0);
   }
 
-  await saveSettings(env, { business_checked_at: String(Date.now()) });
+  // The cron tick stores business_checked_at itself; direct callers (panel
+  // refresh) store it here.
+  if (!notify) await saveSettings(env, { business_checked_at: String(Date.now()) }, { reread: false });
   return { ok: true, changed, errors, ...(await adminBusiness(env)) };
 }
 
@@ -5959,6 +6006,9 @@ async function adminServerStatus(env, request = null) {
          WHERE action IN ('webhook.error', 'bot.health_failed', 'bot.customer_health_failed', 'outbound.dead', 'business.check_failed')
          ORDER BY id DESC LIMIT 6`
       ),
+      env.DB.prepare(
+        "SELECT COUNT(*) AS c FROM broadcasts WHERE status IN ('pending', 'sending')"
+      ),
     ]);
     return { results, ms: Math.round((performance.now() - started) * 10) / 10 };
   })();
@@ -6053,6 +6103,7 @@ async function adminServerStatus(env, request = null) {
         outboundDead: countAt(7),
         processedUpdates: countAt(8),
         indexes: countAt(9),
+        broadcastPending: Number(rows[11]?.results?.[0]?.c || 0),
       },
       recentErrors,
     },
@@ -6061,6 +6112,7 @@ async function adminServerStatus(env, request = null) {
       lastRunAt: Number(settings.server_cron_at || 0) || null,
       lastMs: Number(settings.server_cron_last_ms || 0) || null,
       lastError: String(settings.server_cron_error || "").slice(0, 300),
+      heavyAt: Number(settings.server_heavy_at || 0) || null,
       healthCheckedAt: health.checkedAt,
       paused: String(settings.server_maintenance || "0") === "1",
     },
@@ -9834,19 +9886,42 @@ async function runFeatureJobs(env) {
     await enforceSubscriptionStatuses(env);
     await runFollowupJobs(env);
   }
+  // Old audit and dedupe rows are never read again; trimming them keeps the
+  // panel lists and backups small. Runs once a day.
+  if (Date.now() - Number(settings.prune_checked_at || 0) >= 24 * 60 * 60_000) {
+    await saveSettings(env, { prune_checked_at: String(Date.now()) }, { reread: false });
+    const day = 24 * 60 * 60_000;
+    await env.DB.prepare("DELETE FROM audit WHERE created_at < ?")
+      .bind(Date.now() - 60 * day)
+      .run();
+    await env.DB.prepare("DELETE FROM processed_updates WHERE created_at < ?")
+      .bind(Date.now() - 7 * day)
+      .run();
+  }
   await sendDailyDigests(env);
   await runChatCleanupJobs(env);
 }
 
 /* ---- admin API helpers -------------------------------------------- */
 
-async function adminChats(env, botId = "main") {
+async function adminChats(env, botId = "main", url = null) {
   const settings = await getSettings(env);
   const scope = ["groups", "channels", "both"].includes(botId) ? "main" : botId;
+  const q = String(url?.searchParams?.get("q") || "").trim().slice(0, 60);
+  const requested = Number(url?.searchParams?.get("limit") || 0);
+  const limit =
+    Number.isFinite(requested) && requested > 0 ? Math.min(100, Math.max(10, requested)) : 300;
+  const offset = Math.max(0, Number(url?.searchParams?.get("offset") || 0) || 0);
+  const where = ["bot_id = ?"];
+  const binds = [scope];
+  if (q) {
+    where.push("(title LIKE ? OR CAST(chat_id AS TEXT) LIKE ?)");
+    binds.push(`%${q}%`, `%${q}%`);
+  }
   const { results } = await env.DB.prepare(
-    "SELECT * FROM bot_chats WHERE bot_id = ? ORDER BY status ASC, last_activity_at ASC LIMIT 300"
+    `SELECT * FROM bot_chats WHERE ${where.join(" AND ")} ORDER BY status ASC, last_activity_at ASC LIMIT ? OFFSET ?`
   )
-    .bind(scope)
+    .bind(...binds, limit, offset)
     .all();
   const days = Number(settings.cleanup_days || 30);
   const types = CHAT_SCOPES[settings.cleanup_scope || "both"] || CHAT_SCOPES.both;
@@ -9862,6 +9937,8 @@ async function adminChats(env, botId = "main") {
       ...chatRowView(row),
       stale: row.status === "active" && Number(row.auto_leave) === 1 && types.includes(row.type) && Number(row.last_activity_at) < cutoff,
     })),
+    hasMore: (results || []).length === limit,
+    nextOffset: offset + (results || []).length,
   };
 }
 
@@ -13275,7 +13352,7 @@ async function handleAdminApi(request, env, url, session = null, ctx = null) {
   }
 
   if (path === "/api/admin/chats" && method === "GET") {
-    return json(await adminChats(env, String(url.searchParams.get("botId") || "main")));
+    return json(await adminChats(env, String(url.searchParams.get("botId") || "main"), url));
   }
   if (path === "/api/admin/chats/cleanup" && method === "POST") {
     return json(await adminChatCleanup(request, env));
@@ -13792,15 +13869,19 @@ async function checkCustomerBotsHealth(env) {
       stale ||
       pending > HEALTH_PENDING_BACKLOG_THRESHOLD;
     const lastError = String(health.lastError || health.error || health.issue || "").slice(0, 300);
-    await env.DB.prepare("UPDATE bots SET last_error = ?, updated_at = ? WHERE id = ?")
-      .bind(lastError, now, botId)
-      .run()
-      .catch(() => {});
-    if (!problem) {
-      await env.DB.prepare("UPDATE bots SET health_alerted_at = 0 WHERE id = ?")
-        .bind(botId)
+    if (String(row.last_error || "") !== lastError) {
+      await env.DB.prepare("UPDATE bots SET last_error = ?, updated_at = ? WHERE id = ?")
+        .bind(lastError, now, botId)
         .run()
         .catch(() => {});
+    }
+    if (!problem) {
+      if (Number(row.health_alerted_at || 0) !== 0) {
+        await env.DB.prepare("UPDATE bots SET health_alerted_at = 0 WHERE id = ?")
+          .bind(botId)
+          .run()
+          .catch(() => {});
+      }
       continue;
     }
     const lastAlerted = Number(row.health_alerted_at || 0);
@@ -14161,7 +14242,7 @@ export default {
     const startedAt = Date.now();
     try {
       await ensureSchema(env);
-      const settings = await getSettings(env);
+      const settings = await getSettingsCached(env);
       const maintenance = String(settings.server_maintenance || "0") === "1";
       const outboundPaused = maintenance || String(settings.server_pause_outbound || "0") === "1";
       // The queue and the outbound retry replay run on every tick so messages
@@ -14199,14 +14280,17 @@ export default {
       }
       await Promise.all(jobs);
       const doneAt = Date.now();
-      await saveSettings(env, {
+      const statusPatch = {
+        server_cron_at: String(doneAt),
+        server_cron_last_ms: String(doneAt - startedAt),
         ...(heavyDue
           ? { business_checked_at: String(doneAt), server_heavy_at: String(startedAt) }
           : {}),
-        server_cron_at: String(doneAt),
-        server_cron_last_ms: String(doneAt - startedAt),
-        server_cron_error: "",
-      }, { reread: false });
+      };
+      // Only clear a stored cron error when one is there, so a normal tick
+      // writes two rows instead of four.
+      if (String(settings.server_cron_error || "")) statusPatch.server_cron_error = "";
+      await saveSettings(env, statusPatch, { reread: false });
     } catch (error) {
       const message = String(error?.message || error).slice(0, 300);
       await logAudit(env, "business.check_failed", message, "cron");

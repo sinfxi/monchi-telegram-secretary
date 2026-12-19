@@ -1171,7 +1171,12 @@ function renderServerPage(data) {
     {
       label: "صف بازپخش",
       value: formatNumber(Number(tables.outboundPending || 0) + Number(tables.outboundDead || 0)),
-      hint: `dead-letter: ${formatNumber(tables.outboundDead)}`,
+      hint: `در انتظار: ${formatNumber(tables.outboundPending)} · dead-letter: ${formatNumber(tables.outboundDead)}`,
+    },
+    {
+      label: "صف پخش",
+      value: formatNumber(tables.broadcastPending),
+      hint: "پیام‌های عمومی در انتظار ارسال",
     },
     {
       label: "کش زنده",
@@ -1192,6 +1197,7 @@ function renderServerPage(data) {
     ["ورکر", runtime.runtime || "—"],
     ["مکان اجرا", runtime.colo ? `${runtime.colo}${runtime.country ? ` · ${runtime.country}` : ""}` : "—"],
     ["آخرین بررسی سلامت", health.checkedAt ? relativeTime(health.checkedAt) : "انجام نشده"],
+    ["آخرین کارهای سنگین", cron.heavyAt ? relativeTime(cron.heavyAt) : "انجام نشده"],
     ["حالت تعمیر ربات", flags.server_maintenance ? "روشن" : "خاموش"],
     ["توقف صف بازپخش", flags.server_pause_outbound ? "روشن" : "خاموش"],
   ];
@@ -2024,13 +2030,18 @@ async function loadGiftCodes() {
     : `<tr><td colspan="5" class="empty">کدی وجود ندارد.</td></tr>`;
 }
 
-async function loadChats(preview) {
+async function loadChats(preview, { append = false } = {}) {
   const body = $("#chatsBody");
   if (!body) return;
   try {
-    const data = preview || (await api("/api/admin/chats", { cacheTtl: 30000 }));
+    const params = new URLSearchParams();
+    if (state.chatQuery) params.set("q", state.chatQuery);
+    params.set("limit", "50");
+    if (append) params.set("offset", String(state.chatOffset || 0));
+    else state.chatOffset = 0;
+    const data = preview || (await api(`/api/admin/chats?${params.toString()}`, { cacheTtl: 30000 }));
     const chats = data.chats || [];
-    body.innerHTML = chats.length
+    const rowsHtml = chats.length
       ? chats
           .map(
             (chat) => `<tr>
@@ -2051,7 +2062,16 @@ async function loadChats(preview) {
       </tr>`
           )
           .join("")
-      : `<tr><td colspan="6" class="empty">چتی ثبت نشده است. ربات را به گروه یا کانال اضافه کنید.</td></tr>`;
+      : `<tr><td colspan="6" class="empty">${
+          state.chatQuery
+            ? "چتی با این جست‌وجو پیدا نشد."
+            : "چتی ثبت نشده است. ربات را به گروه یا کانال اضافه کنید."
+        }</td></tr>`;
+    if (append) body.insertAdjacentHTML("beforeend", rowsHtml);
+    else body.innerHTML = rowsHtml;
+    state.chatOffset = Number(data.nextOffset || chats.length || 0);
+    const more = $("#chatMoreBtn");
+    if (more) more.classList.toggle("hidden", !data.hasMore);
   } catch (error) {
     toast(error.message, "error");
   }
@@ -2107,6 +2127,14 @@ $("#subsBody")?.addEventListener("click", async (event) => {
     button.disabled = false;
   }
 });
+
+$("#chatSearch")?.addEventListener("input", (event) => {
+  state.chatQuery = event.target.value.trim();
+  clearTimeout(loadChats.timer);
+  loadChats.timer = setTimeout(() => loadChats(), 250);
+});
+
+$("#chatMoreBtn")?.addEventListener("click", () => loadChats(undefined, { append: true }));
 
 $("#chatsBody")?.addEventListener("click", async (event) => {
   const button = event.target.closest("[data-chat-keep]");
