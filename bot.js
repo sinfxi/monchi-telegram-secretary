@@ -215,6 +215,8 @@ const DEFAULTS = {
   server_cron_at: "0",
   server_cron_last_ms: "0",
   server_cron_error: "",
+  // Last tick that ran the heavy background jobs (health, billing, backup...).
+  server_heavy_at: "0",
   site_analytics: "1",
   // Billing and subscription lifecycle. The owner edits these from the panel;
   // they are never exposed as secrets because they are meant to be paid to.
@@ -1392,6 +1394,10 @@ let settingsCache = null;
 // an already-unhealthy bot, and how many pending webhook updates count as a
 // backlog worth paging the admin about.
 const HEALTH_ALERT_COOLDOWN_MS = 30 * 60 * 1000;
+// Cron runs every minute, but jobs that scan or write many rows run every five
+// minutes to keep D1 reads inside the free tier. A small margin keeps the
+// cadence at five minutes even when a tick starts a few seconds late.
+const HEAVY_JOB_INTERVAL_MS = 4.5 * 60 * 1000;
 const HEALTH_PENDING_BACKLOG_THRESHOLD = 25;
 const HEALTH_REPAIR_COOLDOWN_MS = 5 * 60 * 1000;
 // Per-bot overrides and the resolved main token change rarely; short caches keep
@@ -14158,10 +14164,18 @@ export default {
       const settings = await getSettings(env);
       const maintenance = String(settings.server_maintenance || "0") === "1";
       const outboundPaused = maintenance || String(settings.server_pause_outbound || "0") === "1";
+      // The queue and the outbound retry replay run on every tick so messages
+      // are not delayed. Every other job is heavy on D1, so it runs once per
+      // HEAVY_JOB_INTERVAL_MS. Read straight from D1 (one row) so a value
+      // written by another isolate is seen at once.
+      const heavyRow = await env.DB.prepare(
+        "SELECT value FROM settings WHERE key = 'server_heavy_at'"
+      ).first();
+      const heavyDue = startedAt - Number(heavyRow?.value || 0) >= HEAVY_JOB_INTERVAL_MS;
       // Independent jobs run together so one tick finishes sooner.
       const jobs = [];
-      if (!maintenance) {
-        jobs.push(processPendingBroadcasts(env));
+      if (!maintenance) jobs.push(processPendingBroadcasts(env));
+      if (heavyDue && !maintenance) {
         jobs.push(runBillingJobs(env));
         jobs.push(runFeatureJobs(env));
         jobs.push(refreshBusinessConnections(env, { notify: true }));
@@ -14169,22 +14183,26 @@ export default {
       }
       // Replay outbound messages Telegram rejected transiently on an earlier tick.
       if (!outboundPaused) jobs.push(processOutboundRetries(env));
-      jobs.push(runDailyBackup(env));
-      // Health stays on in maintenance so the panel keeps reporting live state.
-      jobs.push(
-        checkBotHealth(env).catch((error) =>
-          logAudit(env, "bot.health_failed", String(error?.message || error), "cron")
-        )
-      );
-      jobs.push(
-        checkCustomerBotsHealth(env).catch((error) =>
-          logAudit(env, "bot.customer_health_failed", String(error?.message || error), "cron")
-        )
-      );
+      if (heavyDue) {
+        jobs.push(runDailyBackup(env));
+        // Health stays on in maintenance so the panel keeps reporting live state.
+        jobs.push(
+          checkBotHealth(env).catch((error) =>
+            logAudit(env, "bot.health_failed", String(error?.message || error), "cron")
+          )
+        );
+        jobs.push(
+          checkCustomerBotsHealth(env).catch((error) =>
+            logAudit(env, "bot.customer_health_failed", String(error?.message || error), "cron")
+          )
+        );
+      }
       await Promise.all(jobs);
       const doneAt = Date.now();
       await saveSettings(env, {
-        business_checked_at: String(doneAt),
+        ...(heavyDue
+          ? { business_checked_at: String(doneAt), server_heavy_at: String(startedAt) }
+          : {}),
         server_cron_at: String(doneAt),
         server_cron_last_ms: String(doneAt - startedAt),
         server_cron_error: "",

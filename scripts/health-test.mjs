@@ -84,6 +84,10 @@ async function healthz() {
 }
 
 async function runCron() {
+  // Simulate a tick where the heavy five-minute jobs are due.
+  await env.DB.prepare("UPDATE settings SET value = '0' WHERE key = 'server_heavy_at'")
+    .run()
+    .catch(() => {});
   await worker.scheduled({ scheduledTime: Date.now(), cron: "* * * * *" }, env, {});
 }
 

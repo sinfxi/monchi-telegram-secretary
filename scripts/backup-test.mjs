@@ -61,7 +61,13 @@ function check(name, condition, extra = "") {
   }
 }
 
-const runCron = (env) => worker.scheduled({ scheduledTime: Date.now(), cron: "* * * * *" }, env, {});
+// Each call simulates a tick where the heavy five-minute jobs are due.
+const runCron = async (env) => {
+  await env.DB.prepare("UPDATE settings SET value = '0' WHERE key = 'server_heavy_at'")
+    .run()
+    .catch(() => {});
+  await worker.scheduled({ scheduledTime: Date.now(), cron: "* * * * *" }, env, {});
+};
 const latestAudit = async (env, action) =>
   env.DB.prepare("SELECT detail FROM audit WHERE action = ? ORDER BY id DESC LIMIT 1").bind(action).first();
 const clearDay = (env) => env.DB.prepare("DELETE FROM settings WHERE key = 'backup_last_day'").run();
