@@ -1480,7 +1480,7 @@ async function getSettingsCached(env) {
   return { ...settings };
 }
 
-async function saveSettings(env, patch) {
+async function saveSettings(env, patch, { reread = true } = {}) {
   const now = Date.now();
   const statements = Object.entries(patch).map(([key, value]) =>
     env.DB.prepare(
@@ -1495,6 +1495,9 @@ async function saveSettings(env, patch) {
   botTokenCache = null;
   // Public JSON is memoised per isolate; a saved setting must show up instantly.
   edgeJsonMemo.clear();
+  // Cron writers do not use the returned settings and a full settings read is
+  // the most expensive D1 query in a tick, so they skip it.
+  if (!reread) return {};
   return getSettings(env);
 }
 
@@ -13956,7 +13959,7 @@ async function checkBotHealth(env) {
     bot_health_me_username: meUsername,
     bot_health_me_id: meId,
     bot_health_me_first_name: meFirstName,
-  });
+  }, { reread: false });
 
   const becameUnhealthy = status !== "ok" && previousStatus === "ok";
   const stillUnhealthyDue = status !== "ok" && now - lastAlerted > cooldownMs;
@@ -14185,7 +14188,7 @@ export default {
         server_cron_at: String(doneAt),
         server_cron_last_ms: String(doneAt - startedAt),
         server_cron_error: "",
-      });
+      }, { reread: false });
     } catch (error) {
       const message = String(error?.message || error).slice(0, 300);
       await logAudit(env, "business.check_failed", message, "cron");
@@ -14194,7 +14197,7 @@ export default {
         server_cron_at: String(failedAt),
         server_cron_last_ms: String(failedAt - startedAt),
         server_cron_error: message,
-      }).catch(() => {});
+      }, { reread: false }).catch(() => {});
     }
   },
 
