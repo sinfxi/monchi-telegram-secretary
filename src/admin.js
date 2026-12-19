@@ -95,6 +95,9 @@ const state = {
   bots: null,
   mainUsers: [],
   convQuery: "",
+  chatQuery: "",
+  chatOffset: 0,
+  chatSearchTimer: null,
   refreshing: false,
   templates: [],
   broadcasts: [],
@@ -2130,8 +2133,8 @@ $("#subsBody")?.addEventListener("click", async (event) => {
 
 $("#chatSearch")?.addEventListener("input", (event) => {
   state.chatQuery = event.target.value.trim();
-  clearTimeout(loadChats.timer);
-  loadChats.timer = setTimeout(() => loadChats(), 250);
+  clearTimeout(state.chatSearchTimer);
+  state.chatSearchTimer = setTimeout(() => loadChats(), 250);
 });
 
 $("#chatMoreBtn")?.addEventListener("click", () => loadChats(undefined, { append: true }));

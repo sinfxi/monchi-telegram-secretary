@@ -1499,9 +1499,6 @@ async function getSettingsCached(env) {
   const cachedSettings = settingsCache;
   if (cachedSettings && cachedSettings.db === env.DB && now - cachedSettings.at < SETTINGS_CACHE_TTL_MS) {
     if (cachedSettings.epoch === (await getCacheEpoch(env))) {
-      // Feed the short memo too, so helpers that call getSettings in the same
-      // request reuse the cached copy instead of scanning the table again.
-      settingsMemo = { db: env.DB, at: now, value: cachedSettings.value };
       return { ...cachedSettings.value };
     }
   }
@@ -9909,8 +9906,7 @@ async function adminChats(env, botId = "main", url = null) {
   const scope = ["groups", "channels", "both"].includes(botId) ? "main" : botId;
   const q = String(url?.searchParams?.get("q") || "").trim().slice(0, 60);
   const requested = Number(url?.searchParams?.get("limit") || 0);
-  const limit =
-    Number.isFinite(requested) && requested > 0 ? Math.min(100, Math.max(10, requested)) : 300;
+  const limit = requested > 0 ? Math.min(100, Math.max(10, requested)) : 300;
   const offset = Math.max(0, Number(url?.searchParams?.get("offset") || 0) || 0);
   const where = ["bot_id = ?"];
   const binds = [scope];
